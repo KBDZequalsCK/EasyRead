@@ -3932,12 +3932,24 @@ final class ZenReaderSync {
 
         // A deletion made on the phone or another device wins over this Mac's
         // shelf: collect matches marked removed so the UI can drop them too.
+        // ZenReader encodes a deletion in two ways: the entry stays in `files`
+        // with `isRemove = 1` until its `deleteDate` passes, and afterwards the
+        // entry is purged entirely, leaving only a `tombstones` record. The
+        // second form used to be invisible here, so a deleted book lingered on
+        // this Mac's shelf forever. A shelf book whose bytes live in the
+        // ZenReader cache is a mirror of the cloud, so when a real snapshot
+        // lists no entry for it at all, the cloud copy is gone. The empty-file
+        // guard keeps a fresh or other remote folder from sweeping the shelf.
         var removedIDSet: Set<UUID> = []
+        let canSweepPurged = latest != nil && !files.isEmpty
         for book in books where book.source == .jianguoyun {
             let localBytes = Self.fileSize(at: book.path)
-            guard let index = matchIndex(for: book, in: files, localBytes: localBytes) else { continue }
-            guard (Self.parseInteger(files[index]["isRemove"]) ?? 0) != 0 else { continue }
-            removedIDSet.insert(book.id)
+            if let index = matchIndex(for: book, in: files, localBytes: localBytes) {
+                guard (Self.parseInteger(files[index]["isRemove"]) ?? 0) != 0 else { continue }
+                removedIDSet.insert(book.id)
+            } else if canSweepPurged, ZenBookCache.contains(book.path) {
+                removedIDSet.insert(book.id)
+            }
         }
         if !removedIDSet.isEmpty {
             result.removedBookIDs = Array(removedIDSet)
