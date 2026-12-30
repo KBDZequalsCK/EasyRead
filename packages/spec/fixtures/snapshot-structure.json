@@ -1,21 +1,32 @@
 {
   "$comment": "Structural contract for readerzen.json, the snapshot body. Field semantics that every client must agree on. See PROTOCOL.md section 2.",
-  "version": 3,
   "topLevelFields": {
-    "version": {
+    "app": {
+      "type": "string",
+      "required": true,
+      "value": "readerZen",
+      "description": "Identifier of the writing application."
+    },
+    "formatVersion": {
       "type": "number",
       "required": true,
-      "description": "Snapshot format version. Currently 3."
+      "value": 1,
+      "description": "Snapshot format version."
     },
-    "books": {
+    "files": {
       "type": "array",
       "required": true,
-      "description": "Book records with reading progress. Includes tombstones for deleted books."
+      "description": "Book records with reading progress. Includes tombstones for deleted books. The array is named files, not books."
     },
-    "covers": {
+    "tombstones": {
       "type": "array",
       "required": false,
-      "description": "Cover records. May be absent or empty."
+      "description": "Deletion records. See tombstones below."
+    },
+    "deviceId": {
+      "type": "string",
+      "required": false,
+      "description": "Identifier of the device that wrote this snapshot."
     },
     "createdAt": {
       "type": "number",
@@ -23,7 +34,7 @@
       "description": "Millisecond timestamp. REMOVED before the canonical payload is hashed (PROTOCOL.md section 3)."
     }
   },
-  "bookFields": {
+  "fileFields": {
     "objectID": {
       "type": "string",
       "required": false,
@@ -34,51 +45,92 @@
       "required": false,
       "description": "Name shown on the shelf, without a file extension."
     },
-    "originalName": {
-      "type": "string",
-      "required": false,
-      "description": "Original file name including extension."
-    },
     "fileType": {
       "type": "string",
       "required": false,
       "description": "Lower-case format identifier, e.g. epub, pdf, mobi, txt."
     },
-    "sha256": {
+    "fileSize": {
       "type": "string",
       "required": false,
-      "description": "Hex digest of the book bytes. The file lives at objects/books/<sha256>.<ext>."
-    },
-    "size": {
-      "type": "number",
-      "required": false,
-      "description": "Size of the book file in bytes."
+      "description": "Size of the book file in bytes. A STRING, not a number."
     },
     "progress": {
       "type": "number",
       "required": false,
-      "description": "Reading progress as a percentage in [0, 100]. Chapter-weighted for text formats, NOT a character ratio. For PDF it is derived from readPage and the page count."
+      "description": "Reading progress as a percentage in [0, 100]. Chapter-weighted for text formats, NOT a character ratio."
     },
     "readPage": {
       "type": "number",
       "required": false,
       "description": "Zero-based page index. Only meaningful for paginated formats such as PDF."
     },
+    "readChapter": {
+      "type": "number",
+      "required": false,
+      "description": "Chapter number."
+    },
     "readText": {
       "type": "string",
       "required": false,
-      "description": "Text anchor used to convert the percentage into a local character position. Device-specific; a different anchor for the same book is normal."
+      "description": "Text anchor used to convert the percentage into a local character position. Device-specific."
     },
     "isRemove": {
-      "type": "boolean",
+      "type": "number",
       "required": false,
-      "description": "Tombstone marker. A book absent from a snapshot WITHOUT a tombstone is treated as deleted (PROTOCOL.md section 4.3)."
+      "value": 0,
+      "description": "Tombstone marker: 1 means the book is deleted, 0 means it is live."
+    },
+    "createdAt": {
+      "type": "number",
+      "required": false,
+      "description": "Millisecond timestamp."
     },
     "updatedAt": {
       "type": "number",
       "required": false,
-      "description": "Millisecond timestamp of the last change to this record."
+      "description": "Millisecond timestamp of the last change."
+    },
+    "extraJSON": {
+      "type": "string",
+      "required": false,
+      "description": "A JSON STRING (not an object) holding the WebDAV location of the book file."
     }
+  },
+  "extraJSON": {
+    "encoding": "string",
+    "description": "The extraJSON field holds a JSON string. Parse it, then read webdav.path.",
+    "shape": {
+      "schemaVersion": 1,
+      "webdav": {
+        "accountKey": "string",
+        "path": "string",
+        "sha256": "string",
+        "syncedAt": 1764000000000
+      }
+    },
+    "pathNote": "webdav.path is where the book file actually lives on the server, e.g. objects/books/<sha256>.epub. Deleting the file uses this path."
+  },
+  "tombstones": {
+    "description": "Deletion records. See PROTOCOL.md section 2.3.",
+    "fields": {
+      "entity": {
+        "type": "string",
+        "value": "file",
+        "description": "Only \"file\" is used today."
+      },
+      "objectID": {
+        "type": "string",
+        "description": "The objectID of the deleted book."
+      },
+      "deletedAt": {
+        "type": "number",
+        "description": "Millisecond timestamp."
+      }
+    },
+    "rules": [
+      "A duplicate objectID keeps only the earliest record."
+    ]
   },
   "progressSemantics": {
     "pdf": {
@@ -86,26 +138,42 @@
       "notes": "Zero-based page index. When pageCount is 1 the progress follows readPage directly."
     },
     "textFormats": {
-      "formats": ["txt", "epub", "md", "rtf", "docx", "fb2"],
+      "formats": [
+        "txt",
+        "epub",
+        "md",
+        "rtf",
+        "docx",
+        "fb2"
+      ],
       "formula": "progress = chapter-weighted percentage in [0, 100]",
       "notes": "Not a character ratio."
     },
     "mobiFamily": {
-      "formats": ["mobi", "azw", "azw3"],
+      "formats": [
+        "mobi",
+        "azw",
+        "azw3"
+      ],
       "formula": "progress = chapter-weighted percentage in [0, 100]",
       "notes": "Same as text formats, but the conversion searches adjacent chapters because chapter anchors drift more easily in these formats."
     }
   },
   "bookIdentityKeys": {
     "description": "A local record is matched against a snapshot by any one of these. All four clients must use the same set.",
-    "keys": ["objectID", "sha256", "path", "displayName"]
+    "keys": [
+      "objectID",
+      "sha256",
+      "path",
+      "displayName"
+    ]
   },
   "tombstoneRules": {
     "description": "How deletions propagate.",
     "rules": [
-      "A snapshot carries a tombstone record (isRemove = true) for every deleted book.",
+      "A snapshot carries a tombstone record (isRemove = 1) for every deleted book.",
       "A local record that is neither live nor tombstoned in the snapshot is treated as DELETED.",
-      "The tombstone sweep is only valid when the snapshot describes the same library (app and formatVersion match). Otherwise every book would be wrongly deleted."
+      "The tombstone sweep is only valid when the snapshot describes the same library (app and formatVersion match)."
     ]
   },
   "examples": [
@@ -114,14 +182,14 @@
       "record": {
         "objectID": "a1b2c3d4",
         "displayName": "三体",
-        "originalName": "三体.epub",
         "fileType": "epub",
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-        "size": 1234567,
+        "fileSize": "1234567",
         "progress": 42.5,
+        "readPage": 12,
         "readText": "给岁月以文明，而不是给文明以岁月",
-        "isRemove": false,
-        "updatedAt": 1764000000000
+        "isRemove": 0,
+        "updatedAt": 1764000000000,
+        "extraJSON": "{\"schemaVersion\":1,\"webdav\":{\"path\":\"objects/books/0000.epub\",\"sha256\":\"0000\"}}"
       }
     },
     {
@@ -130,9 +198,11 @@
         "objectID": "e5f6g7h8",
         "displayName": "deleted.epub",
         "fileType": "epub",
-        "isRemove": true,
+        "isRemove": 1,
+        "deleteDate": 1764000001000,
         "updatedAt": 1764000001000
       }
     }
-  ]
+  ],
+  "formatVersion": 1
 }

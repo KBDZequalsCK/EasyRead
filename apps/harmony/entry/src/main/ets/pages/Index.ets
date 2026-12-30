@@ -1991,7 +1991,7 @@ struct Index {
             this.closeReader();
           }
           promptAction.showToast({
-            message: snapshot !== null ? '已从云端删除，并移出书架' : '云端未找到这本书，已移出本机书架'
+            message: snapshot !== null ? '已从云端删除（云端文件也已清理），并移出书架' : '云端未找到这本书，已移出本机书架'
           });
           this.syncStatus = '已写入云端删除快照';
           this.lastSyncText = '上次同步 ' + this.timeText(Date.now());

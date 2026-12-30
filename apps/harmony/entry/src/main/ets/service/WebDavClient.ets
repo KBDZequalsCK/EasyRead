@@ -329,6 +329,31 @@ export class WebDavClient {
     }
   }
 
+  /**
+   * Deletes one object below the layout root.
+   *
+   * Returns false when the object was already gone, so a caller that only
+   * wants the file to disappear does not have to treat "not found" as an
+   * error.
+   */
+  async deleteObject(relativePath: string): Promise<boolean> {
+    // Only blobs below objects/ may be deleted. A snapshot comes from another
+    // device and could name any path; a ".." segment would let it reach
+    // outside the library folder.
+    const clean = relativePath.trim();
+    if (clean.indexOf('objects/') !== 0 || clean.indexOf('..') >= 0) {
+      throw new WebDavError('拒绝删除 objects/ 之外的路径');
+    }
+    const result = await this.requestWithRetry(this.rootUrl, 'DELETE', clean, '', '', null);
+    if (result.status === 404) {
+      return false;
+    }
+    if (result.status !== 200 && result.status !== 202 && result.status !== 204) {
+      throw new WebDavError('删除失败（HTTP ' + result.status + '）', result.status);
+    }
+    return true;
+  }
+
   async createSnapshot(name: string, bytes: Uint8Array): Promise<boolean> {
     const path = 'snapshots/' + name + '/readerzen.json';
     await this.ensureParent(path);

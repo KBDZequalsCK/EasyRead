@@ -135,7 +135,7 @@ for vector in stripVectors {
 // MARK: - The structural contracts
 
 let snapshotStructure = loadFixture("snapshot-structure.json") as! [String: Any]
-check("the snapshot format version is 3", snapshotStructure["version"] as? Int, 3)
+check("the snapshot format version is 1", snapshotStructure["formatVersion"] as? Int, 1)
 let identity = snapshotStructure["bookIdentityKeys"] as! [String: Any]
 check("the book identity keys are the agreed four",
       identity["keys"] as? [String], ["objectID", "sha256", "path", "displayName"])

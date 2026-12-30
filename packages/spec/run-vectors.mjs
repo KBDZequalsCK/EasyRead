@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveDeletions } from './deletion-rule.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = join(here, 'fixtures');
@@ -263,9 +264,20 @@ for (const [base, rel, expected] of urlJoinCases) {
 
 // 5. Structural contracts stay loadable and self-consistent.
 const snapshotStructure = load('snapshot-structure.json');
-check('the snapshot format version is 3', snapshotStructure.version, 3);
+check('the snapshot format version is 1', snapshotStructure.formatVersion, 1);
 check('the book identity keys are the agreed four',
   snapshotStructure.bookIdentityKeys.keys, ['objectID', 'sha256', 'path', 'displayName']);
+check('the files array is named files, not books',
+  snapshotStructure.topLevelFields.files.description.includes('files, not books'), true);
+check('the file size is a string, not a number',
+  snapshotStructure.fileFields.fileSize.type, 'string');
+
+// 6. Deletion semantics: which blobs may go when a book is removed.
+for (const vector of load('deletion-semantics.json').cases) {
+  const result = resolveDeletions(vector.files, vector.deleteObjectID);
+  check(vector.description + ' (deleted)', result.deletedPaths, vector.expect.deletedPaths);
+  check(vector.description + ' (kept)', result.keptPaths, vector.expect.keptPaths);
+}
 
 const manifestStructure = load('manifest-structure.json');
 check('the manifest format version is 3', manifestStructure.formatVersion, 3);

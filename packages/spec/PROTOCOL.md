@@ -91,42 +91,89 @@ WebDAV 书库和阅读进度。本文是该协议的**唯一权威定义**。
 
 ```json
 {
-  "version": 3,
-  "books": [ ... ],
-  "covers": [ ... ],
+  "app": "readerZen",
+  "formatVersion": 1,
+  "files": [ ... ],
+  "tombstones": [ ... ],
+  "deviceId": "…",
   "createdAt": 1764000000000
 }
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `version` | number | 格式版本，当前为 `3` |
-| `books` | array | 书籍与进度记录 |
-| `covers` | array | 封面记录 |
+| `app` | string | 固定 `"readerZen"`，标识书写方 |
+| `formatVersion` | number | 快照格式版本，当前为 `1` |
+| `files` | array | 书籍与进度记录 |
+| `tombstones` | array | 删除记录，见 §2.3 |
+| `deviceId` | string | 写入本次快照的设备标识 |
 | `createdAt` | number | 毫秒时间戳 |
 
-### 2.2 书籍记录
+> **注意**：数组名是 `files`，不是 `books`。四个客户端（以及手机端极简阅读）
+> 都用 `files`。
+
+### 2.2 书籍记录（`files` 条目）
 
 ```json
 {
   "objectID": "a1b2c3d4",
   "displayName": "三体",
-  "originalName": "三体.epub",
   "fileType": "epub",
-  "sha256": "…",
-  "size": 1234567,
+  "fileSize": "1234567",
   "progress": 42.5,
   "readPage": 12,
+  "readChapter": 0,
   "readText": "…",
-  "isRemove": false,
-  "updatedAt": 1764000000000
+  "isRemove": 0,
+  "createdAt": 1764000000000,
+  "updatedAt": 1764000000000,
+  "extraJSON": "{\"webdav\":{\"path\":\"objects/books/<sha256>.epub\",\"sha256\":\"…\"}}"
 }
 ```
 
-`isRemove` 为 `true` 表示这是一条**墓碑**（删除记录）。墓碑必须被同步端保留，
-而不是当作「本地没有这本书」丢弃——否则删除操作无法跨设备传播。
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `objectID` | string | 稳定标识，用于跨快照匹配同一本书 |
+| `displayName` | string | 书架上显示的名字，不含扩展名 |
+| `fileType` | string | 小写格式标识，如 `epub`、`pdf` |
+| `fileSize` | string | 字节数。**是字符串**，不是数字 |
+| `progress` | number | 阅读进度百分比，见 §2.4 |
+| `readPage` | number | 0 基页码，仅分页格式有意义 |
+| `readChapter` | number | 章节号 |
+| `readText` | string | 文本锚点，用于换算成本机字符位置，可缺省 |
+| `isRemove` | number | `1` 表示墓碑（已删除），`0` 表示正常 |
+| `createdAt` / `updatedAt` | number | 毫秒时间戳 |
+| `extraJSON` | string | **JSON 字符串**（不是对象），内含 WebDAV 路径 |
 
-### 2.3 进度语义
+`extraJSON` 解开后形如：
+
+```json
+{
+  "schemaVersion": 1,
+  "webdav": {
+    "accountKey": "…",
+    "path": "objects/books/<sha256>.epub",
+    "sha256": "…",
+    "syncedAt": 1764000000000
+  }
+}
+```
+
+`webdav.path` 是这本书在服务器上的**实际位置**，删除文件时要用到它。
+
+### 2.3 删除记录（`tombstones` 条目）
+
+```json
+{
+  "entity": "file",
+  "objectID": "a1b2c3d4",
+  "deletedAt": 1764000000000
+}
+```
+
+`entity` 目前只有 `"file"` 一种。重复的 `objectID` 只保留最早的一条。
+
+### 2.4 进度语义
 
 不同格式的进度口径不同，这是四端必须一致的地方：
 
@@ -256,6 +303,39 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 墓碑扫描**必须以快照描述的是同一个书库为前提**（例如 `app` 和 `formatVersion`
 匹配）。否则快照被替换成另一个书库时，会把整库书籍误判为已删除。
 
+### 4.4 删除书籍：快照与文件
+
+用户选择「从云端删除」时，客户端要**按顺序**做两件事：
+
+**第一步，写墓碑快照。** 在新的快照里把对应的 `files` 条目标上
+`isRemove = 1` 和 `deleteDate`，并在 `tombstones` 里追加一条
+`entity = "file"` 的记录。老快照不动。
+
+**第二步，删除云端文件。** 墓碑快照写成功后，对这本书在
+`extraJSON.webdav.path` 指向的对象发 WebDAV `DELETE`，把空间真正还回来。
+
+顺序不能颠倒：先删文件再写快照，一旦快照写失败，这本书就会从服务器上消失
+却没有任何记录，其他设备无从知晓它被删过。
+
+**文件是内容寻址的**（`objects/books/<sha256>.<格式>`），所以同一本书被添加
+两次时两个条目会指向同一个文件。只有在**没有任何其它未删除的条目**引用同一个
+路径时，才可以删这个文件；否则另一条记录会指向一个不存在的文件。
+
+删文件失败**不算删除失败**：墓碑已经写好，这本书在所有设备上都已经从书架消失，
+剩下的只是一个占空间的孤儿文件。此时应当提示删除已完成，但云端文件没能清理。
+
+删掉文件后，老快照仍然保留，但那本书的**内容**已经取不回来了——老快照只记
+着书名、大小和进度。
+
+### 4.5 「移出书架」与「删除本地副本」
+
+这两个操作**只影响本机**，不写快照也不碰云端文件：
+
+- 「移出书架」：删掉本机的书架记录，文件保留。下次同步会重新下载。
+- 「删除本地副本」：删掉本机下载的缓存文件，云端文件和书架记录都保留。
+
+只有「从云端删除」才会写墓碑并删云端文件。
+
 ---
 
 ## 5. 兼容性
@@ -277,6 +357,7 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 | `canonical-payload.json` | 规范序列化的输入与期望输出 |
 | `snapshot-structure.json` | 快照正文的结构与字段语义 |
 | `manifest-structure.json` | manifest 字段与校验和关系 |
+| `deletion-semantics.json` | 删除语义：哪些云端文件可以删、哪些必须留 |
 
 各端的协议测试**必须**读这些向量。端上的实现如果和向量不一致，就是实现错了，
 不是向量错了。

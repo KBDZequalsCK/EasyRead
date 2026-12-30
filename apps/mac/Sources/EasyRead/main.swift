@@ -2855,6 +2855,26 @@ final class ZenReaderWebDAVClient {
         try validate(response, allowed: [200, 201, 204])
     }
 
+    /// Deletes one object below the layout root.
+    ///
+    /// Returns false when the object was already gone, so a caller that only
+    /// wants the file to disappear does not have to treat "not found" as an
+    /// error.
+    func deleteObject(relativePath: String) throws -> Bool {
+        // Only blobs below objects/ may be deleted. A snapshot comes from
+        // another device and could name any path; a ".." segment would let it
+        // reach outside the library folder.
+        let clean = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.hasPrefix("objects/"), !clean.contains("..") else {
+            throw ZenReaderSyncError.invalidSnapshot
+        }
+        let request = request(relativePath: clean, method: "DELETE")
+        let (_, response) = try perform(request)
+        if response.statusCode == 404 { return false }
+        try validate(response, allowed: [200, 202, 204])
+        return true
+    }
+
     /// Root manifest at `ZenReader/v1/manifest.json`. The phone writes it on
     /// every sync and points it at the newest snapshot.
     func rootManifest() throws -> [String: Any]? {
@@ -4163,8 +4183,14 @@ final class ZenReaderSync {
 
     /// Deletes one book from the cloud library by writing a new snapshot in
     /// which the book is marked removed (`isRemove = 1`, `deleteDate`) and a
-    /// `file` tombstone is appended. Older snapshots and the cached book file
-    /// on the server are left untouched, so nothing can be lost by accident.
+    /// `file` tombstone is appended.
+    ///
+    /// The book file itself is removed from the server as well, so the space
+    /// it took is actually reclaimed. The blob is content-addressed, so it is
+    /// only deleted when no other live entry points at the same path; a book
+    /// that was added twice keeps working. Older snapshots are never
+    /// modified, but they can no longer restore the deleted book's content.
+    ///
     /// Returns the new snapshot name, or nil when the cloud has no matching book.
     func deleteBook(_ book: LibraryBook) throws -> String? {
         let password = try requirePassword()
@@ -4254,6 +4280,16 @@ final class ZenReaderSync {
             createdAt: uploadDate,
             previousSnapshotName: latest.name
         )
+        // Now that the tombstone is durable, the book file can go. The blob
+        // is content-addressed, so another live entry may still point at the
+        // same path — that one has to keep working, so the file stays until
+        // the last reference is gone. A failed delete only wastes space; the
+        // book is already removed from every shelf, so it must not fail the
+        // deletion.
+        let plan = DeletionRule.resolveDeletions(in: files, deleteObjectID: objectID)
+        for path in plan.deletedPaths {
+            try? client.deleteObject(relativePath: path)
+        }
         lastCompletedAt = Date()
         return uploadName
     }
@@ -5069,6 +5105,8 @@ final class ZenReaderSync {
     /// The phone records both the local database object ID and the real
     /// content-addressed path inside `extraJSON`; the path is what the object
     /// store can be downloaded by.
+
+
     private static func webdavInfo(from entry: [String: Any]) -> (path: String, sha256: String?)? {
         let payload: [String: Any]?
         if let raw = entry["extraJSON"] as? String {
@@ -12227,10 +12265,10 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         alert.informativeText = L(
             "会向 WebDAV 写入一次新的删除快照；使用同一同步目录的其他设备下次同步后，书架里也不再显示这本书。\n\n"
                 + cacheNote
-                + "\n旧快照不会被修改或删除，所以数据仍可从历史快照找回。",
+                + "\n云端上的书籍文件也会一并删除，旧快照仍会保留，但已无法再从历史快照取回这本书的内容。",
             "A new deletion snapshot is written to WebDAV; after the next sync the book also disappears from shelves on other devices using the same sync folder.\n\n"
                 + cacheNote
-                + "\nOlder snapshots are never modified or deleted, so the data can still be recovered from history."
+                + "\nThe book file is deleted from WebDAV as well. Older snapshots stay, but they can no longer restore this book's content."
         )
         alert.alertStyle = .warning
         alert.addButton(withTitle: L("从 WebDAV 删除", "Delete from WebDAV"))

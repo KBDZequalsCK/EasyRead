@@ -33,7 +33,7 @@ jobs:
           node-version: '22'
       - name: Run the protocol vectors
         working-directory: apps/harmony
-        run: node --experimental-transform-types --test tests/protocol-vectors.test.mjs
+        run: node --experimental-transform-types --test tests/protocol-vectors.test.mjs tests/deletion-vectors.test.mjs
 
   regression:
     name: Regression tests

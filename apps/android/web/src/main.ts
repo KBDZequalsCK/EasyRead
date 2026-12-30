@@ -1413,7 +1413,7 @@ function showBookMenu(book: LibraryBook): void {
 
 function confirmRemoveBook(book: LibraryBook, fromCloud: boolean): void {
   const message = fromCloud
-    ? '会新建一个云端删除快照，并移除本机上的这本书。手机同步后也会从书架消失。确定删除《' +
+    ? '会新建一个云端删除快照，删除云端上的书籍文件，并移除本机上的这本书。手机同步后也会从书架消失。确定删除《' +
       esc(book.title) + '》吗？'
     : '只删除本机书架和 App 私有目录中的文件，不会影响云端。确定删除《' + esc(book.title) + '》吗？';
   openSheet(fromCloud ? '从云端删除' : '删除书籍',

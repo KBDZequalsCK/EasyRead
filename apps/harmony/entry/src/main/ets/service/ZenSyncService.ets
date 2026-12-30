@@ -6,6 +6,7 @@ import { WebDavClient, SnapshotInfo, WebDavError } from './WebDavClient';
 import { HashService } from './HashService';
 import { LibraryBook, SyncResult, ZenPositionPayload } from '../model/LibraryModels';
 import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
+import { resolveDeletions } from './DeletionRule';
 import { TextModel } from '../parser/BookTypes';
 import { ZenTextLocator } from './ZenTextLocator';
 import { AppPaths, FileService } from './FileService';
@@ -931,6 +932,20 @@ export class ZenSyncService {
       await this.publishManifest(client, root, uploadedName, uploadDate, latest.name);
     } catch (error) {
       // The deletion snapshot is already safe; only the pointer update failed.
+    }
+    // Now that the tombstone is durable, the book file can go. The blob is
+    // content-addressed, so another live entry may still point at the same
+    // path — that one has to keep working, so the file stays until the last
+    // reference is gone. A failed delete only wastes space; the book is
+    // already removed from every shelf, so it must not fail the deletion.
+    const plan = resolveDeletions(files, objectID);
+    for (let i = 0; i < plan.deletedPaths.length; i++) {
+      try {
+        await client.deleteObject(plan.deletedPaths[i]);
+      } catch (error) {
+        // The book is already gone from every shelf; a leftover file only
+        // wastes space.
+      }
     }
     config.lastSyncAt = Date.now();
     SettingsStore.shared().saveSync();

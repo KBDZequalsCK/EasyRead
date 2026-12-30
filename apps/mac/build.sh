@@ -32,6 +32,7 @@ SOURCES=(
   "$ROOT_DIR/Sources/EasyRead/ComicReaderView.swift"
   "$ROOT_DIR/Sources/EasyRead/RTFRenderer.swift"
   "$ROOT_DIR/Sources/EasyRead/DOCXRenderer.swift"
+  "$ROOT_DIR/Sources/EasyRead/DeletionRule.swift"
   "$ROOT_DIR/Sources/EasyRead/ReaderPagerScript.swift"
   "$ROOT_DIR/Sources/EasyRead/BookCoverLoader.swift"
   "$ROOT_DIR/Sources/EasyRead/main.swift"

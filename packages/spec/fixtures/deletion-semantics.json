@@ -1,0 +1,146 @@
+{
+  "$comment": "Deletion semantics. See PROTOCOL.md section 4.4. Every client must delete the book file from the server after the tombstone snapshot is written, and must not delete a blob another live entry still points at.",
+  "cases": [
+    {
+      "description": "a single live book is deleted",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [
+          "objects/books/aaa.epub"
+        ],
+        "keptPaths": [],
+        "reason": "No other live entry points at the blob, so the file goes."
+      }
+    },
+    {
+      "description": "two entries share one blob; deleting one keeps the file",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\",\"sha256\":\"aaa\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "copy of book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [
+          "objects/books/aaa.epub"
+        ],
+        "reason": "The blob is content-addressed, so b2 still needs it."
+      }
+    },
+    {
+      "description": "deleting the last entry that shares a blob removes the file",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\",\"sha256\":\"aaa\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "copy of book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "b2",
+      "expect": {
+        "deletedPaths": [
+          "objects/books/aaa.epub"
+        ],
+        "keptPaths": [],
+        "reason": "The other entry is already tombstoned, so nothing live needs the blob."
+      }
+    },
+    {
+      "description": "different books keep their own blobs",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "one.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\",\"sha256\":\"aaa\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "two.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/bbb.epub\",\"sha256\":\"bbb\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [
+          "objects/books/aaa.epub"
+        ],
+        "keptPaths": [],
+        "reason": "Only the deleted book's own blob goes; the other book's blob was never a candidate."
+      }
+    },
+    {
+      "description": "an entry without a recorded path deletes no file",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "No extraJSON.webdav.path means there is nothing to delete. The tombstone is still written."
+      }
+    },
+    {
+      "description": "a path outside objects/ is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"../escape.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "A path that does not start with objects/ or contains .. is not a blob we may touch."
+      }
+    }
+  ],
+  "rules": [
+    "The tombstone snapshot is written BEFORE the file is deleted.",
+    "A file delete that fails does not fail the deletion: the tombstone already removed the book from every shelf.",
+    "Removing the book from the shelf, or deleting the local copy, writes no snapshot and touches no cloud file."
+  ]
+}

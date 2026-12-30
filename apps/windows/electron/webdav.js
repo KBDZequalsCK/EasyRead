@@ -352,6 +352,55 @@ function entryExtra(entry) {
   return extra && typeof extra === 'object' ? extra : {};
 }
 
+/**
+ * The paths that may be deleted when a book is removed from the cloud.
+ *
+ * The blob is content-addressed, so two entries can point at the same file.
+ * The file may only go once no live entry needs it any more.
+ *
+ * The rule is defined by packages/spec/fixtures/deletion-semantics.json;
+ * every platform implements the same one and is checked against the same
+ * vectors.
+ */
+function resolveDeletions(files, deleteObjectID) {
+  const deletedPaths = [];
+  const keptPaths = [];
+  if (!deleteObjectID) return { deletedPaths, keptPaths };
+  const seen = new Set();
+  for (const entry of Array.isArray(files) ? files : []) {
+    if (!entry || String(entry.objectID || '') !== deleteObjectID) continue;
+    const path = blobPath(entry);
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    const stillReferenced = (Array.isArray(files) ? files : []).some(
+      (other) =>
+        other &&
+        String(other.objectID || '') !== deleteObjectID &&
+        Number(other.isRemove || 0) === 0 &&
+        blobPath(other) === path
+    );
+    if (stillReferenced) keptPaths.push(path);
+    else deletedPaths.push(path);
+  }
+  return { deletedPaths, keptPaths };
+}
+
+/**
+ * The path of the file a snapshot entry points at, but only when it is one
+ * this client may touch: below objects/, and without a ".." segment.
+ *
+ * Unlike entryObjectPath, which falls back to guessing a name from the
+ * objectID, this returns '' when the entry records no path. A deletion must
+ * never guess where a file is.
+ */
+function blobPath(entry) {
+  const extra = entryExtra(entry);
+  const raw = extra && extra.webdav ? extra.webdav.path : '';
+  const path = typeof raw === 'string' ? raw.trim() : '';
+  if (!path.startsWith('objects/') || path.includes('..')) return '';
+  return path;
+}
+
 function entryObjectPath(entry) {
   const extra = entryExtra(entry);
   if (extra.webdav && extra.webdav.path) return extra.webdav.path;
@@ -1391,8 +1440,15 @@ async function removeBookExclusive(id) {
     const files = cloneEntries(snapshot.payload && snapshot.payload.files);
     let changed = false;
     const removedAt = Date.now();
+    // The entries this deletion covers. The book may be matched by its
+    // objectID or by the remote path, so the matched objectIDs are collected
+    // rather than assumed.
+    const removedObjectIDs = [];
     for (const entry of files) {
       if ((book.objectID && entry.objectID === book.objectID) || (book.remotePath && entryObjectPath(entry) === book.remotePath)) {
+        if (entry.objectID && removedObjectIDs.indexOf(entry.objectID) < 0) {
+          removedObjectIDs.push(entry.objectID);
+        }
         entry.isRemove = 1;
         entry.deleteDate = removedAt;
         // Deleting is an edit with the newest clock. Without this the tombstone
@@ -1414,6 +1470,22 @@ async function removeBookExclusive(id) {
     }
     if (changed) {
       await publish(client, files, snapshot.dataPath, { snapshot, baseFiles: snapshot.payload && snapshot.payload.files });
+    }
+    // Now that the tombstone is durable, the book file can go. The blob is
+    // content-addressed, so another live entry may still point at the same
+    // path — that one has to keep working, so the file stays until the last
+    // reference is gone. A failed delete only wastes space; the book is
+    // already removed from every shelf, so it must not fail the deletion.
+    for (const objectID of removedObjectIDs) {
+      const plan = resolveDeletions(files, objectID);
+      for (const target of plan.deletedPaths) {
+        try {
+          await client.deleteObject(target);
+        } catch (error) {
+          // The book is already gone from every shelf; a leftover file only
+          // wastes space.
+        }
+      }
     }
     return { ok: true };
   } catch (error) {
@@ -1449,6 +1521,7 @@ module.exports = {
     rebaseEntries,
     entryObjectPath,
     entrySha256,
+    resolveDeletions,
     inspectLocalFile,
     cloudPath,
     localNameFor,

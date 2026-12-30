@@ -364,6 +364,29 @@ class WebDAVClient {
     return this.readBuffer(response, options.maxBytes || this.maxDownloadBytes, '下载文件');
   }
 
+  /**
+   * Deletes one object below the layout root.
+   *
+   * Returns false when the object was already gone, so a caller that only
+   * wants the file to disappear does not have to treat "not found" as an
+   * error.
+   */
+  async deleteObject(relative) {
+    // Only blobs below objects/ may be deleted. A snapshot comes from another
+    // device and could name any path; a ".." segment would let it reach
+    // outside the library folder.
+    const clean = String(relative || '').trim();
+    if (!clean.startsWith('objects/') || clean.includes('..')) {
+      throw new Error('拒绝删除 objects/ 之外的路径');
+    }
+    const response = await this.request('DELETE', clean, { allowStatus: true });
+    const status = response.status;
+    if (response.body) await response.body.cancel().catch(() => {});
+    if (status === 404) return false;
+    if (!response.ok) throw responseError('DELETE', this.url(relative), status);
+    return true;
+  }
+
   async getJSONResource(relative) {
     const response = await this.request('GET', relative, { allow404: true });
     if (!response) return { value: null, etag: '', status: 404 };

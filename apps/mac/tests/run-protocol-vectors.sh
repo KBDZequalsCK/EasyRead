@@ -12,3 +12,8 @@ trap 'rm -rf "$BIN_DIR"' EXIT
 
 swiftc -O "$ROOT_DIR/tests/protocol-vectors-test.swift" -o "$BIN_DIR/protocol-vectors-test"
 "$BIN_DIR/protocol-vectors-test" "$SPEC_DIR"
+
+swiftc -O "$ROOT_DIR/tests/deletion-vectors-test.swift" \
+  "$ROOT_DIR/Sources/EasyRead/DeletionRule.swift" \
+  -o "$BIN_DIR/deletion-vectors-test"
+"$BIN_DIR/deletion-vectors-test" "$SPEC_DIR"

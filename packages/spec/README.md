@@ -16,7 +16,9 @@
 | `fixtures/canonical-payload-strip-createdat.json` | `createdAt` 剥离前后的对照 |
 | `fixtures/snapshot-structure.json` | 快照正文的字段语义 |
 | `fixtures/manifest-structure.json` | manifest 字段与校验和关系 |
+| `fixtures/deletion-semantics.json` | 删除语义：哪些云端文件可以删、哪些必须留 |
 | `run-vectors.mjs` | 参考执行器（只用 Node 内置能力） |
+| `deletion-rule.mjs` | 删除规则的参考实现 |
 
 ## 跑向量
 
