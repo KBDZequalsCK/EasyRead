@@ -1,0 +1,23 @@
+/**
+ * Entry point of the shared parser core.
+ *
+ * One source of truth for book parsing and the JSON codec. The HarmonyOS
+ * app consumes it as a local module (easyread_core) and the Android app
+ * bundles it with esbuild under the same name.
+ */
+
+export { AssetBlob, BookMeta, ChapterLink, ComicPageInfo, RenderedBook, RenderedComic, TextChapter, TextModel } from './src/main/ets/parser/BookTypes';
+export { ByteBuffer, Bytes, TextCodec } from './src/main/ets/parser/Bytes';
+export { ImageSize, comicChapters, imageSize, isComicImage, renderCBZ } from './src/main/ets/parser/CbzParser';
+export { renderDOCX } from './src/main/ets/parser/DOCXRenderer';
+export { renderEPUB } from './src/main/ets/parser/EpubParser';
+export { renderFB2 } from './src/main/ets/parser/FB2Renderer';
+export { HtmlText } from './src/main/ets/parser/HtmlText';
+export { inflateRaw } from './src/main/ets/parser/Inflate';
+export { renderMarkdown } from './src/main/ets/parser/MarkdownRenderer';
+export { isMOBI, renderMOBI } from './src/main/ets/parser/MobiParser';
+export { renderRTF } from './src/main/ets/parser/RTFRenderer';
+export { comicaPageSort, renderTXT } from './src/main/ets/parser/TxtParser';
+export { XmlAttr, XmlLite, XmlTag, baseName, dirName, resolvePath, stripExtension } from './src/main/ets/parser/XmlLite';
+export { JsonCodec, JsonKind, JsonNode } from './src/main/ets/parser/ZenJson';
+export { ZipArchive, ZipEntry, naturalCompare } from './src/main/ets/parser/ZipReader';

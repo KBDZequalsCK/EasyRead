@@ -23,7 +23,22 @@
       {
         "name": "release"
       }
-    ]
+    ],
+  "signingConfigs": [
+    {
+      "name": "default",
+      "type": "HarmonyOS",
+      "material": {
+        "certpath": "/Users/kbdz/.ohos/config/default_EasyRead-Harmony_DXyhQ2SRDbe14XDNf5BZWuzj-9fMzPm3ZEsTp9ec3r4=.cer",
+        "keyAlias": "debugKey",
+        "keyPassword": "0000001BFF840DC257B07EEAEF6EB0A43932702D687CCD6F1212EB3DF16A72E2730C2848094AC3553ADAB3",
+        "profile": "/Users/kbdz/.ohos/config/default_EasyRead-Harmony_DXyhQ2SRDbe14XDNf5BZWuzj-9fMzPm3ZEsTp9ec3r4=.p7b",
+        "signAlg": "SHA256withECDSA",
+        "storeFile": "/Users/kbdz/.ohos/config/default_EasyRead-Harmony_DXyhQ2SRDbe14XDNf5BZWuzj-9fMzPm3ZEsTp9ec3r4=.p12",
+        "storePassword": "0000001B0B99903D5E61522780FC70165CFD6FF94BA1F519CA4CC3F7891E248430E72B7CBEECD08F979F28"
+      }
+    }
+  ]
   },
   "modules": [
     {
@@ -37,6 +52,10 @@
           ]
         }
       ]
+    },
+    {
+      "name": "easyread_core",
+      "srcPath": "../../packages/core"
     }
   ]
 }

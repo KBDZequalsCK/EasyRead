@@ -1,5 +1,5 @@
 import { ReaderSettings, SyncConfig, SyncNamespace } from '../model/LibraryModels';
-import { JsonCodec, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonNode } from 'easyread_core';
 import { AppPaths, FileService } from './FileService';
 import { util } from '@kit.ArkTS';
 

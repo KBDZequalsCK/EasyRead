@@ -1,4 +1,4 @@
-import { TextChapter, TextModel } from '../parser/BookTypes';
+import { TextChapter, TextModel } from 'easyread_core';
 import { ZenPositionPayload } from '../model/LibraryModels';
 
 class CollapsedText {

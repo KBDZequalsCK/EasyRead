@@ -1187,6 +1187,26 @@ function updateDrawerTabs(): void {
   }
 }
 
+/**
+ * Depth of each row in the table of contents, derived from parent and child
+ * levels the way the shared parser emits them: volume dividers sit at level 0
+ * and their chapters at level 1, while a plain book whose chapters are all at
+ * one level stays a flat list with every row at depth 0.
+ */
+function chapterDisplayDepths(list: ReaderChapter[]): number[] {
+  const depths: number[] = [];
+  const stack: number[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const level = list[i].level;
+    while (stack.length > 0 && list[stack[stack.length - 1]].level >= level) {
+      stack.pop();
+    }
+    depths.push(stack.length === 0 ? 0 : depths[stack[stack.length - 1]] + 1);
+    stack.push(i);
+  }
+  return depths;
+}
+
 function renderDrawer(): void {
   updateDrawerTabs();
   const body = el<HTMLDivElement>('drawer-body');
@@ -1200,11 +1220,14 @@ function renderDrawer(): void {
       return;
     }
     const index = chapterIndexAt(progress);
+    const depths = chapterDisplayDepths(chapters);
     let html = '';
     for (let i = 0; i < chapters.length; i++) {
       const chapter = chapters[i];
-      const prefix = chapter.level > 0 ? '<span class="level">' + '·'.repeat(Math.min(chapter.level, 3)) + '</span>' : '';
-      html += '<div class="chapter-row' + (i === index ? ' current' : '') + '" data-chapter="' + i + '">' +
+      const depth = Math.min(depths[i], 3);
+      const prefix = depth > 0 ? '<span class="level">' + '·'.repeat(depth) + '</span>' : '';
+      const indent = depth > 0 ? ' style="padding-left:' + (depth * 14) + 'px"' : '';
+      html += '<div class="chapter-row' + (i === index ? ' current' : '') + '"' + indent + ' data-chapter="' + i + '">' +
         prefix + esc(chapter.title.length > 0 ? chapter.title : '第 ' + (i + 1) + ' 章') + '</div>';
     }
     body.innerHTML = html;

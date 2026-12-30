@@ -7,6 +7,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..');
 const outDir = resolve(root, 'app/src/main/assets/app');
 
+// The book parsers live in one place, shared with the HarmonyOS build.
+// HarmonyOS resolves 'easyread_core' through oh-package.json5; here the
+// bundler resolves it to the same source file.
+const coreEntry = resolve(here, '..', '..', '..', 'packages', 'core', 'Index.ts');
+
 await mkdir(outDir, { recursive: true });
 await build({
   entryPoints: [resolve(here, 'src/main.ts')],
@@ -17,6 +22,7 @@ await build({
   charset: 'utf8',
   sourcemap: false,
   logLevel: 'info',
+  alias: { easyread_core: coreEntry },
   outfile: resolve(outDir, 'app.js')
 });
 await copyFile(resolve(here, 'index.html'), resolve(outDir, 'index.html'));

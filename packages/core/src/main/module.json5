@@ -1,0 +1,11 @@
+{
+  "module": {
+    "name": "easyread_core",
+    "type": "har",
+    "deviceTypes": [
+      "phone",
+      "tablet",
+      "2in1"
+    ]
+  }
+}

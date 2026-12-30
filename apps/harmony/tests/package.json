@@ -1,0 +1,13 @@
+{
+  "name": "easyread-harmony-tests",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Node test runner for the HarmonyOS service and parser tests",
+  "type": "module",
+  "scripts": {
+    "test": "node run-tests.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

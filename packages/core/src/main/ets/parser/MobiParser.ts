@@ -175,10 +175,9 @@ class MOBIHeader {
 
     const titleOffset = u32(0x54);
     const titleLength = u32(0x58);
-    let titleBytes = new Uint8Array(0);
-    if (titleOffset > 0 && titleLength > 0 && titleOffset + titleLength <= record.length) {
-      titleBytes = record.subarray(titleOffset, titleOffset + titleLength);
-    }
+    const titleBytes = (titleOffset > 0 && titleLength > 0 && titleOffset + titleLength <= record.length)
+      ? record.subarray(titleOffset, titleOffset + titleLength)
+      : new Uint8Array(0);
     this.title = MobiParser.decode(titleBytes, page).trim();
 
     const authorBytes = this.exth.get(100);

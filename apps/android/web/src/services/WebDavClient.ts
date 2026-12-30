@@ -1,4 +1,4 @@
-import { JsonCodec, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonNode } from 'easyread_core';
 import { HashService } from './HashService';
 import * as Native from './NativeBridge';
 

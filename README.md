@@ -13,28 +13,35 @@ EasyRead 是一款本地电子书阅读器，支持 macOS、Windows、HarmonyOS 
 | HarmonyOS | ArkTS / ArkUI 原生 | [`apps/harmony`](apps/harmony) |
 | Android | Java WebView 壳 + TypeScript 阅读内核 | [`apps/android`](apps/android) |
 
-四个端**不共享实现代码**——Swift、CommonJS、ArkTS、TypeScript 无法共用一份
-源码。它们共享的是两样东西：
+共享的有三样东西：
 
-1. **协议规范** —— [`packages/spec/PROTOCOL.md`](packages/spec/PROTOCOL.md)，
-   云端 WebDAV 目录结构、快照格式、校验和算法的唯一权威定义。
-2. **黄金测试向量** —— [`packages/spec/fixtures/`](packages/spec/fixtures)，
+1. **解析核心** [`packages/core`](packages/core) —— EPUB / TXT / MOBI / FB2 / CBZ /
+   RTF / DOCX / Markdown 解析器与 `ZenJson` 编解码器。HarmonyOS 与 Android
+   直接引用**同一份源码**，用同一个包名 `easyread_core` 导入。
+2. **协议规范** [`packages/spec/PROTOCOL.md`](packages/spec/PROTOCOL.md) ——
+   云端 WebDAV 目录结构、快照格式、校验和算法与删除语义的唯一权威定义。
+3. **黄金测试向量** [`packages/spec/fixtures/`](packages/spec/fixtures) ——
    每个客户端都必须跑通的同一组断言。
 
-这就是「同一个应用」在这个仓库里的含义：**同一份协议，同一组测试，
-而不是同一份代码**。
+## 哪些共用代码，哪些不共用
 
-## 为什么分成四个目录而不是合并实现
+能共用的部分已经共用：**解析层与协议**。这部分逻辑与 UI 无关，是四端最容易
+写歪的地方（进度换算、JSON 序列化、快照结构）。
 
-各端的历史、功能和目标用户都不同，且技术栈没有交集：
+不共用的是**界面与各平台的壳**——四端用的是四套 UI 工具链：
 
-- HarmonyOS 与 Android 共享一份 TypeScript 解析层（历史上是复制粘贴的），
-  但两端的 UI 层和服务层已经各自演化；
-- Windows 是从 Mac 版移植的 Electron 实现，格式解析层是独立写的；
-- macOS 是原生 Swift，结构与其它三端完全不同。
+- macOS 是原生 AppKit / Swift，窗口、书架、设置都是 Swift 写的；
+- HarmonyOS 用 ArkUI / ArkTS；
+- Android 的界面是 WebView 里的一套网页；
+- Windows 的界面是 Electron 里的网页。
 
-强行抽公共库会引入一个跨语言的构建系统，收益不足以抵消复杂度。共享协议和
-测试向量则以极低的成本，拿到了真正要紧的东西：**行为一致**。
+这与 YepMusicPlayer 那种「一套 Electron 代码跑四个系统」不同：那里界面本身
+就是同一份代码。这里四端的界面各自独立，硬要把界面统一成一套 Electron 就意味
+着重写 macOS 与 HarmonyOS 客户端。能共用的是界面**下面**的内核——这正是
+`packages/core` 的边界，后续还会逐步往里收同步逻辑与阅读器脚本。
+
+目前尚未共用解析核心的两端：macOS（原生 Swift 解析器）和 Windows（`electron/formats/`
+下的独立 JS 实现）。它们的协议行为由共享规范与向量约束。
 
 ## 快速开始
 
@@ -47,8 +54,10 @@ cd apps/mac && ARCH=universal ./build.sh
 # Windows
 cd apps/windows && npm ci && npm test && npm run dist
 
-# HarmonyOS —— 用 DevEco Studio 打开 apps/harmony
-# 签名配置需要在 DevEco 里设置，仓库不含任何证书材料
+# HarmonyOS —— 先链接本地模块，再用 DevEco Studio 打开 apps/harmony
+cd apps/harmony && ohpm install
+# ohpm 在 DevEco Studio 的 tools/ohpm/bin 下；签名配置在 DevEco 里设置，
+# 仓库不含任何证书材料
 
 # Android
 cd apps/android/web && npm ci && npm run build
@@ -81,19 +90,19 @@ git ls-files -v apps/harmony/build-profile.json5   # S 表示已保护
 git update-index --skip-worktree apps/harmony/build-profile.json5
 ```
 
-### 跑协议测试
+### 跑测试
 
-每个客户端都有针对共享向量的测试：
+协议向量与解析器测试在两端（HarmonyOS、Android）跑的是同一组共享测试：
 
 ```sh
-node packages/spec/run-vectors.mjs                            # 参考执行器
-(cd apps/harmony  && node --experimental-transform-types --test tests/protocol-vectors.test.mjs)
-(cd apps/android/web && npm test)
-(cd apps/windows && node tools/protocol-vectors-test.js)
-(cd apps/mac && ./tests/run-protocol-vectors.sh)
+node packages/spec/run-vectors.mjs                                  # 参考执行器
+(cd apps/harmony/tests && npm ci && npm test)                       # HarmonyOS：向量 + URL 规则 + 共享解析器
+(cd apps/android/web && npm ci && npm test)                         # Android：向量 + 共享解析器
+(cd apps/windows && node tools/protocol-vectors-test.js)            # Windows
+(cd apps/mac && ./tests/run-protocol-vectors.sh)                    # macOS
 ```
 
-改协议时，四端测试必须同时变绿。详见
+改协议时，各端测试必须同时变绿。详见
 [`packages/spec/README.md`](packages/spec/README.md)。
 
 ## CI
@@ -105,8 +114,8 @@ node packages/spec/run-vectors.mjs                            # 参考执行器
 | `protocol.yml` | `packages/spec/**` | 参考执行器跑向量 |
 | `macos.yml` | `apps/mac/**` | 向量测试 + 构建 universal 二进制 |
 | `windows.yml` | `apps/windows/**` | 回归测试 + 打包 NSIS 安装包 |
-| `harmony.yml` | `apps/harmony/**` | 向量测试 + 回归测试 |
-| `android.yml` | `apps/android/**` | 类型检查 + 向量测试 + 构建 APK |
+| `harmony.yml` | `apps/harmony/**`、`packages/core/**` | 向量测试 + URL 规则 + 共享解析器测试 |
+| `android.yml` | `apps/android/**`、`packages/core/**` | 类型检查 + 向量/解析器测试 + 构建 APK |
 
 ## 发布
 

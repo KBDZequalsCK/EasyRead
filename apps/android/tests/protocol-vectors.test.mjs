@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
-import { JsonCodec } from '../web/src/parser/ZenJson.ts';
+import { JsonCodec } from 'easyread_core';
 import webdavRoots from '../../../packages/spec/fixtures/webdav-roots.json';
 import canonicalPayload from '../../../packages/spec/fixtures/canonical-payload.json';
 import stripCreatedAt from '../../../packages/spec/fixtures/canonical-payload-strip-createdat.json';

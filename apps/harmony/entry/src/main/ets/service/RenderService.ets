@@ -1,15 +1,6 @@
-import { RenderedBook } from '../parser/BookTypes';
+import { RenderedBook, TextCodec, ZipArchive, renderDOCX, renderEPUB as renderEpubBook, renderFB2, renderMOBI, renderMarkdown, renderRTF, renderTXT } from 'easyread_core';
 import { LibraryBook, ReaderSettings } from '../model/LibraryModels';
 import { FileService } from './FileService';
-import { ZipArchive } from '../parser/ZipReader';
-import { TextCodec } from '../parser/Bytes';
-import { renderTXT } from '../parser/TxtParser';
-import { renderEPUB as renderEpubBook } from '../parser/EpubParser';
-import { renderMarkdown } from '../parser/MarkdownRenderer';
-import { renderFB2 } from '../parser/FB2Renderer';
-import { renderRTF } from '../parser/RTFRenderer';
-import { renderDOCX } from '../parser/DOCXRenderer';
-import { renderMOBI } from '../parser/MobiParser';
 
 export class RenderService {
   static render(book: LibraryBook, settings: ReaderSettings,

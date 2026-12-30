@@ -9,16 +9,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import vectors from '../../../packages/spec/fixtures/deletion-semantics.json' with { type: 'json' };
 
 import { resolveDeletions } from '../web/src/services/DeletionRule.ts';
-import { JsonNode } from '../web/src/parser/ZenJson.ts';
+import { JsonNode } from 'easyread_core';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const specRoot = join(here, '..', '..', '..', 'packages', 'spec', 'fixtures');
-const vectors = JSON.parse(readFileSync(join(specRoot, 'deletion-semantics.json'), 'utf8'));
 
 /** The vectors describe plain objects; the client works on a JSON tree. */
 function toNode(entry) {

@@ -1,5 +1,5 @@
 import { LibraryBook } from '../model/LibraryModels';
-import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonKind, JsonNode } from 'easyread_core';
 import { AppPaths, FileService } from './FileService';
 
 export class BookFormats {

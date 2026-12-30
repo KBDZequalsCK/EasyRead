@@ -5,5 +5,5 @@
   "main": "",
   "author": "kbdz",
   "license": "MIT",
-  "dependencies": {}
+  "dependencies": { "easyread_core": "file:../../../packages/core" }
 }

@@ -1,14 +1,10 @@
-import { ChapterLink, RenderedBook, RenderedComic, TextModel } from '../parser/BookTypes';
+import { ChapterLink, HtmlText, JsonCodec, JsonKind, JsonNode, RenderedBook, RenderedComic, TextModel, ZipArchive, comicChapters, imageSize, renderCBZ } from 'easyread_core';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BookFormats, LibraryStore } from './LibraryStore';
 import { LibraryBook, ReaderChapter, ReaderSettings } from '../model/LibraryModels';
 import { AppPaths, FileService } from './FileService';
 import { RenderService } from './RenderService';
 import { ReaderDocument } from './ReaderDocument';
-import { ZipArchive } from '../parser/ZipReader';
-import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
-import { renderCBZ, comicChapters, imageSize } from '../parser/CbzParser';
-import { HtmlText } from '../parser/HtmlText';
 
 export class PreparedBook {
   kind: string = 'html';

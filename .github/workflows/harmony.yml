@@ -8,11 +8,13 @@ on:
     branches: [main]
     paths:
       - 'apps/harmony/**'
+      - 'packages/core/**'
       - 'packages/spec/**'
       - '.github/workflows/harmony.yml'
   pull_request:
     paths:
       - 'apps/harmony/**'
+      - 'packages/core/**'
       - 'packages/spec/**'
       - '.github/workflows/harmony.yml'
   workflow_dispatch:
@@ -22,8 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  vectors:
-    name: Protocol vectors
+  tests:
+    name: Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -31,19 +33,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Run the protocol vectors
-        working-directory: apps/harmony
-        run: node --experimental-transform-types --test tests/protocol-vectors.test.mjs tests/deletion-vectors.test.mjs
-
-  regression:
-    name: Regression tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Run the WebDAV URL tests
-        working-directory: apps/harmony
-        run: node --experimental-transform-types --test tests/webdav-url.test.mjs
+          cache: npm
+          cache-dependency-path: apps/harmony/tests/package-lock.json
+      - name: Install the test runner
+        working-directory: apps/harmony/tests
+        run: npm ci
+      - name: Run the HarmonyOS tests (protocol vectors, URL rules, shared parsers)
+        working-directory: apps/harmony/tests
+        run: npm test

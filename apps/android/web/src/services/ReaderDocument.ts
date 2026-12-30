@@ -1,5 +1,5 @@
 import { LibraryBook, ReaderSettings } from '../model/LibraryModels';
-import { JsonCodec, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonNode } from 'easyread_core';
 import { READER_SCRIPT } from '../reader/ReaderScript';
 
 export class ReaderDocument {

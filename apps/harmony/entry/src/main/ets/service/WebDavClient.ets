@@ -1,6 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
-import { JsonCodec, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonNode } from 'easyread_core';
 import { SyncNamespace } from '../model/LibraryModels';
 import { HashService } from './HashService';
 import { normalizeWebDavRoots, WebDavUrlError, webDavUrl } from './WebDavUrl';

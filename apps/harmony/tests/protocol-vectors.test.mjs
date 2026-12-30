@@ -9,31 +9,25 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import webdavRoots from '../../../packages/spec/fixtures/webdav-roots.json' with { type: 'json' };
+import canonicalPayload from '../../../packages/spec/fixtures/canonical-payload.json' with { type: 'json' };
+import stripCreatedAt from '../../../packages/spec/fixtures/canonical-payload-strip-createdat.json' with { type: 'json' };
 
 import {
   normalizeWebDavRoots,
   webDavUrl,
   WebDavUrlError,
 } from '../entry/src/main/ets/service/WebDavUrl.ts';
-import { JsonCodec } from '../entry/src/main/ets/parser/ZenJson.ts';
+import { JsonCodec } from 'easyread_core';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const specRoot = join(here, '..', '..', '..', 'packages', 'spec', 'fixtures');
-
-function load(name) {
-  return JSON.parse(readFileSync(join(specRoot, name), 'utf8'));
-}
 
 function sha256Hex(text) {
   return createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
 }
 
 test('server address normalization matches the shared vectors', () => {
-  for (const vector of load('webdav-roots.json')) {
+  for (const vector of webdavRoots) {
     const { server, collection } = vector.input;
     if (vector.expect.error !== undefined) {
       assert.throws(
@@ -51,7 +45,7 @@ test('server address normalization matches the shared vectors', () => {
 });
 
 test('canonical serialization matches the shared vectors', () => {
-  for (const vector of load('canonical-payload.json')) {
+  for (const vector of canonicalPayload) {
     const canonical = JsonCodec.canonical(JsonCodec.parse(vector.inputText));
     assert.equal(canonical, vector.expect.canonical, vector.description);
     assert.equal(Buffer.byteLength(canonical, 'utf8'), vector.expect.size, vector.description);
@@ -60,7 +54,7 @@ test('canonical serialization matches the shared vectors', () => {
 });
 
 test('createdAt is stripped before the payload is hashed', () => {
-  for (const vector of load('canonical-payload-strip-createdat.json')) {
+  for (const vector of stripCreatedAt) {
     const node = JsonCodec.parse(vector.inputText);
     node.objectValue.delete('createdAt');
     const canonical = JsonCodec.canonical(node);

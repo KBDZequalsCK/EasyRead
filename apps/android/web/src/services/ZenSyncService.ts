@@ -5,7 +5,7 @@ import { SettingsStore } from './SettingsStore';
 import { WebDavClient, SnapshotInfo, WebDavError } from './WebDavClient';
 import { HashService } from './HashService';
 import { LibraryBook, SyncResult, ZenPositionPayload } from '../model/LibraryModels';
-import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonKind, JsonNode } from 'easyread_core';
 import { resolveDeletions } from './DeletionRule';
 import { ZenTextLocator } from './ZenTextLocator';
 import { AppPaths } from './AppPaths';

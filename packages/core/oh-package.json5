@@ -1,0 +1,9 @@
+{
+  "name": "easyread_core",
+  "version": "1.0.0",
+  "description": "Shared TypeScript parser and protocol core for EasyRead",
+  "main": "Index.ts",
+  "author": "kbdz",
+  "license": "MIT",
+  "dependencies": {}
+}

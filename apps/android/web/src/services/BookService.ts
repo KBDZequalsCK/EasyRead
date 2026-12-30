@@ -1,4 +1,4 @@
-import { ChapterLink, RenderedBook, TextModel } from '../parser/BookTypes';
+import { ChapterLink, HtmlText, RenderedBook, TextModel } from 'easyread_core';
 import { BookFormats, LibraryStore } from './LibraryStore';
 import { LibraryBook, ReaderChapter, ReaderSettings } from '../model/LibraryModels';
 import { AppPaths } from './AppPaths';
@@ -107,6 +107,11 @@ export class BookService {
       prepared.error = rendered.error;
       return prepared;
     }
+    // Formats without a native heading hierarchy still need collapsible book
+    // groups when the file is a collection; this only touches flat tables
+    // that contain volume dividers or repeated per-book contents pages.
+    HtmlText.normalizeChapterLevels(rendered.chapters,
+      rendered.title.length > 0 ? rendered.title : book.title);
     if (rendered.html.trim().length === 0) {
       prepared.error = '这本书没有可显示的正文';
       return prepared;

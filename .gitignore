@@ -9,3 +9,7 @@ node_modules/
 
 # Build output
 *.log
+
+# Build output (any platform)
+build/
+BuildProfile.ets

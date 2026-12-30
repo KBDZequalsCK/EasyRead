@@ -1,4 +1,4 @@
-import { TextCodec } from '../parser/Bytes';
+import { TextCodec } from 'easyread_core';
 
 export class TextSupport {
   /**
