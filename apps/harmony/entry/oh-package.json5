@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.1.0",
+  "description": "EasyRead entry module",
+  "main": "",
+  "author": "kbdz",
+  "license": "MIT",
+  "dependencies": {}
+}
