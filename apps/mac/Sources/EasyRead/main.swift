@@ -4083,7 +4083,7 @@ final class ZenReaderSync {
             object["tombstones"] = TombstoneRule.appendTombstone(
                 to: tombstones,
                 objectID: objectID,
-                deletedAt: nowMilliseconds
+                deletedAt: Int(nowMilliseconds)
             )
         }
 
