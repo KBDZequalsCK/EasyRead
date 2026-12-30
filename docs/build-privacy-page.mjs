@@ -7,16 +7,22 @@
  * they only agree if they are generated from the same text.
  *
  * Usage:
- *   node docs/build-privacy-page.mjs
+ *   node docs/build-privacy-page.mjs [output-file]
+ *
+ * The output defaults to docs/privacy/index.html. The standalone
+ * EasyRead-Privacy repository passes the path of its own index.html, since
+ * that is where its Pages site is served from.
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = join(here, 'privacy-policy.md');
-const target = join(here, 'privacy', 'index.html');
+const target = process.argv[2]
+  ? resolve(process.cwd(), process.argv[2])
+  : join(here, 'privacy', 'index.html');
 
 const markdown = readFileSync(source, 'utf8');
 
@@ -187,5 +193,6 @@ ${body}
 </html>
 `;
 
+mkdirSync(dirname(target), { recursive: true });
 writeFileSync(target, page, 'utf8');
 console.log('privacy page written to ' + target);
