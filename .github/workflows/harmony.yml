@@ -1,0 +1,49 @@
+name: HarmonyOS
+
+# The HarmonyOS client. The app itself is built in DevEco Studio with a
+# Huawei signing certificate, so this job covers what can run on CI: the
+# TypeScript sources, the protocol vectors and the regression tests.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/harmony/**'
+      - 'packages/spec/**'
+      - '.github/workflows/harmony.yml'
+  pull_request:
+    paths:
+      - 'apps/harmony/**'
+      - 'packages/spec/**'
+      - '.github/workflows/harmony.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: harmony-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vectors:
+    name: Protocol vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run the protocol vectors
+        working-directory: apps/harmony
+        run: node --experimental-transform-types --test tests/protocol-vectors.test.mjs
+
+  regression:
+    name: Regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run the WebDAV URL tests
+        working-directory: apps/harmony
+        run: node --experimental-transform-types --test tests/webdav-url.test.mjs

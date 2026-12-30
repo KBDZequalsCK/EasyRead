@@ -1,0 +1,182 @@
+[
+  {
+    "description": "keys are sorted by byte order",
+    "inputText": "{\"b\":1,\"a\":2}",
+    "expect": {
+      "canonical": "{\"a\":2,\"b\":1}",
+      "size": 13,
+      "sha256": "d3626ac30a87e6f7a6428233b3c68299976865fa5508e4267c5415c76af7a772"
+    }
+  },
+  {
+    "description": "a nested object is sorted too",
+    "inputText": "{\"z\":{\"y\":1,\"x\":2},\"a\":3}",
+    "expect": {
+      "canonical": "{\"a\":3,\"z\":{\"x\":2,\"y\":1}}",
+      "size": 25,
+      "sha256": "8d4ec158025ac90e3962f423d3201b8e960ee4280830656f6e536587a1f00fe9"
+    }
+  },
+  {
+    "description": "slashes are escaped",
+    "inputText": "{\"path\":\"objects/books/a.epub\"}",
+    "expect": {
+      "canonical": "{\"path\":\"objects\\/books\\/a.epub\"}",
+      "size": 33,
+      "sha256": "7f891c0fc3dbcbdc0145943dc39ac1f65c37d0dd3665390afea78dd2bc8e8146"
+    }
+  },
+  {
+    "description": "a number keeps the %.17g shape",
+    "inputText": "{\"p\":0.1}",
+    "expect": {
+      "canonical": "{\"p\":0.10000000000000001}",
+      "size": 25,
+      "sha256": "abed42b569ccfd0f56c719f7dfee49da3fec6a6c0502a227f67e801a61df22e4"
+    }
+  },
+  {
+    "description": "an integer stays an integer",
+    "inputText": "{\"n\":42}",
+    "expect": {
+      "canonical": "{\"n\":42}",
+      "size": 8,
+      "sha256": "4e0730f238f81de137ff27d89ec3bcc3ebadf95107661387df82043c4ec25475"
+    }
+  },
+  {
+    "description": "a negative number keeps its sign",
+    "inputText": "{\"n\":-0.5}",
+    "expect": {
+      "canonical": "{\"n\":-0.5}",
+      "size": 10,
+      "sha256": "64441fb169ddb1d9ab65d8a67b50dcf4119389ca3f2f5c3417c4c1843f0709e3"
+    }
+  },
+  {
+    "description": "zero is plain zero",
+    "inputText": "{\"n\":0}",
+    "expect": {
+      "canonical": "{\"n\":0}",
+      "size": 7,
+      "sha256": "f3013f933b9fb80ab6d995e7ad9da36f683837ba1d81e950c943d40111eac2f0"
+    }
+  },
+  {
+    "description": "negative zero is normalized to positive zero",
+    "inputText": "{\"n\":-0}",
+    "expect": {
+      "canonical": "{\"n\":0}",
+      "size": 7,
+      "sha256": "f3013f933b9fb80ab6d995e7ad9da36f683837ba1d81e950c943d40111eac2f0"
+    }
+  },
+  {
+    "description": "a large integer is not converted to exponent form",
+    "inputText": "{\"n\":1764000000000}",
+    "expect": {
+      "canonical": "{\"n\":1764000000000}",
+      "size": 19,
+      "sha256": "2c12053659c2f28bbcda950db4483ff723ee07c546841b19c93fc3c19ed6b6d0"
+    }
+  },
+  {
+    "description": "a fractional number is not rounded",
+    "inputText": "{\"n\":33.333333333333336}",
+    "expect": {
+      "canonical": "{\"n\":33.333333333333336}",
+      "size": 24,
+      "sha256": "a30245f8907115e7c4afd1f009911acfe01992e3732c7030a4a60189a6c093e7"
+    }
+  },
+  {
+    "description": "a percentage is not truncated",
+    "inputText": "{\"progress\":42.5}",
+    "expect": {
+      "canonical": "{\"progress\":42.5}",
+      "size": 17,
+      "sha256": "76bfcc3faf865861e6614578968494aedcc7ad9433e2bffcc5cdd63c56108bd6"
+    }
+  },
+  {
+    "description": "control characters are escaped as \\u00XX",
+    "inputText": "{\"t\":\"a\\u0001b\"}",
+    "expect": {
+      "canonical": "{\"t\":\"a\\u0001b\"}",
+      "size": 16,
+      "sha256": "77025c2f7b544df8db8d2a1bc813fcd32598efab913042220694d2a1e1dd97bf"
+    }
+  },
+  {
+    "description": "tabs newlines and returns are escaped",
+    "inputText": "{\"t\":\"a\\tb\\nc\\rd\"}",
+    "expect": {
+      "canonical": "{\"t\":\"a\\tb\\nc\\rd\"}",
+      "size": 18,
+      "sha256": "9193622f3ee7cf87c94473ddd0928eae334c3117cc9ae7dad14ef687077b1381"
+    }
+  },
+  {
+    "description": "quotes and backslashes are escaped",
+    "inputText": "{\"t\":\"a\\\"b\\\\c\"}",
+    "expect": {
+      "canonical": "{\"t\":\"a\\\"b\\\\c\"}",
+      "size": 15,
+      "sha256": "999fbc2f6d9823562d705e9840727b9de11b92e99536e5d58a3b67f8257a1069"
+    }
+  },
+  {
+    "description": "an empty object stays empty",
+    "inputText": "{}",
+    "expect": {
+      "canonical": "{}",
+      "size": 2,
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    }
+  },
+  {
+    "description": "an empty array stays empty",
+    "inputText": "{\"a\":[]}",
+    "expect": {
+      "canonical": "{\"a\":[]}",
+      "size": 8,
+      "sha256": "50e8660084976a10f0b3b9b3a6352d5881cbd219b5587a26224971a60ff2cc55"
+    }
+  },
+  {
+    "description": "an array keeps its order",
+    "inputText": "{\"a\":[3,1,2]}",
+    "expect": {
+      "canonical": "{\"a\":[3,1,2]}",
+      "size": 13,
+      "sha256": "d934227f5a9f29b31bd6a8ceed3213dd498a07ce32bdfa9ae2488de0c0ab68f1"
+    }
+  },
+  {
+    "description": "booleans and null are preserved",
+    "inputText": "{\"t\":true,\"f\":false,\"n\":null}",
+    "expect": {
+      "canonical": "{\"f\":false,\"n\":null,\"t\":true}",
+      "size": 29,
+      "sha256": "22e00dc2f7b01420f940fbdbfbdf34fa0667cc6500186495023ba37722cbd05e"
+    }
+  },
+  {
+    "description": "a non-ascii string stays literal",
+    "inputText": "{\"t\":\"三体\"}",
+    "expect": {
+      "canonical": "{\"t\":\"三体\"}",
+      "size": 14,
+      "sha256": "5e87d521c761cc877ec59de4f8bd5b22920e52ca064e06a4a113723100ee5a8e"
+    }
+  },
+  {
+    "description": "createdAt is part of the payload when present",
+    "inputText": "{\"createdAt\":1764000000000,\"a\":1}",
+    "expect": {
+      "canonical": "{\"a\":1,\"createdAt\":1764000000000}",
+      "size": 33,
+      "sha256": "009662c4ac29bea8bf7b5c5268226f1adf1d544563f27dac0347be2f94f656e2"
+    }
+  }
+]

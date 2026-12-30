@@ -1,0 +1,14 @@
+#!/bin/zsh
+# Runs the macOS client against the shared protocol vectors.
+#
+# The vectors live in packages/spec/fixtures/ and are the same ones every
+# platform is validated against. See packages/spec/PROTOCOL.md.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SPEC_DIR="$ROOT_DIR/../../packages/spec/fixtures"
+BIN_DIR="$(mktemp -d)"
+trap 'rm -rf "$BIN_DIR"' EXIT
+
+swiftc -O "$ROOT_DIR/tests/protocol-vectors-test.swift" -o "$BIN_DIR/protocol-vectors-test"
+"$BIN_DIR/protocol-vectors-test" "$SPEC_DIR"

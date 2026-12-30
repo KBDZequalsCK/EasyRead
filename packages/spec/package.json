@@ -1,0 +1,14 @@
+{
+  "name": "@easyread/spec",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The cross-platform ZenReader WebDAV sync protocol: its specification and the golden test vectors every client is validated against.",
+  "type": "module",
+  "exports": {
+    "./fixtures/*": "./fixtures/*"
+  },
+  "scripts": {
+    "test": "node run-vectors.mjs"
+  },
+  "license": "MIT"
+}

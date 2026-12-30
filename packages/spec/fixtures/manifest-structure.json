@@ -1,0 +1,90 @@
+{
+  "$comment": "Structural contract for manifest.json. The manifest points at a snapshot and carries the checksum of the canonical payload. See PROTOCOL.md section 3.2.",
+  "formatVersion": 3,
+  "app": "readerZen",
+  "fields": {
+    "app": {
+      "type": "string",
+      "required": true,
+      "value": "readerZen",
+      "description": "Identifier of the writing application. Used to tell whether a snapshot describes the same library."
+    },
+    "books": {
+      "type": "array",
+      "required": true,
+      "description": "Book records, mirroring the snapshot body."
+    },
+    "covers": {
+      "type": "array",
+      "required": true,
+      "description": "Cover records. Always present, possibly empty."
+    },
+    "createdAt": {
+      "type": "number",
+      "required": true,
+      "description": "Millisecond timestamp."
+    },
+    "createdAtText": {
+      "type": "string",
+      "required": true,
+      "description": "Human-readable timestamp."
+    },
+    "dataPath": {
+      "type": "string",
+      "required": true,
+      "description": "Path of the snapshot body relative to the layout root, e.g. snapshots/<snapshotRoot>/readerzen.json."
+    },
+    "dataSha256": {
+      "type": "string",
+      "required": true,
+      "description": "SHA-256 of the CANONICAL payload (PROTOCOL.md section 3), NOT of the uploaded file bytes."
+    },
+    "dataSize": {
+      "type": "number",
+      "required": true,
+      "description": "Byte length of the canonical payload, NOT of the uploaded file bytes."
+    },
+    "formatVersion": {
+      "type": "number",
+      "required": true,
+      "value": 3,
+      "description": "Snapshot format version."
+    },
+    "snapshotRoot": {
+      "type": "string",
+      "required": true,
+      "description": "Name of the snapshot directory, e.g. 20261126-034241-a1b2c3."
+    },
+    "snapshots": {
+      "type": "array",
+      "required": true,
+      "description": "History of previous snapshots, newest last. At most 20 entries."
+    }
+  },
+  "fileByteShape": {
+    "description": "The manifest FILE is written pretty-printed with sorted keys, matching what ZenReader writes. This is independent of the canonical payload the checksum describes.",
+    "prettyPrinted": true,
+    "sortedKeys": true
+  },
+  "checksumRelationship": {
+    "description": "The manifest describes a snapshot by checksum. Both fields describe the canonical payload of the snapshot body.",
+    "canonicalPayloadRules": [
+      "Parse readerzen.json into a JSON object.",
+      "Remove the top-level createdAt.",
+      "Serialize canonically: sorted keys, compact, '/' escaped as '\\/', numbers as C %.17g.",
+      "dataSha256 = SHA-256 of those bytes; dataSize = their length."
+    ],
+    "pitfall": "Hashing the uploaded file bytes makes the phone reject every snapshot with a data verification failure, even though the manifest is self-consistent. This has happened before."
+  },
+  "locations": {
+    "description": "The manifest is written twice: once per snapshot and once at the layout root. The root copy is the entry point a client reads.",
+    "paths": [
+      "manifest.json",
+      "snapshots/<snapshotRoot>/manifest.json"
+    ]
+  },
+  "snapshotHistory": {
+    "maxEntries": 20,
+    "description": "Entries are deduplicated by snapshotRoot, keeping the newest occurrence of each, then truncated to the last 20."
+  }
+}

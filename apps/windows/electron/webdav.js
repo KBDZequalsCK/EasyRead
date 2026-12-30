@@ -14,6 +14,7 @@ const {
   validateServer,
   isPreconditionFailed,
 } = require('./webdav-client');
+const { canonicalize, sortKeys } = require('./zen-json');
 
 const PROVIDERS = {
   jianguoyun: {
@@ -203,25 +204,10 @@ function deviceId() {
   return settings.deviceId;
 }
 
-/** Foundation writes `/` as `\/` inside JSON strings; match that byte shape. */
-function foundationStringify(value) {
-  return JSON.stringify(sortKeys(value)).replace(/\//g, '\\/');
-}
-
-function sortKeys(value) {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (value && typeof value === 'object') {
-    const out = {};
-    for (const key of Object.keys(value).sort()) out[key] = sortKeys(value[key]);
-    return out;
-  }
-  return value;
-}
-
 function payloadDigest(payload) {
   const copy = Object.assign({}, payload);
   delete copy.createdAt;
-  const buffer = Buffer.from(foundationStringify(copy), 'utf8');
+  const buffer = Buffer.from(canonicalize(copy), 'utf8');
   return { sha256: sha256(buffer), size: buffer.length };
 }
 

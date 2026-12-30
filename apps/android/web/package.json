@@ -5,7 +5,8 @@
   "description": "EasyRead Android WebView UI",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node run-tests.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.24.0",

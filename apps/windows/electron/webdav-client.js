@@ -29,12 +29,30 @@ const DEFAULT_PUT_TIMEOUT = 300000;
 const DEFAULT_IDLE_TIMEOUT = 30000;
 const MAX_TRANSFER_BYTES = 2 * 1024 * 1024 * 1024;
 
-/** Keep the account root only: a pasted layout path is stripped. */
+/**
+ * Keep the account root only: a pasted layout path is stripped.
+ *
+ * The suffix is stripped repeatedly, so a path that accidentally nests the
+ * layout twice (".../ZenReader/v1/ZenReader/v1") collapses back to the
+ * account root instead of leaving one copy behind.
+ */
 function normalizeServer(value) {
   let server = String(value || '').trim();
   if (!server) return '';
+  const cut = server.search(/[?#]/);
+  if (cut >= 0) {
+    server = server.substring(0, cut);
+  }
   server = server.replace(/\/+$/, '');
-  server = server.replace(/\/(ZenReader(\/v1)?|EasyRead)$/i, '');
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const match = server.match(/\/(ZenReader(\/v1)?|EasyRead)$/i);
+    if (match) {
+      server = server.substring(0, server.length - match[0].length);
+      changed = true;
+    }
+  }
   return server;
 }
 

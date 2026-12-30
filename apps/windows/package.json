@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node tools/scan-test.js && node tools/selftest.js && node tools/pager-test.js && node tools/comic-test.js && node tools/dialog-test.js && node tools/webdav-test.js && node tools/security-test.js",
+    "test": "node tools/scan-test.js && node tools/selftest.js && node tools/pager-test.js && node tools/comic-test.js && node tools/dialog-test.js && node tools/protocol-vectors-test.js && node tools/webdav-test.js && node tools/security-test.js",
     "test:ui": "node tools/ui-test.js",
     "icon": "node tools/make-icon.js",
     "pack": "node tools/package-app.js",

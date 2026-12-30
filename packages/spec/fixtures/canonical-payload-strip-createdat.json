@@ -1,0 +1,38 @@
+[
+  {
+    "description": "a snapshot with createdAt",
+    "inputText": "{\"version\":3,\"createdAt\":1764000000000,\"books\":[]}",
+    "expect": {
+      "withoutCreatedAt": {
+        "canonical": "{\"books\":[],\"version\":3}",
+        "size": 24,
+        "sha256": "cce0c271ba6be81cf8dd26e266442a28d7f5caea2d7d28ee761469e98533e95b"
+      }
+    },
+    "contrast": {
+      "withCreatedAt": {
+        "canonical": "{\"books\":[],\"createdAt\":1764000000000,\"version\":3}",
+        "size": 50,
+        "sha256": "e59a58289e88cf031f8eb5831282cd766731612c83f3c981243d63c24d7d10f7"
+      }
+    }
+  },
+  {
+    "description": "a snapshot whose books carry a tombstone",
+    "inputText": "{\"version\":3,\"createdAt\":1764000000000,\"books\":[{\"objectID\":\"a1\",\"displayName\":\"gone.epub\",\"isRemove\":true}]}",
+    "expect": {
+      "withoutCreatedAt": {
+        "canonical": "{\"books\":[{\"displayName\":\"gone.epub\",\"isRemove\":true,\"objectID\":\"a1\"}],\"version\":3}",
+        "size": 83,
+        "sha256": "0f2aae04beb0140c7ae8fca082289f26d9eb45f0c702593701a09a16e5eb72bb"
+      }
+    },
+    "contrast": {
+      "withCreatedAt": {
+        "canonical": "{\"books\":[{\"displayName\":\"gone.epub\",\"isRemove\":true,\"objectID\":\"a1\"}],\"createdAt\":1764000000000,\"version\":3}",
+        "size": 109,
+        "sha256": "6ce4bc87c5876082533196b2f1897b85e7adfc0b43c6ddb27db549d38813e721"
+      }
+    }
+  }
+]

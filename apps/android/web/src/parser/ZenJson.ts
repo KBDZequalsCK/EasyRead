@@ -462,7 +462,10 @@ class JsonWriter {
   /** C printf("%.17g") formatting, which Foundation uses for doubles. */
   static number(value: number): string {
     if (value === 0) {
-      return (1 / value) === -Infinity ? '-0' : '0';
+      // Negative zero is normalized to positive zero. Foundation drops the
+      // sign when it parses "-0", so keeping it here would make the same
+      // document hash differently on the two platforms.
+      return '0';
     }
     if (value < 0) {
       return '-' + JsonWriter.number(-value);

@@ -1,0 +1,33 @@
+name: Protocol vectors
+
+# The shared ZenReader WebDAV sync contract. Every platform implements it in
+# its own language, so this job runs the reference executor and makes sure
+# the vectors themselves stay consistent.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/spec/**'
+      - '.github/workflows/protocol.yml'
+  pull_request:
+    paths:
+      - 'packages/spec/**'
+      - '.github/workflows/protocol.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: protocol-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vectors:
+    name: Reference vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run the reference executor
+        run: node packages/spec/run-vectors.mjs

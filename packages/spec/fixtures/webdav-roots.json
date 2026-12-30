@@ -1,0 +1,196 @@
+[
+  {
+    "description": "ZenReader layout keeps account root and layout root apart",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/",
+      "collection": "ZenReader/v1"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    }
+  },
+  {
+    "description": "EasyRead layout uses a single EasyRead folder",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/EasyRead/",
+      "collection": "EasyRead"
+    }
+  },
+  {
+    "description": "missing trailing slash normalizes the same as a trailing slash",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/EasyRead/",
+      "collection": "EasyRead"
+    }
+  },
+  {
+    "description": "a pasted layout suffix is stripped before appending",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/ZenReader/v1",
+      "collection": "ZenReader/v1"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    }
+  },
+  {
+    "description": "a pasted ZenReader suffix without version is stripped",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/ZenReader",
+      "collection": "ZenReader/v1"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    }
+  },
+  {
+    "description": "a pasted EasyRead suffix is stripped",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/EasyRead/",
+      "collection": "ZenReader/v1"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    }
+  },
+  {
+    "description": "a pasted suffix is matched case-insensitively",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/zenreader/V1",
+      "collection": "ZenReader/v1"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    }
+  },
+  {
+    "description": "the layout selection wins over a pasted suffix",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/EasyRead/",
+      "collection": "EasyRead"
+    }
+  },
+  {
+    "description": "repeated accidental nesting collapses to the account root",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/ZenReader/v1/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/ZenReader/v1/",
+      "collection": "ZenReader/v1"
+    }
+  },
+  {
+    "description": "query and fragment are dropped",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/?token=x#frag",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "accountUrl": "https://dav.jianguoyun.com/dav/",
+      "rootUrl": "https://dav.jianguoyun.com/dav/EasyRead/",
+      "collection": "EasyRead"
+    }
+  },
+  {
+    "description": "plain HTTP is allowed for local debugging",
+    "input": {
+      "server": "http://127.0.0.1:8080/dav",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "accountUrl": "http://127.0.0.1:8080/dav/",
+      "rootUrl": "http://127.0.0.1:8080/dav/EasyRead/",
+      "collection": "EasyRead"
+    }
+  },
+  {
+    "description": "plain HTTP is allowed for localhost",
+    "input": {
+      "server": "http://localhost:8080/dav/",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "accountUrl": "http://localhost:8080/dav/",
+      "rootUrl": "http://localhost:8080/dav/EasyRead/",
+      "collection": "EasyRead"
+    }
+  },
+  {
+    "description": "plain HTTP is rejected for a remote host",
+    "input": {
+      "server": "http://example.com/dav",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "error": "WebDavUrlError"
+    }
+  },
+  {
+    "description": "an empty address is rejected",
+    "input": {
+      "server": "",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "error": "WebDavUrlError"
+    }
+  },
+  {
+    "description": "an address without a scheme is rejected",
+    "input": {
+      "server": "dav.example.com/dav",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "error": "WebDavUrlError"
+    }
+  },
+  {
+    "description": "a non-http scheme is rejected",
+    "input": {
+      "server": "ftp://example.com/dav",
+      "collection": "EasyRead"
+    },
+    "expect": {
+      "error": "WebDavUrlError"
+    }
+  },
+  {
+    "description": "an empty layout is rejected",
+    "input": {
+      "server": "https://dav.jianguoyun.com/dav/",
+      "collection": ""
+    },
+    "expect": {
+      "error": "WebDavUrlError"
+    }
+  }
+]

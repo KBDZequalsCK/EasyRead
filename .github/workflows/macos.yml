@@ -1,0 +1,42 @@
+name: macOS
+
+# The macOS client, a native AppKit app built with swiftc.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/mac/**'
+      - 'packages/spec/**'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths:
+      - 'apps/mac/**'
+      - 'packages/spec/**'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vectors:
+    name: Protocol vectors
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the protocol vectors
+        run: ./apps/mac/tests/run-protocol-vectors.sh
+
+  build:
+    name: Build the app
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the universal binary
+        working-directory: apps/mac
+        env:
+          ARCH: universal
+        run: ./build.sh

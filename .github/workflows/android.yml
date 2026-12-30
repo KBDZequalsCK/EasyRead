@@ -1,0 +1,75 @@
+name: Android
+
+# The Android client: a Java WebView shell around the TypeScript reader core.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/android/**'
+      - 'packages/spec/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'packages/spec/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web core
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/android/web/package-lock.json
+      - name: Install dependencies
+        working-directory: apps/android/web
+        run: npm ci
+      - name: Type check
+        working-directory: apps/android/web
+        run: npm run typecheck
+      - name: Run the protocol vectors
+        working-directory: apps/android/web
+        run: npm test
+      - name: Build the web assets
+        working-directory: apps/android/web
+        run: npm run build
+
+  apk:
+    name: Assemble the APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install web dependencies
+        working-directory: apps/android/web
+        run: npm ci
+      - name: Build the web assets
+        working-directory: apps/android/web
+        run: npm run build
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Assemble the debug APK
+        working-directory: apps/android
+        run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: apps/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+          if-no-files-found: ignore
