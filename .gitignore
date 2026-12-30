@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+
+# macOS resource-fork junk files
+Icon*
+
+# Node
+node_modules/
+
+# Build output
+*.log
