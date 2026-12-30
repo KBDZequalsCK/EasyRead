@@ -43,11 +43,11 @@ EasyRead is an independent, native HarmonyOS ebook reader. Every feature is free
 1. 克隆仓库：
 
    ```bash
-   git clone https://github.com/KBDZequalsCK/EasyRead-Harmony.git
-   cd EasyRead-Harmony
+   git clone https://github.com/KBDZequalsCK/EasyRead.git
+   cd EasyRead/apps/harmony
    ```
 
-2. 用 DevEco Studio 打开项目目录。
+2. 用 DevEco Studio 打开 `apps/harmony` 目录。
 3. 打开 **File → Project Structure → Signing Configs**，启用 **Automatically generate signature**，按提示登录华为账号并连接设备；或配置你自己的证书、profile 与密钥。
 4. 选择 `entry` 模块，点击 **Run** 构建并安装。
 
@@ -112,4 +112,4 @@ EasyRead 不收集 IMEI、OAID 等广告标识，也不读取 ODID 或其他设�
 
 ## 反馈
 
-问题与建议：<https://github.com/KBDZequalsCK/EasyRead-Harmony/issues>
+问题与建议：<https://github.com/KBDZequalsCK/EasyRead/issues>

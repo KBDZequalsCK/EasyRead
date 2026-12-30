@@ -1,6 +1,6 @@
 # EasyRead for Windows
 
-[![Build](https://github.com/KBDZequalsCK/EasyRead-Windows/actions/workflows/build.yml/badge.svg)](https://github.com/KBDZequalsCK/EasyRead-Windows/actions/workflows/build.yml)
+[![Build](https://github.com/KBDZequalsCK/EasyRead/actions/workflows/windows.yml/badge.svg)](https://github.com/KBDZequalsCK/EasyRead/actions/workflows/windows.yml)
 
 A minimal native reading app for Windows, ported from
 [EasyRead for Intel Mac](https://github.com/KBDZequalsCK/EasyRead). Same
@@ -12,7 +12,7 @@ Support this project on 爱发电: <https://ifdian.net/a/easyread>
 ## Download
 
 Prebuilt binaries live on the
-[releases page](https://github.com/KBDZequalsCK/EasyRead-Windows/releases):
+[releases page](https://github.com/KBDZequalsCK/EasyRead/releases/tag/windows-v1.0.1):
 
 - **`EasyRead-1.0.1-Setup.exe`** — NSIS installer, with Start Menu and desktop
   shortcuts and an uninstall entry in 应用和功能

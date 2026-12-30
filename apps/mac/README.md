@@ -4,7 +4,7 @@ A minimal native reading app for macOS, on Apple silicon (M-series) and Intel Ma
 
 ## Repository
 
-The project is published at [github.com/KBDZequalsCK/EasyRead-Mac](https://github.com/KBDZequalsCK/EasyRead-Mac) as a public repository. The repository used to be named `EasyRead`; old links redirect here.
+The macOS sources live in the merged [EasyRead](https://github.com/KBDZequalsCK/EasyRead) repository, under `apps/mac/`. They were previously published as the standalone `EasyRead-Mac` repository, which has since been folded in here.
 
 ## Requirements
 
@@ -123,7 +123,7 @@ To create the distributable DMG (after building the app):
 open "outputs/EasyRead-Mac-Intel.dmg"
 ```
 
-The DMG is named after the built architecture (`EasyRead-Mac-Intel.dmg`, `EasyRead-Mac-ARM64.dmg`, or `EasyRead-Mac-Universal.dmg`). It contains the app, an Applications shortcut, and a bilingual installation guide. Ordinary users should download the DMG from the repository's [Releases](https://github.com/KBDZequalsCK/EasyRead-Mac/releases) page instead of downloading the source ZIP.
+The DMG is named after the built architecture (`EasyRead-Mac-Intel.dmg`, `EasyRead-Mac-ARM64.dmg`, or `EasyRead-Mac-Universal.dmg`). It contains the app, an Applications shortcut, and a bilingual installation guide. Ordinary users should download the DMG from the repository's [Releases](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) page instead of downloading the source ZIP.
 
 MOBI, AZW, and AZW3 books are decoded by the built-in parser in a background thread; images are written only to a temporary directory. No external converter is launched. DRM-protected Kindle books cannot be decoded and show an explicit message instead.
 
@@ -199,7 +199,7 @@ Limits:
 
 一个面向 macOS 的本地极简阅读器，Apple 芯片（M 系列）与 Intel 芯片的 Mac 都能用。它不是对原 App 的代码或素材复制，而是用原生 AppKit 重实现类似的本地阅读体验。
 
-GitHub 公开仓库：<https://github.com/KBDZequalsCK/EasyRead-Mac>（仓库原名 `EasyRead`，旧链接会自动跳转到这里）
+GitHub 公开仓库：<https://github.com/KBDZequalsCK/EasyRead>（macOS 版源码在 `apps/mac/`；此前是独立的 `EasyRead-Mac` 仓库，现已合并到这里）
 
 ## 系统要求
 
@@ -324,7 +324,7 @@ arm64 和 universal 构建会对整个 App bundle 做 ad-hoc 签名，因为 App
 open "outputs/EasyRead-Mac-Intel.dmg"
 ```
 
-DMG 按构建架构命名（`EasyRead-Mac-Intel.dmg`、`EasyRead-Mac-ARM64.dmg` 或 `EasyRead-Mac-Universal.dmg`），内含 App、“应用程序”文件夹快捷方式和双语安装说明。普通用户应从仓库的 [Releases](https://github.com/KBDZequalsCK/EasyRead-Mac/releases) 页面下载 DMG，不必下载源码 ZIP。
+DMG 按构建架构命名（`EasyRead-Mac-Intel.dmg`、`EasyRead-Mac-ARM64.dmg` 或 `EasyRead-Mac-Universal.dmg`），内含 App、“应用程序”文件夹快捷方式和双语安装说明。普通用户应从仓库的 [Releases](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) 页面下载 DMG，不必下载源码 ZIP。
 
 MOBI、AZW、AZW3 文件由内置解析器在后台线程解码，图片只写入临时目录，不再启动任何外部转换程序。带 DRM 的 Kindle 电子书无法解码，会显示明确提示。
 

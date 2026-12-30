@@ -6,7 +6,7 @@
 `/Users/kbdz/Documents/EasyRead`
 
 GitHub 公开仓库：
-`https://github.com/KBDZequalsCK/EasyRead-Mac`（2026-11-26 由 `EasyRead` 改名而来，旧链接自动跳转）
+`https://github.com/KBDZequalsCK/EasyRead/tree/main/apps/mac`（2026-11-26 由 `EasyRead` 改名而来，旧链接自动跳转）
 
 请先阅读：
 

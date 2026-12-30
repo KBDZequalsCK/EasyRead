@@ -251,7 +251,7 @@ WebDAV 同步只处理 WebDAV 书架。放在本地书库的书不会自动上�
 
 请在 GitHub Issues 中描述设备型号、系统版本、书籍格式和复现步骤：
 
-<https://github.com/KBDZequalsCK/EasyRead-Harmony/issues>
+<https://github.com/KBDZequalsCK/EasyRead/issues>
 
 请不要在公开 Issue 中粘贴 WebDAV 密码、设备标识或书籍内容。
 

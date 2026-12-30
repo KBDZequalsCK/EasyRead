@@ -55,6 +55,32 @@ cd apps/android/web && npm ci && npm run build
 cd .. && ./gradlew assembleDebug
 ```
 
+### 本地工作副本
+
+四个平台共用**一个** clone：
+
+```sh
+git clone https://github.com/KBDZequalsCK/EasyRead.git
+cd EasyRead
+```
+
+以前每个平台一个独立仓库，合并后本地也应当只有这一个目录。改动落在
+`apps/<平台>/` 下，提交到 `main`。
+
+HarmonyOS 的签名材料是**本地专属**的：`apps/harmony/build-profile.json5`
+在 GitHub 上是干净的模板，本地那份带签名配置。这个文件在本仓库里设了
+`skip-worktree`：
+
+```sh
+git ls-files -v apps/harmony/build-profile.json5   # S 表示已保护
+```
+
+这样 `git add -A` 不会把证书路径和口令提交上去。**重新 clone 后需要重新设置**：
+
+```sh
+git update-index --skip-worktree apps/harmony/build-profile.json5
+```
+
 ### 跑协议测试
 
 每个客户端都有针对共享向量的测试：
@@ -97,12 +123,31 @@ android-v1.0.0
 
 四个平台原本是四个独立仓库，2026 年 12 月合并到这里，保留了全部提交历史：
 
-- `EasyRead-Mac`（Swift）
-- `EasyRead-Windows`（Electron）
-- `EasyRead-Harmony`（ArkTS）
+- `EasyRead-Mac`（Swift，31 个 commit）
+- `EasyRead-Harmony`（ArkTS，8 个）
+- `EasyRead-Windows`（Electron，12 个）
 - `EasyRead-Android`（新建，此前只有本地代码）
 
-`git log --follow` 可以追溯每个平台目录的完整来历。
+这些旧仓库已删除，原有的 release 资产已迁到本仓库的 Releases，tag 改用
+平台前缀：
+
+| 旧仓库的 release | 现在的 tag |
+|---|---|
+| `EasyRead-Mac` v0.9.6 | [`macos-v0.9.6`](releases/tag/macos-v0.9.6) |
+| `EasyRead-Harmony` v1.1.0 | [`harmony-v1.1.0`](releases/tag/harmony-v1.1.0) |
+| `EasyRead-Windows` v1.0.1 | [`windows-v1.0.1`](releases/tag/windows-v1.0.1) |
+
+每个平台的完整来历都能追溯：
+
+```sh
+git log --follow -- apps/mac/     # 追溯 macOS 部分
+```
+
+## 隐私政策
+
+政策正文只有一份，在 [`docs/privacy-policy.md`](docs/privacy-policy.md)。
+公开页面由它生成（见 `docs/build-privacy-page.mjs`），应用内展示的文本
+与之一致。
 
 ## 许可
 
