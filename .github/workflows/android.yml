@@ -63,7 +63,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      # The SDK is already present on the runner image; only the licenses have
+      # to be accepted. Installing extra packages here fails, because the
+      # action still asks for the retired "tools" package.
+      - name: Accept the Android SDK licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --list_installed >/dev/null 2>&1 || true
       - name: Assemble the debug APK
         working-directory: apps/android
         run: ./gradlew assembleDebug
