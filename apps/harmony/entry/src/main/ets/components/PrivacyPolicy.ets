@@ -2,7 +2,8 @@ import { Theme } from './Theme';
 
 /**
  * The same text is shown before first use and from the shelf's privacy entry.
- * Keep it in sync with docs/privacy-policy.md.
+ * The source of truth is docs/privacy-policy.md at the repository root; keep
+ * the two in sync.
  */
 @Component
 export struct PrivacyPolicyContent {
@@ -35,7 +36,7 @@ export struct PrivacyPolicyContent {
           .fontColor(Theme.fg(this.themeName))
           .fontFamily('serif')
           .width('100%')
-        Text('生效日期：2026 年 11 月 26 日 · 版本 3.0')
+        Text('生效日期：2026 年 12 月 30 日 · 版本 4.0')
           .fontSize(10)
           .fontColor(Theme.muted(this.themeName))
           .width('100%')
@@ -65,9 +66,23 @@ export struct PrivacyPolicyContent {
         '· 本应用不接入支付 SDK，不接触你的银行卡号、支付密码或任何支付账号信息。')
 
       this.section('3. 权限说明',
+        '各平台申请的权限不同，下表按平台列出。\n\n' +
+        'macOS\n' +
+        '· 不申请任何辅助功能、通讯录或位置权限。\n' +
+        '· 读取「文件与文件夹」授权：用于导入书籍，以及在重启后继续读取你授权的目录。\n' +
+        '· 访问钥匙串（EasyRead.ZenReaderWebDAV.v3）：仅在你配置 WebDAV 后保存应用密码。密码只用于向你填写的服务器发起认证，不会离开本机。\n' +
+        '· 通过 Apple Events 响应「打开」请求：用于 Finder 里双击书籍直接打开。\n\n' +
+        'Windows\n' +
+        '· 不申请管理员权限。\n' +
+        '· 访问你选择的文件夹：用于导入书籍和读取你授权的目录。\n' +
+        '· WebDAV 应用密码：保存在操作系统的凭据存储中，只用于向你填写的服务器发起认证。\n\n' +
+        'HarmonyOS\n' +
         '· ohos.permission.INTERNET：用于连接你填写的 WebDAV 服务器并同步书籍与阅读进度。除此之外不会主动联网。\n' +
         '· ohos.permission.FILE_ACCESS_PERSIST：用于保留你通过系统文件选择器授权的文件或文件夹访问权限，避免每次重启都重新选择。\n' +
-        '· 本应用只通过系统文件选择器访问你主动选择的文件，不扫描整个存储空间。')
+        '· 本应用只通过系统文件选择器访问你主动选择的文件，不扫描整个存储空间。\n\n' +
+        'Android\n' +
+        '· android.permission.INTERNET：用于连接你填写的 WebDAV 服务器并同步书籍与阅读进度。除此之外不会主动联网。\n' +
+        '· 通过系统文件选择器（SAF）访问你主动选择的文件，不申请存储空间的全盘读取权限，也不扫描整个存储空间。')
 
       this.section('4. 存储、同步与删除',
         '· 导入的书籍会复制到应用沙箱；关联文件夹时只读取你授权的目录。原始文件不会被修改。\n' +
@@ -90,11 +105,12 @@ export struct PrivacyPolicyContent {
         '本应用是阅读工具，不提供面向未成年人的内容服务，也不包含付费功能。未成年人应在监护人指导下使用；本应用不主动收集未成年人的个人信息。')
 
       this.section('8. 政策更新',
-        '本政策更新时，我们会在应用内展示新版本；如涉及重大变化，会再次征得你的同意。当前版本为 3.0，生效日期为 2026 年 11 月 26 日。')
+        '本政策更新时，我们会在应用内展示新版本；如涉及重大变化，会再次征得你的同意。当前版本为 4.0，生效日期为 2026 年 12 月 30 日。\n' +
+        '版本 4.0 相对 3.0 的变化：新增 Windows 与 Android 的权限说明，并合并原 HarmonyOS 专属政策。')
 
       this.section('9. 联系我们',
         '开发者：kbdz（个人开发者）\n' +
-        '问题反馈与隐私相关请求：https://github.com/KBDZequalsCK/EasyRead-Harmony/issues')
+        '问题反馈与隐私相关请求：https://github.com/KBDZequalsCK/EasyRead/issues')
 
       Text('本应用不收集 IMEI、OAID 等广告标识，也不读取 ODID 或其他设备标识；不进行用户画像、统计分析或广告投放。')
         .fontSize(10)
