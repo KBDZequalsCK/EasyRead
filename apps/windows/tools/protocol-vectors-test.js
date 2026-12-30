@@ -21,7 +21,25 @@ const {
   validateServer,
 } = require('../electron/webdav-client');
 
-const fixtures = path.join(__dirname, '..', '..', '..', 'packages', 'spec', 'fixtures');
+/**
+ * The vectors sit in packages/spec/fixtures at the repository root. This
+ * script lives in tools/, so the root is two levels up in a standalone
+ * checkout and three in the merged repository, where the client lives in
+ * apps/windows. Probe for the fixtures instead of hard-coding a depth.
+ */
+function findFixtures() {
+  let dir = __dirname;
+  for (let i = 0; i < 5; i++) {
+    const candidate = path.join(dir, 'packages', 'spec', 'fixtures');
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+    dir = path.dirname(dir);
+  }
+  return path.join(__dirname, '..', '..', '..', 'packages', 'spec', 'fixtures');
+}
+
+const fixtures = findFixtures();
 
 function load(name) {
   return JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf8'));

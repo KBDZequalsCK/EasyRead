@@ -31,3 +31,6 @@ build-profile.signed*.json5
 appgallery/
 store/
 .qoder/
+
+# macOS resource-fork junk files
+Icon*

@@ -7,3 +7,6 @@ outputs/EasyRead-Universal*.dmg
 outputs/EasyRead-Mac-Intel*.dmg
 outputs/EasyRead-Mac-ARM64*.dmg
 outputs/EasyRead-Mac-Universal*.dmg
+
+# macOS resource-fork junk files
+Icon*
