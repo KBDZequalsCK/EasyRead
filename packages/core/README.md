@@ -23,10 +23,15 @@ packages/core/
       ZenTextLocator.ts           # 字符位置与云端百分比之间的换算（文本锚点定位）
       SyncRules.ts                # 同步纯规则：匹配评分（matchIndex）、进度 payload 与回算、
                                   #   快照名/时间戳、大小与文件名规范化、webdav 路径与哈希读取
+      DeletionRule.ts             # 删除云端文件的安全规则（墓碑后删 blob、防越界路径）
+      Sha256.ts                   # 纯 TS 的 SHA-256（书摘、accountKey、manifest 校验和）
+      ZenSyncEngine.ts            # 同步引擎 + SyncHost 接口：整个对账流程（墓碑/purged 清理、
+                                  #   进度冲突规则、下载/上传顺序、快照与 manifest 发布）
   tests/
     parsers.test.mjs              # 共享解析器回归测试（两端都跑）
     webdav-client.test.mjs        # 内存假传输上的 WebDAV 协议测试（两端都跑）
     sync-rules.test.mjs           # 同步纯规则测试（两端都跑）
+    sync-engine.test.mjs          # 同步引擎端到端测试（内存 SyncHost + 假 WebDAV，两端都跑）
 ```
 
 ## 两端怎么接入
@@ -67,14 +72,27 @@ packages/core/
 `BookFormats`（在 `LibraryStore` 中再导出）和 `ZenPositionPayload`（在
 `LibraryModels` 中再导出）的原有引用路径保持不变。
 
-## 下一步可收的共享代码
+## 同步引擎怎么分层
 
-`ZenSyncService` 剩下的部分是**流程编排**（先下载后上传、书架合并、清理远端已消失的
-书、发布 manifest 与历史记录），它直接读写本端书库、设置与文件。下一步把这些平台
-读写抽成接口（和 `WebDavTransport` 一个思路），流程编排也能两端共用一份。
+同步的**全部对账逻辑**现在在 `ZenSyncEngine` 里，两端各只有一个很小的外壳
+（`ZenSyncService`）负责把本端服务传给 `SyncHost`：
 
-## 两端尚未对齐的一个点
+- `SyncEngine`（core）：快照读写与重试、墓碑与保留期清理、进度冲突规则、下载与上传
+  顺序、manifest 与历史记录发布、删除快照与清理 blob 的顺序。
+- `SyncHost`（各端实现一次）：书库读写（`cloudShelf` / `addBook` / `removeFromShelf` /
+  `applyCloudPosition`）、PDF 页数与文本模型查询、文件大小/存在性与目录路径、原生
+  文件哈希、设置读写、`yieldUi()`（Android 用它让出主线程让 UI 重绘）。
 
-`matchIndex` 支持按 `objectID` 匹配（改名后仍能认出同一本书），Harmony 的
-`LibraryBook` 存有 `objectID` 会用到它；Android 的 `LibraryBook` 暂不持久化
-`objectID`，委托时传空字符串，因此 Android 仍按名称与大小匹配（与改动前一致）。
+`objectID` 与书架显示百分比这两处两端字段名不同，由 `SyncHost.objectIdOf` /
+`shownPercentOf` 读写，核心不直接依赖模型字段名。
+
+## 两端已知差异与后续
+
+- `objectID`：规则支持按 `objectID` 匹配（改名后仍能认出同一本书）。Harmony 把它存在
+  `LibraryBook.objectID` 并持久化；Android 的 `LibraryBook` 暂不持久化 `objectID`，
+  由 `AndroidSyncHost` 在内存里记录本次会话学到的 objectID。
+- 大文件 I/O：上传统一走 `putFile`（路径）、下载走 `downloadTo`（路径）。Android 的
+  传输实现直接走 Java 桥流式读写，不把书读进 WebView 内存；Harmony 的传输实现读取/
+  写入字节后通过 NetworkKit 收发。
+- 下一步可共享的：各端 `SyncHost` 里 `positionPayload` 以外的阅读器交互（进度回调与
+  页码统计）仍是平台自己的，不属于同步核心。

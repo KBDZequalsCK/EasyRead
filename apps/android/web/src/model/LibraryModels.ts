@@ -1,4 +1,5 @@
-export { ZenPositionPayload } from 'easyread_core';
+import { SyncResult, ZenPositionPayload } from 'easyread_core';
+export { SyncResult, ZenPositionPayload } from 'easyread_core';
 export class BookSource {
   static readonly LOCAL: string = 'local';
   static readonly JIANGUOYUN: string = 'jianguoyun';
@@ -72,21 +73,6 @@ export class BookmarkItem {
   snippet: string = '';
   note: string = '';
   createdAt: number = 0;
-}
-
-export class SyncResult {
-  remoteSnapshot: string = '';
-  totalRemoteBooks: number = 0;
-  matched: number = 0;
-  pulled: number = 0;
-  pushed: number = 0;
-  downloadedBooks: number = 0;
-  uploadedBooks: number = 0;
-  transferSkipped: number = 0;
-  failures: string[] = [];
-  removedBookIds: string[] = [];
-  uploadedSnapshot: string = '';
-  manifestWarning: string = '';
 }
 
 export class ProgressUpdate {

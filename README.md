@@ -16,10 +16,10 @@ EasyRead 是一款本地电子书阅读器，支持 macOS、Windows、HarmonyOS 
 共享的有三样东西：
 
 1. **客户端内核** [`packages/core`](packages/core) —— 解析器（EPUB / TXT / MOBI /
-   FB2 / CBZ / RTF / DOCX / MD）、`ZenJson` 编解码器、**WebDAV 协议客户端**（URL 规则、
-   快照读写、目录创建、墓碑删除语义），以及**同步纯规则**（本地书与云端条目的匹配评分、
-   进度与云端百分比换算、`ZenTextLocator` 文本锚点定位、快照命名与 JSON 字段格式）。
-   HarmonyOS 与 Android 直接引用**同一份源码**，用同一个包名 `easyread_core` 导入。
+   FB2 / CBZ / RTF / DOCX / MD）、`ZenJson` 编解码器、**WebDAV 协议客户端**、**同步引擎**
+   （墓碑与删除传播、进度冲突规则、下载/上传与快照/manifest 发布）。HarmonyOS 与 Android
+   直接引用**同一份源码**，用同一个包名 `easyread_core` 导入。各端只保留网络传输适配器
+   和本地服务适配器（书库、书签、设置、文件）。
 2. **协议规范** [`packages/spec/PROTOCOL.md`](packages/spec/PROTOCOL.md) ——
    云端 WebDAV 目录结构、快照格式、校验和算法与删除语义的唯一权威定义。
 3. **黄金测试向量** [`packages/spec/fixtures/`](packages/spec/fixtures) ——
@@ -27,7 +27,7 @@ EasyRead 是一款本地电子书阅读器，支持 macOS、Windows、HarmonyOS 
 
 ## 哪些共用代码，哪些不共用
 
-能共用的部分正在共用：**解析层**、**WebDAV 协议客户端**、**同步纯规则**、以及**协议规范与测试向量**。
+能共用的部分已经共用：**解析层**、**WebDAV 协议客户端**、**同步引擎**、以及**协议规范与测试向量**。
 这部分逻辑与 UI 无关，是各端最容易写歪的地方（解析结果、进度换算、JSON 序列化、
 快照结构、云端目录规则）。
 
@@ -46,7 +46,8 @@ core，网络请求通过 `WebDavTransport` 接口交给各端——HarmonyOS �
 这与 YepMusicPlayer 那种「一套 Electron 代码跑四个系统」不同：那里界面本身
 就是同一份代码。这里四端的界面各自独立，硬要把界面统一成一套 Electron 就意味
 着重写 macOS 与 HarmonyOS 客户端。能共用的是界面**下面**的内核——这正是
-`packages/core` 的边界，下一步是把同步服务剩下的流程编排也抽成接口收进来。
+`packages/core` 的边界。各端 `ZenSyncService` 现在只是约 40 行的薄外壳，把
+本端的 `SyncHost` 实现交给共享引擎。
 
 目前尚未共用解析核心的两端：macOS（原生 Swift 解析器）和 Windows（`electron/formats/`
 下的独立 JS 实现）。它们的协议行为由共享规范与向量约束。
@@ -100,7 +101,7 @@ git update-index --skip-worktree apps/harmony/build-profile.json5
 
 ### 跑测试
 
-协议向量、解析器、WebDAV 协议与同步规则测试在两端（HarmonyOS、Android）跑的是同一组共享测试：
+协议向量、解析器、WebDAV 协议、同步规则与同步引擎测试在两端（HarmonyOS、Android）跑的是同一组共享测试：
 
 ```sh
 node packages/spec/run-vectors.mjs                                  # 参考执行器

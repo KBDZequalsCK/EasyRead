@@ -1,4 +1,4 @@
-import { JsonCodec, JsonKind, JsonNode } from 'easyread_core';
+import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
 
 /**
  * The rule for which cloud files may be deleted when a book is removed.

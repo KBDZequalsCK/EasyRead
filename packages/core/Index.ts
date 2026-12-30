@@ -27,3 +27,7 @@ export { base64EncodeBytes, base64Utf8, propfindHrefs, utf8Decode, utf8Encode } 
 export { BookFormats, ZenPositionPayload } from './src/main/ets/sync/ZenModels';
 export { ZenTextLocator } from './src/main/ets/sync/ZenTextLocator';
 export { SyncRules, ZenMatchBook, ZenPositionRequest } from './src/main/ets/sync/SyncRules';
+export { SyncResult } from './src/main/ets/sync/ZenModels';
+export { sha256Hex, sha256Text } from './src/main/ets/sync/Sha256';
+export { deletionPath, resolveDeletions } from './src/main/ets/sync/DeletionRule';
+export { ZenSyncEngine, SyncHost, SyncBook, SyncProgressFn } from './src/main/ets/sync/ZenSyncEngine';

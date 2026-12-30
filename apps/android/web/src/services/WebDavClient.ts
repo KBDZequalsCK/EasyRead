@@ -16,7 +16,7 @@ export { WebDavError, SnapshotInfo } from 'easyread_core';
  * The WebView cannot issue custom verbs, so every request goes through Java.
  * Protocol logic is shared in packages/core; only HTTP lives here.
  */
-class AndroidWebDavTransport implements WebDavTransport {
+export class AndroidWebDavTransport implements WebDavTransport {
   async send(spec: WebDavTransportSpec): Promise<WebDavTransportResponse> {
     const contentType = spec.headers['Content-Type'] !== undefined ? spec.headers['Content-Type'] : '';
     const bodyText = spec.bodyText.length > 0

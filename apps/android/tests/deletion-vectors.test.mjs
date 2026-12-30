@@ -11,8 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vectors from '../../../packages/spec/fixtures/deletion-semantics.json' with { type: 'json' };
 
-import { resolveDeletions } from '../web/src/services/DeletionRule.ts';
-import { JsonNode } from 'easyread_core';
+import { JsonNode, resolveDeletions } from 'easyread_core';
 
 
 /** The vectors describe plain objects; the client works on a JSON tree. */

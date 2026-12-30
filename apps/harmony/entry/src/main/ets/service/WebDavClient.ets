@@ -27,7 +27,7 @@ interface WebDavHttpOptions extends http.HttpRequestOptions {
  * Only HTTP lives here: URL rules, snapshot layout, MKCOL recovery and the
  * manifest format are all in the shared WebDavClient above.
  */
-class HarmonyWebDavTransport implements WebDavTransport {
+export class HarmonyWebDavTransport implements WebDavTransport {
   async send(spec: WebDavTransportSpec): Promise<WebDavTransportResponse> {
     const client = http.createHttp();
     try {

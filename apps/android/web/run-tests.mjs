@@ -22,6 +22,10 @@ const suites = [
   { name: 'protocol-vectors.test.mjs', entry: resolve(here, '..', 'tests', 'protocol-vectors.test.mjs') },
   { name: 'deletion-vectors.test.mjs', entry: resolve(here, '..', 'tests', 'deletion-vectors.test.mjs') },
   {
+    name: 'shared-sync-engine.test.mjs',
+    entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'sync-engine.test.mjs'),
+  },
+  {
     name: 'shared-sync-rules.test.mjs',
     entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'sync-rules.test.mjs'),
   },

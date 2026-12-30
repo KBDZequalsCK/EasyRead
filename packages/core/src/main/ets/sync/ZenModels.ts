@@ -36,3 +36,19 @@ export class ZenPositionPayload {
   readChapter: number = 0;
   readText: string = '';
 }
+
+/** Outcome of one sync pass; identical fields on every platform. */
+export class SyncResult {
+  remoteSnapshot: string = '';
+  totalRemoteBooks: number = 0;
+  matched: number = 0;
+  pulled: number = 0;
+  pushed: number = 0;
+  downloadedBooks: number = 0;
+  uploadedBooks: number = 0;
+  transferSkipped: number = 0;
+  failures: string[] = [];
+  removedBookIds: string[] = [];
+  uploadedSnapshot: string = '';
+  manifestWarning: string = '';
+}
