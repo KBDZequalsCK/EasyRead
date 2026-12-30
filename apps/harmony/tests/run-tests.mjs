@@ -21,6 +21,7 @@ const outDir = mkdtempSync(join(tmpdir(), 'easyread-harmony-test-'));
 
 const sharedParserTest = join(repoRoot, 'packages', 'core', 'tests', 'parsers.test.mjs');
 const sharedWebDavTest = join(repoRoot, 'packages', 'core', 'tests', 'webdav-client.test.mjs');
+const sharedSyncRulesTest = join(repoRoot, 'packages', 'core', 'tests', 'sync-rules.test.mjs');
 const suites = readdirSync(here)
   .filter((name) => name.endsWith('.test.mjs'))
   .sort();
@@ -30,6 +31,7 @@ try {
     ...suites.map((name) => ({ file: name, entry: join(here, name) })),
     { file: 'shared-parsers.test.mjs', entry: sharedParserTest },
     { file: 'shared-webdav.test.mjs', entry: sharedWebDavTest },
+    { file: 'shared-sync-rules.test.mjs', entry: sharedSyncRulesTest },
   ];
   const outputs = [];
   for (const { file: suite, entry } of entryPoints) {

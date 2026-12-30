@@ -1,3 +1,4 @@
+export { ZenPositionPayload } from 'easyread_core';
 export class BookSource {
   static readonly LOCAL: string = 'local';
   static readonly JIANGUOYUN: string = 'jianguoyun';
@@ -86,13 +87,6 @@ export class SyncResult {
   removedBookIds: string[] = [];
   uploadedSnapshot: string = '';
   manifestWarning: string = '';
-}
-
-export class ZenPositionPayload {
-  percent: number = 0;
-  readPage: number = 0;
-  readChapter: number = 0;
-  readText: string = '';
 }
 
 export class ProgressUpdate {

@@ -1,0 +1,115 @@
+/**
+ * Shared sync rule tests.
+ *
+ * These rules decide which cloud entry a local book is, how positions convert
+ * to and from the phone's percent, and what the snapshot entries look like.
+ * Both HarmonyOS and Android delegate to them, and both run this file.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  SyncRules, ZenMatchBook, ZenPositionRequest, ZenTextLocator, JsonCodec,
+} from 'easyread_core';
+
+function entry(fields) {
+  const node = JsonCodec.parse(JSON.stringify(fields));
+  return node;
+}
+
+function book(title, author = '', format = 'EPUB', objectID = '') {
+  return new ZenMatchBook(title, author, format, objectID);
+}
+
+test('matchIndex prefers exact name and size and ignores removed entries when a live one exists', () => {
+  const files = [
+    entry({ objectID: 'old', displayName: '三体', fileType: 'epub', fileSize: '1000', isRemove: 1, updatedAt: 500 }),
+    entry({ objectID: 'live', displayName: '三体', fileType: 'epub', fileSize: '1000', isRemove: 0, updatedAt: 100 }),
+  ];
+  assert.equal(SyncRules.matchIndex(book('三体', '', 'epub'), files, 1000), 1, 'live entry wins over an older tombstoned duplicate');
+});
+
+test('objectID survives a rename when the book carries one', () => {
+  const files = [
+    entry({ objectID: 'abc123', displayName: '云端旧书名', fileType: 'epub', fileSize: '500', isRemove: 0, updatedAt: 1 }),
+  ];
+  const renamed = book('本机改过的新书名', '', 'EPUB', 'abc123');
+  assert.equal(SyncRules.matchIndex(renamed, files, 0), 0, 'same objectID matches even though the name changed');
+  // Without objectID the same unrelated name must NOT match
+  assert.equal(SyncRules.matchIndex(book('本机改过的新书名', '', 'EPUB', ''), files, 0), -1);
+});
+
+test('matchIndex never matches a different format', () => {
+  const files = [entry({ objectID: 'x', displayName: '三体', fileType: 'pdf', fileSize: '1000', isRemove: 0 })];
+  assert.equal(SyncRules.matchIndex(book('三体', '', 'epub'), files, 1000), -1);
+});
+
+test('positionPayload for text uses the text model and honours the shown percent', () => {
+  const model = {
+    chapters: [
+      { text: '第一章正文内容在这里', start: 0, length: 12 },
+      { text: '第二章正文内容在这里', start: 12, length: 12 },
+    ],
+    totalLength: 24,
+  };
+  const p1 = SyncRules.positionPayload(new ZenPositionRequest('EPUB', 0, 0.5, '', -1, -1), model);
+  assert.ok(p1 !== null);
+  assert.ok(p1.readChapter >= 0);
+
+  // shownPercent >= 0 overrides the computed percent (shelf keeps showing cloud percent)
+  const p2 = SyncRules.positionPayload(new ZenPositionRequest('EPUB', 0, 0.5, '', -1, 0.16), model);
+  assert.ok(Math.abs(p2.percent - 16) < 1e-9, 'shown percent 0.16 becomes 16%');
+});
+
+test('positionPayload for PDF uses page count and refuses a one-page document', () => {
+  const p = SyncRules.positionPayload(new ZenPositionRequest('PDF', 100, 0.5, '', -1, -1), null);
+  assert.ok(p !== null);
+  assert.equal(p.readPage, 50, '0.5 of 100 pages is page 50 (0-based, rounded)');
+  assert.ok(Math.abs(p.percent - (50 + 1) / 100 * 100) < 1e-9);
+  assert.equal(SyncRules.positionPayload(new ZenPositionRequest('PDF', 1, 0.5, '', -1, -1), null), null);
+});
+
+test('remotePosition converts PDF page and text percent back to local fractions', () => {
+  const pdf = SyncRules.remotePosition('PDF', 100, entry({ readPage: 49 }), 12, null);
+  assert.ok(Math.abs(pdf - 49 / 99) < 1e-9);
+
+  const model = {
+    chapters: [{ text: '第一段。第二段。第三段。', start: 0, length: 12 }],
+    totalLength: 12,
+  };
+  const text = SyncRules.remotePosition('EPUB', 0, entry({}), 50, model);
+  assert.ok(text > 0 && text < 1);
+  // MOBI family searches neighbour chapters for readText
+  const mobi = SyncRules.remotePosition('MOBI', 0, entry({ readText: '第三段' }), 10, model);
+  assert.ok(mobi >= 0 && mobi <= 1);
+});
+
+test('ZenTextLocator round trips a local progress through locate and back', () => {
+  const model = { chapters: [{ text: '一段中文正文，用来测试定位。', start: 0, length: 13 }], totalLength: 13 };
+  const payload = ZenTextLocator.locate(0.3, model);
+  assert.ok(payload !== null && payload.readText.length > 0);
+  const back = ZenTextLocator.progressFromPercent(payload.percent, payload.readText, false, model);
+  assert.ok(back !== null && Math.abs(back - 0.3) < 0.05);
+});
+
+test('snapshot name and timestamp helpers are self-consistent', () => {
+  const d = new Date(2026, 11, 30, 13, 45, 7, 123);
+  const name = SyncRules.snapshotName(d);
+  assert.equal(name, '20261230-134507-123');
+  assert.equal(SyncRules.dateFromSnapshot(name), d.getTime());
+});
+
+test('webdavPath only accepts safe objects/ paths from extraJSON', () => {
+  assert.equal(SyncRules.webdavPath(entry({ extraJSON: '{"webdav":{"path":"objects/books/a.epub"}}' })), 'objects/books/a.epub');
+  assert.equal(SyncRules.webdavPath(entry({ extraJSON: '{"webdav":{"path":"../outside"}}' })), '');
+  assert.equal(SyncRules.webdavPath(entry({})), '');
+  assert.equal(SyncRules.webdavSha(entry({ extraJSON: '{"webdav":{"path":"objects/books/a.epub","sha256":"AB12"}}' })), 'ab12');
+});
+
+test('remoteSizeMatches compares raw byte counts and formatted sizes', () => {
+  assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: '1000' }), 1000), true);
+  assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: 1000 }), 1000), true);
+  assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: '260.41 KB' }), 266656), true);
+  assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: '1000' }), 2000), false);
+});

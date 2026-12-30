@@ -19,9 +19,14 @@ packages/core/
       WebDavUrl.ts                # 服务器地址归一化、两个根（accountUrl / rootUrl）的规则
       WebDavClient.ts             # WebDAV 协议客户端 + WebDavTransport 传输接口
       Encoding.ts                 # 纯 TS 的 UTF-8、Base64 编码与 PROPFIND href 解析
+      ZenModels.ts                # BookFormats、ZenPositionPayload
+      ZenTextLocator.ts           # 字符位置与云端百分比之间的换算（文本锚点定位）
+      SyncRules.ts                # 同步纯规则：匹配评分（matchIndex）、进度 payload 与回算、
+                                  #   快照名/时间戳、大小与文件名规范化、webdav 路径与哈希读取
   tests/
     parsers.test.mjs              # 共享解析器回归测试（两端都跑）
     webdav-client.test.mjs        # 内存假传输上的 WebDAV 协议测试（两端都跑）
+    sync-rules.test.mjs           # 同步纯规则测试（两端都跑）
 ```
 
 ## 两端怎么接入
@@ -53,8 +58,23 @@ packages/core/
    都是一起验证的。
 4. 改完跑一遍两端的测试与构建；Harmony 的完整 HAP 构建需要在 DevEco 环境里做。
 
+## 平台壳怎么复用这些纯规则
+
+两端的 `ZenSyncService` 里不再写第二份匹配/进度换算/JSON 字段逻辑，而是保留**单行
+委托**调用 `SyncRules`。涉及本机状态的参数（PDF 页数、文本模型、书架上显示的云端
+百分比）由调用方从本端 `BookService` 取来传进去——core 从不直接调用平台服务。
+
+`BookFormats`（在 `LibraryStore` 中再导出）和 `ZenPositionPayload`（在
+`LibraryModels` 中再导出）的原有引用路径保持不变。
+
 ## 下一步可收的共享代码
 
-同步逻辑 `ZenSyncService` 还分处两端。它的合并规则、墓碑处理、进度换算都是纯逻辑，
-可以直接进 core；剩下的是对平台服务的调用（书库、设置、文件、书签）。把这些抽成接口
-（类似 `WebDavTransport`），同步逻辑就能像 WebDAV 客户端一样两端共用一份。
+`ZenSyncService` 剩下的部分是**流程编排**（先下载后上传、书架合并、清理远端已消失的
+书、发布 manifest 与历史记录），它直接读写本端书库、设置与文件。下一步把这些平台
+读写抽成接口（和 `WebDavTransport` 一个思路），流程编排也能两端共用一份。
+
+## 两端尚未对齐的一个点
+
+`matchIndex` 支持按 `objectID` 匹配（改名后仍能认出同一本书），Harmony 的
+`LibraryBook` 存有 `objectID` 会用到它；Android 的 `LibraryBook` 暂不持久化
+`objectID`，委托时传空字符串，因此 Android 仍按名称与大小匹配（与改动前一致）。

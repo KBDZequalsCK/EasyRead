@@ -1,5 +1,5 @@
-import { TextChapter, TextModel } from 'easyread_core';
-import { ZenPositionPayload } from '../model/LibraryModels';
+import { TextChapter, TextModel } from '../parser/BookTypes';
+import { ZenPositionPayload } from './ZenModels';
 
 class CollapsedText {
   text: string = '';

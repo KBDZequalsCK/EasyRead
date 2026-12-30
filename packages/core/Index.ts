@@ -24,3 +24,6 @@ export { ZipArchive, ZipEntry, naturalCompare } from './src/main/ets/parser/ZipR
 export { normalizeWebDavRoots, webDavUrl, WebDavRoots, WebDavUrlError } from './src/main/ets/sync/WebDavUrl';
 export { WebDavClient, WebDavError, WebDavTransport, WebDavTransportSpec, WebDavTransportResponse, SnapshotInfo } from './src/main/ets/sync/WebDavClient';
 export { base64EncodeBytes, base64Utf8, propfindHrefs, utf8Decode, utf8Encode } from './src/main/ets/sync/Encoding';
+export { BookFormats, ZenPositionPayload } from './src/main/ets/sync/ZenModels';
+export { ZenTextLocator } from './src/main/ets/sync/ZenTextLocator';
+export { SyncRules, ZenMatchBook, ZenPositionRequest } from './src/main/ets/sync/SyncRules';

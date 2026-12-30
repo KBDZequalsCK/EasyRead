@@ -5,9 +5,8 @@ import { SettingsStore } from './SettingsStore';
 import { WebDavClient, SnapshotInfo, WebDavError } from './WebDavClient';
 import { HashService } from './HashService';
 import { LibraryBook, SyncResult, ZenPositionPayload } from '../model/LibraryModels';
-import { JsonCodec, JsonKind, JsonNode, TextModel } from 'easyread_core';
+import { JsonCodec, JsonKind, JsonNode, SyncRules, TextModel, ZenMatchBook, ZenPositionRequest, ZenTextLocator } from 'easyread_core';
 import { resolveDeletions } from './DeletionRule';
-import { ZenTextLocator } from './ZenTextLocator';
 import { AppPaths, FileService } from './FileService';
 
 class MatchCandidate {
@@ -52,23 +51,15 @@ export class ZenSyncService {
   }
 
   private static str(node: JsonNode | null | undefined, key: string, fallback: string): string {
-    if (node === null || node === undefined) {
-      return fallback;
-    }
-    const value = node.get(key);
-    return value !== null ? value.asString(fallback) : fallback;
+    return SyncRules.str(node, key, fallback);
   }
 
   private static num(node: JsonNode | null | undefined, key: string, fallback: number): number {
-    if (node === null || node === undefined) {
-      return fallback;
-    }
-    const value = node.get(key);
-    return value !== null ? value.asNumber(fallback) : fallback;
+    return SyncRules.num(node, key, fallback);
   }
 
   private static int(node: JsonNode | null | undefined, key: string, fallback: number): number {
-    return Math.trunc(ZenSyncService.num(node, key, fallback));
+    return SyncRules.int(node, key, fallback);
   }
 
   private static set(node: JsonNode, key: string, value: JsonNode): void {
@@ -80,201 +71,47 @@ export class ZenSyncService {
   }
 
   private static uuid(): string {
-    let result = '';
-    const template = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx';
-    for (let i = 0; i < template.length; i++) {
-      const ch = template.charAt(i);
-      if (ch === 'x' || ch === 'y') {
-        const random = Math.floor(Math.random() * 16);
-        const value = ch === 'x' ? random : ((random & 0x3) | 0x8);
-        result += value.toString(16);
-      } else {
-        result += ch;
-      }
-    }
-    return result;
+    return SyncRules.uuid();
   }
 
   private static pad(value: number, length: number): string {
-    let text = Math.trunc(value).toString();
-    while (text.length < length) {
-      text = '0' + text;
-    }
-    return text;
+    return SyncRules.pad(value, length);
   }
 
   private static snapshotName(date: Date): string {
-    return '' + date.getFullYear() + ZenSyncService.pad(date.getMonth() + 1, 2) +
-      ZenSyncService.pad(date.getDate(), 2) + '-' +
-      ZenSyncService.pad(date.getHours(), 2) + ZenSyncService.pad(date.getMinutes(), 2) +
-      ZenSyncService.pad(date.getSeconds(), 2) + '-' + ZenSyncService.pad(date.getMilliseconds(), 3);
+    return SyncRules.snapshotName(date);
   }
 
   private static dateFromSnapshot(name: string): number {
-    const match = name.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/);
-    if (match === null) {
-      return 0;
-    }
-    return new Date(
-      parseInt(match[1], 10), parseInt(match[2], 10) - 1, parseInt(match[3], 10),
-      parseInt(match[4], 10), parseInt(match[5], 10), parseInt(match[6], 10),
-      parseInt(match[7], 10)
-    ).getTime();
+    return SyncRules.dateFromSnapshot(name);
   }
 
   private static dateText(timestamp: number): string {
-    const date = new Date(timestamp);
-    return '' + date.getFullYear() + '.' + ZenSyncService.pad(date.getMonth() + 1, 2) + '.' +
-      ZenSyncService.pad(date.getDate(), 2) + ' ' + ZenSyncService.pad(date.getHours(), 2) + ':' +
-      ZenSyncService.pad(date.getMinutes(), 2) + ':' + ZenSyncService.pad(date.getSeconds(), 2);
+    return SyncRules.dateText(timestamp);
   }
 
   private static normalizeName(value: string): string {
-    return value
-      .split('\u3000').join('')
-      .split(' ').join('')
-      .split('（').join('(')
-      .split('）').join(')')
-      .split('：').join(':')
-      .toLowerCase();
+    return SyncRules.normalizeName(value);
   }
 
   private static formatFileSize(bytes: number): string {
-    if (bytes <= 0) {
-      return '';
-    }
-    const value = bytes;
-    if (value >= 1024 * 1024 * 1024) {
-      return (value / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
-    }
-    if (value >= 1024 * 1024) {
-      return (value / (1024 * 1024)).toFixed(2) + ' MB';
-    }
-    if (value >= 1024) {
-      return (value / 1024).toFixed(2) + ' KB';
-    }
-    return bytes + ' B';
+    return SyncRules.formatFileSize(bytes);
   }
 
   private static remoteSizeMatches(entry: JsonNode, localBytes: number): boolean {
-    if (localBytes <= 0) {
-      return false;
-    }
-    const value = entry.get('fileSize');
-    if (value === null) {
-      return false;
-    }
-    if (value.kind === JsonKind.NUMBER) {
-      return Math.trunc(value.numberValue) === localBytes;
-    }
-    const text = value.asString().trim();
-    if (text.length === 0) {
-      return false;
-    }
-    const bytes = Number(text);
-    if (!isNaN(bytes)) {
-      return Math.trunc(bytes) === localBytes;
-    }
-    return text === ZenSyncService.formatFileSize(localBytes);
+    return SyncRules.remoteSizeMatches(entry, localBytes);
   }
 
   private static nameScore(local: string, remote: string): number {
-    const a = ZenSyncService.normalizeName(local);
-    const b = ZenSyncService.normalizeName(remote);
-    if (b.length === 0) {
-      return 0;
-    }
-    if (a === b) {
-      return 60;
-    }
-    if (b.length >= 4 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)) {
-      return 45;
-    }
-    if (b.length >= 4 && (a.indexOf(b) >= 0 || b.indexOf(a) >= 0)) {
-      return 35;
-    }
-    return 0;
+    return SyncRules.nameScore(local, remote);
   }
 
   private static authorMatches(local: string, remote: string): boolean {
-    const a = ZenSyncService.normalizeName(local);
-    const b = ZenSyncService.normalizeName(remote);
-    if (a.length === 0 || b.length === 0) {
-      return false;
-    }
-    return a.indexOf(b) >= 0 || b.indexOf(a) >= 0;
+    return SyncRules.authorMatches(local, remote);
   }
 
   private static matchIndex(book: LibraryBook, files: JsonNode[], localBytes: number): number {
-    const format = book.format.toLowerCase();
-    const bookObjectID = book.objectID.trim();
-    const candidates: MatchCandidate[] = [];
-    for (let index = 0; index < files.length; index++) {
-      const entry = files[index];
-      const rawFormat = ZenSyncService.str(entry, 'fileType', '');
-      const entryFormat = BookFormats.fromExtension(rawFormat).toLowerCase();
-      if (entryFormat !== format) {
-        continue;
-      }
-      const displayName = ZenSyncService.str(entry, 'displayName', '');
-      const score = ZenSyncService.nameScore(book.title, displayName);
-      const sizeMatches = ZenSyncService.remoteSizeMatches(entry, localBytes);
-      // The object ID survives a title/author edit, so it keeps a renamed
-      // cloud book matched even when the display name no longer agrees.
-      const idMatches = bookObjectID.length > 0 &&
-        ZenSyncService.str(entry, 'objectID', '').trim() === bookObjectID;
-      if (score <= 0 && !sizeMatches && !idMatches) {
-        continue;
-      }
-      let total = 10 + score;
-      if (sizeMatches) {
-        total += 25;
-      }
-      if (idMatches) {
-        total += 100;
-      }
-      if (ZenSyncService.authorMatches(book.author, ZenSyncService.str(entry, 'author', ''))) {
-        total += 8;
-      }
-      const candidate = new MatchCandidate();
-      candidate.index = index;
-      candidate.score = total;
-      candidate.removed = ZenSyncService.int(entry, 'isRemove', 0) !== 0;
-      candidate.updatedAt = ZenSyncService.int(entry, 'updatedAt', 0);
-      candidates.push(candidate);
-    }
-    if (candidates.length === 0) {
-      return -1;
-    }
-    let bestScore = 0;
-    for (let i = 0; i < candidates.length; i++) {
-      if (candidates[i].score > bestScore) {
-        bestScore = candidates[i].score;
-      }
-    }
-    if (bestScore < 30) {
-      return -1;
-    }
-    let liveBest: MatchCandidate | null = null;
-    let anyBest: MatchCandidate | null = null;
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i];
-      if (candidate.score !== bestScore) {
-        continue;
-      }
-      if (anyBest === null || candidate.updatedAt > anyBest.updatedAt) {
-        anyBest = candidate;
-      }
-      if (!candidate.removed) {
-        if (liveBest === null || candidate.updatedAt > liveBest.updatedAt) {
-          liveBest = candidate;
-        }
-      }
-    }
-    if (liveBest !== null) {
-      return liveBest.index;
-    }
-    return anyBest !== null ? anyBest.index : -1;
+    return SyncRules.matchIndex(new ZenMatchBook(book.title, book.author, book.format, book.objectID), files, localBytes);
   }
 
   /**
@@ -392,148 +229,28 @@ export class ZenSyncService {
   }
 
   private static webdavPath(entry: JsonNode): string {
-    const raw = entry.get('extraJSON');
-    if (raw === null) {
-      return '';
-    }
-    let extra: JsonNode | null = null;
-    if (raw.kind === JsonKind.STRING) {
-      try {
-        extra = JsonCodec.parse(raw.stringValue);
-      } catch (error) {
-        return '';
-      }
-    } else if (raw.kind === JsonKind.OBJECT) {
-      extra = raw;
-    }
-    if (extra === null) {
-      return '';
-    }
-    const webdav = extra.get('webdav');
-    if (webdav === null) {
-      return '';
-    }
-    const pathNode = webdav.get('path');
-    if (pathNode === null) {
-      return '';
-    }
-    const path = pathNode.asString().trim();
-    if (path.indexOf('objects/') !== 0 || path.indexOf('..') >= 0) {
-      return '';
-    }
-    return path;
+    return SyncRules.webdavPath(entry);
   }
 
   private static webdavSha(entry: JsonNode): string {
-    const path = ZenSyncService.webdavPath(entry);
-    if (path.length === 0) {
-      return '';
-    }
-    const raw = entry.get('extraJSON');
-    let extra: JsonNode | null = null;
-    if (raw !== null && raw.kind === JsonKind.STRING) {
-      try {
-        extra = JsonCodec.parse(raw.stringValue);
-      } catch (error) {
-        return '';
-      }
-    } else if (raw !== null && raw.kind === JsonKind.OBJECT) {
-      extra = raw;
-    }
-    if (extra === null) {
-      return '';
-    }
-    const webdav = extra.get('webdav');
-    if (webdav === null) {
-      return '';
-    }
-    const sha = webdav.get('sha256');
-    return sha !== null ? sha.asString().trim().toLowerCase() : '';
+    return SyncRules.webdavSha(entry);
   }
 
   private static zenPercent(entry: JsonNode): number {
-    const value = entry.get('progress');
-    if (value === null) {
-      return -1;
-    }
-    const number = value.asNumber(-1);
-    return number >= 0 ? number : -1;
+    return SyncRules.zenPercent(entry);
   }
 
   private static remotePosition(book: LibraryBook, entry: JsonNode, percent: number): number {
-    if (book.format === 'PDF') {
-      const page = ZenSyncService.int(entry, 'readPage', -1);
-      const count = BookService.shared().pdfPageCount(book.id);
-      if (page >= 0 && count > 1) {
-        return Math.min(Math.max(page / (count - 1), 0), 1);
-      }
-      return percent >= 0 ? Math.min(Math.max(percent / 100, 0), 1) : 0;
-    }
-    if (percent < 0) {
-      return 0;
-    }
-    if (percent <= 0) {
-      return 0;
-    }
-    if (percent >= 100) {
-      return 1;
-    }
-    const model = BookService.shared().textModel(book);
-    if (model !== null) {
-      const readText = ZenSyncService.str(entry, 'readText', '');
-      const neighbor = book.format === 'MOBI' || book.format === 'AZW' || book.format === 'AZW3';
-      const converted = ZenTextLocator.progressFromPercent(percent, readText, neighbor, model);
-      if (converted !== null) {
-        return converted;
-      }
-    }
-    return Math.min(Math.max(percent / 100, 0), 1);
+    return SyncRules.remotePosition(book.format, BookService.shared().pdfPageCount(book.id), entry, percent, BookService.shared().textModel(book));
   }
 
   private static positionPayload(book: LibraryBook, progress: number,
     pdfPages: Map<string, number>): ZenPositionPayload | null {
-    if (book.format === 'PDF') {
-      let count = BookService.shared().pdfPageCount(book.id);
-      if (count <= 1) {
-        count = 0;
-      }
-      if (count <= 1) {
-        return null;
-      }
-      const page = Math.min(Math.max(Math.round(progress * (count - 1)), 0), count - 1);
-      const payload = new ZenPositionPayload();
-      payload.percent = (page + 1) / count * 100;
-      payload.readPage = page;
-      payload.readChapter = 0;
-      payload.readText = '';
-      return ZenSyncService.withShownPercent(book, payload);
-    }
-    const model = BookService.shared().textModel(book);
-    if (model === null) {
-      return null;
-    }
-    const clamped = Math.min(Math.max(progress, 0), 1);
-    if (book.locatorText.length > 0 && book.locatorProgress >= 0 &&
-      Math.abs(book.locatorProgress - clamped) <= 0.01) {
-      const anchored = ZenTextLocator.locateByText(book.locatorText, clamped, model);
-      if (anchored !== null) {
-        return ZenSyncService.withShownPercent(book, anchored);
-      }
-    }
-    return ZenSyncService.withShownPercent(book, ZenTextLocator.locate(clamped, model));
-  }
-
-  /** Keep the uploaded percent identical to the number shown on this device. */
-  private static withShownPercent(book: LibraryBook, payload: ZenPositionPayload | null): ZenPositionPayload | null {
-    if (payload !== null && book.zenProgress >= 0) {
-      payload.percent = Math.min(Math.max(book.zenProgress * 100, 0), 100);
-    }
-    return payload;
+    return SyncRules.positionPayload(new ZenPositionRequest(book.format, BookService.shared().pdfPageCount(book.id), progress, book.locatorText, book.locatorProgress, book.zenProgress), BookService.shared().textModel(book));
   }
 
   private static percentString(value: number): string {
-    const clamped = Math.min(Math.max(value, 0), 100);
-    return String(clamped);
+    return SyncRules.percentString(value);
   }
 
   private static async accountKeyAsync(server: string, username: string): Promise<string> {
@@ -1355,28 +1072,11 @@ export class ZenSyncService {
   }
 
   private static historyEntry(snapshotName: string, createdAt: number): JsonNode {
-    const node = JsonNode.object();
-    node.set('createdAt', JsonNode.number(createdAt));
-    node.set('createdAtText', JsonNode.string(ZenSyncService.dateText(createdAt)));
-    node.set('manifestPath', JsonNode.string('snapshots/' + snapshotName + '/manifest.json'));
-    node.set('snapshotRoot', JsonNode.string('snapshots/' + snapshotName));
-    return node;
+    return SyncRules.historyEntry(snapshotName, createdAt);
   }
 
   private static manifestOriginalName(entry: JsonNode, remoteName: string): string {
-    const originalName = ZenSyncService.str(entry, 'originalName', '').trim();
-    if (originalName.length > 0) {
-      return originalName;
-    }
-    const display = ZenSyncService.str(entry, 'displayName', '').trim();
-    const type = ZenSyncService.str(entry, 'fileType', '').toLowerCase();
-    if (display.length === 0) {
-      return remoteName;
-    }
-    if (type.length > 0 && !display.toLowerCase().endsWith('.' + type)) {
-      return display + '.' + type;
-    }
-    return display;
+    return SyncRules.manifestOriginalName(entry, remoteName);
   }
 
   private static errorText(error: Object): string {
