@@ -49,8 +49,11 @@ core，网络请求通过 `WebDavTransport` 接口交给各端——HarmonyOS �
 `packages/core` 的边界。各端 `ZenSyncService` 现在只是约 40 行的薄外壳，把
 本端的 `SyncHost` 实现交给共享引擎。
 
-目前尚未共用解析核心的两端：macOS（原生 Swift 解析器）和 Windows（`electron/formats/`
-下的独立 JS 实现）。它们的协议行为由共享规范与向量约束。
+尚未直接引用 `packages/core` 源码的两端是 macOS（原生 Swift）和 Windows（CommonJS）。
+它们通过 `packages/spec` 的共享规范与向量对齐协议行为：URL 与规范序列化、删除文件规则、
+`tombstones` 规则（`DeletionRule.swift` / `electron/tombstone-rules.js`）以及进度换算
+（`ZenPositionRules.swift` / `electron/position-rules.js`）都与 core 跑同一组黄金向量。
+Windows 的 ETag 条件发布与并发 rebase 属于其传输层机制，予以保留。
 
 ## 快速开始
 
@@ -121,8 +124,8 @@ node packages/spec/run-vectors.mjs                                  # 参考执�
 | Workflow | 触发路径 | 内容 |
 |---|---|---|
 | `protocol.yml` | `packages/spec/**` | 参考执行器跑向量 |
-| `macos.yml` | `apps/mac/**` | 向量测试 + 构建 universal 二进制 |
-| `windows.yml` | `apps/windows/**` | 回归测试 + 打包 NSIS 安装包 |
+| `macos.yml` | `apps/mac/**`、`packages/spec/**` | 向量测试（协议 / 删除 / 进度与墓碑）+ 构建 universal 二进制 |
+| `windows.yml` | `apps/windows/**`、`packages/spec/**` | 回归测试（含共享向量与同步场景）+ 打包 NSIS 安装包 |
 | `harmony.yml` | `apps/harmony/**`、`packages/core/**` | 共享内核测试（解析器 / WebDAV / 同步规则 / 向量）+ URL 规则 |
 | `android.yml` | `apps/android/**`、`packages/core/**` | 类型检查 + 向量/解析器测试 + 构建 APK |
 

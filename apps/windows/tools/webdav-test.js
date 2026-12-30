@@ -285,9 +285,9 @@ function resetCloud(options = {}) {
   if (options.seed !== false) seedSnapshot([]);
 }
 
-function seedSnapshot(files) {
+function seedSnapshot(files, extra = {}) {
   const dataPath = 'snapshots/base/readerzen.json';
-  setResource(keyFor(dataPath), JSON.stringify({ app: 'readerZen', formatVersion: 1, createdAt: 1, files }));
+  setResource(keyFor(dataPath), JSON.stringify(Object.assign({ app: 'readerZen', formatVersion: 1, createdAt: 1, files }, extra)));
   setResource(keyFor('manifest.json'), JSON.stringify({ app: 'readerZen', formatVersion: 3, dataPath, snapshots: [] }));
 }
 
@@ -913,6 +913,230 @@ async function testRemoteDeletion() {
   check('upload-only preserves the tombstone and adds nothing', kept.length === 1 && Number(kept[0].isRemove) === 1 && uploadPayload.files.length === 1);
 }
 
+
+async function testTombstoneArraySync() {
+  resetCloud();
+  const cloudDir = path.join(supportDir(), 'CloudBooks');
+  fs.mkdirSync(cloudDir, { recursive: true });
+
+  const keep = remoteEntry('keep-book', 'keep-body', 10, { updatedAt: 100 });
+  // Live-looking entry in files, but objectID is in tombstones and older than deletedAt.
+  const staleEntry = remoteEntry('stale-live', 'stale-body', 20, { updatedAt: 100, objectID: 'obj-stale' });
+  // Entry updated after its deletion (re-added): tombstone must NOT win.
+  const readded = remoteEntry('readded', 'readded-body', 30, { updatedAt: 900, objectID: 'obj-readded' });
+
+  // Cloud cache book whose entry was purged entirely from files; tombstones is the only record.
+  const purgedPath = path.join(cloudDir, 'purged-cache.txt');
+  fs.writeFileSync(purgedPath, 'purged-content');
+  const purgedLocal = {
+    id: 'local-purged', source: 'webdav', objectID: 'obj-purged', remotePath: 'objects/books/purged-cache.txt',
+    title: 'purged-cache', format: 'TXT', path: purgedPath, progress: 0.1, textProgress: 0.1, zenProgress: 10,
+    cloudSeenAt: 0, // vanished-sweep must ignore it; only the tombstones array may remove it
+  };
+  // Same content in a local folder import: never deleted by a cloud tombstone.
+  const folderCopy = localBook('folder-same-content', 'purged-content', 0.2, 50);
+  // Cloud book matched only by remotePath to a tombstoned entry (no local objectID).
+  const pathMatchedLocal = {
+    id: 'local-by-path', source: 'webdav', objectID: '', remotePath: staleEntry.remotePath, sha256: staleEntry.digest,
+    title: 'stale-local', format: 'TXT', path: path.join(cloudDir, 'by-path.txt'),
+    progress: 0.2, textProgress: 0.2, cloudSeenAt: 0,
+  };
+  fs.writeFileSync(pathMatchedLocal.path, 'stale-local-bytes');
+  library.data.books = [purgedLocal, folderCopy, pathMatchedLocal];
+
+  seedSnapshot([keep.entry, staleEntry.entry, readded.entry], {
+    tombstones: [
+      { entity: 'file', objectID: 'obj-purged', deletedAt: 600 },
+      { entity: 'file', objectID: 'obj-stale', deletedAt: 500 },
+      { entity: 'file', objectID: 'obj-readded', deletedAt: 500 },
+      { entity: 'bookmark', objectID: 'bm-ignored', deletedAt: 10 },
+    ],
+  });
+
+  const down = await webdavSync.sync('download');
+  check('tombstones array sync succeeds', down.ok === true, down.error);
+  check('purged book with only a tombstones record is removed from cloud shelf',
+    !library.data.books.some((b) => b.id === 'local-purged') && !fs.existsSync(purgedPath));
+  check('cloud book matching a tombstoned entry by path is removed without local objectID',
+    !library.data.books.some((b) => b.id === 'local-by-path'));
+  check('local folder copy with identical bytes survives tombstones array',
+    library.data.books.some((b) => b.id === folderCopy.id));
+  check('live entry updated after deletedAt is not tombstoned and downloads', readded.entry.objectID &&
+    library.data.books.some((b) => String(b.objectID || '') === readded.entry.objectID));
+
+  const auto = await webdavSync.sync('auto');
+  check('follow-up auto sync publishes cleanly', auto.ok === true, auto.error);
+  const manifestAfterAuto = readRemoteJSON('manifest.json');
+  const published = readRemoteJSON(manifestAfterAuto.dataPath);
+  // How core/macOS verify a snapshot (PROTOCOL.md §3): parse the uploaded file,
+  // remove top-level createdAt, canonicalize, then hash UTF-8 bytes.
+  const { canonicalize } = require('../electron/zen-json');
+  const reparsed = JSON.parse(JSON.stringify(published));
+  delete reparsed.createdAt;
+  const canonical = canonicalize(reparsed);
+  check('published manifest dataSha256/dataSize match canonical payload of uploaded file bytes',
+    manifestAfterAuto.dataSha256 === crypto.createHash('sha256').update(Buffer.from(canonical, 'utf8')).digest('hex') &&
+    manifestAfterAuto.dataSize === Buffer.byteLength(canonical, 'utf8'),
+    JSON.stringify({ sha: manifestAfterAuto.dataSha256, size: manifestAfterAuto.dataSize }));
+  const map = require('../electron/tombstone-rules').collectTombstones(published.tombstones);
+  check('publishing from Windows preserves tombstones from other devices',
+    map['obj-purged'] === 600 && map['obj-stale'] === 500 && map['obj-readded'] === 500,
+    JSON.stringify(published.tombstones));
+  check('re-added book is still live in published files',
+    published.files.some((e) => e.objectID === readded.entry.objectID && Number(e.isRemove) === 0));
+}
+
+async function testRemoveBookWritesTombstoneArray() {
+  resetCloud();
+  const remote = remoteEntry('phone-remove', 'phone-remove-body', 15, { updatedAt: 100 });
+  seedSnapshot([remote.entry]);
+  const cloudDir = path.join(supportDir(), 'CloudBooks');
+  fs.mkdirSync(cloudDir, { recursive: true });
+  const target = path.join(cloudDir, `${remote.digest}.txt`);
+  fs.writeFileSync(target, remote.buffer);
+  library.data.books = [{
+    id: 'rm-book', source: 'webdav', objectID: remote.entry.objectID, remotePath: remote.remotePath,
+    sha256: remote.digest, title: 'phone-remove', format: 'TXT', path: target, progress: 0.15, textProgress: 0.15,
+  }];
+  const result = await webdavSync.removeBook('rm-book');
+  check('removeBook with cloud tombstone succeeds', result.ok === true, result.warning || result.error);
+  const payload = readRemoteJSON(readRemoteJSON('manifest.json').dataPath);
+  const rec = (payload.tombstones || []).find((t) => t && t.objectID === remote.entry.objectID);
+  const fileEntry = payload.files.find((e) => e.objectID === remote.entry.objectID);
+  check('removeBook writes a file tombstone entry with isRemove=1', fileEntry && Number(fileEntry.isRemove) === 1);
+  check('removeBook also appends a matching tombstones record (§4.4)',
+    rec && rec.entity === 'file' && Number(rec.deletedAt) === Number(fileEntry.deleteDate),
+    JSON.stringify(payload.tombstones));
+
+  // Concurrent publish merging: another device wrote tombstones we did not know about.
+  const otherPath = 'snapshots/other-device/readerzen.json';
+  setResource(keyFor(otherPath), JSON.stringify({
+    app: 'readerZen', formatVersion: 1, createdAt: 5, files: payload.files,
+    tombstones: (payload.tombstones || []).concat([{ entity: 'file', objectID: 'from-phone-only', deletedAt: 777 }]),
+  }));
+  const manifest = readRemoteJSON('manifest.json');
+  manifest.dataPath = otherPath;
+  setResource(keyFor('manifest.json'), JSON.stringify(manifest));
+  await syncTest.publish(clientFor('easyread'), payload.files, 'snapshots/base/readerzen.json', {
+    snapshot: { dataPath: 'snapshots/base/readerzen.json', payload: Object.assign({}, payload, { files: payload.files }) },
+    baseFiles: payload.files,
+    tombstones: [{ entity: 'file', objectID: 'local-only-tomb', deletedAt: 888 }],
+  });
+  const merged = readRemoteJSON(readRemoteJSON('manifest.json').dataPath);
+  const mergedMap = require('../electron/tombstone-rules').collectTombstones(merged.tombstones);
+  check('ETag rebase merges concurrent tombstones instead of dropping them',
+    mergedMap[remote.entry.objectID] > 0 && mergedMap['from-phone-only'] === 777 && mergedMap['local-only-tomb'] === 888,
+    JSON.stringify(merged.tombstones));
+}
+
+async function testPdfReadPageSync() {
+  resetCloud();
+  const cloudDir = path.join(supportDir(), 'CloudBooks');
+  fs.mkdirSync(cloudDir, { recursive: true });
+  const content = Buffer.from('fake-pdf-bytes-for-position-sync');
+  const digest = crypto.createHash('sha256').update(content).digest('hex');
+  const remotePath = `objects/books/${digest}.pdf`;
+  setResource(keyFor(remotePath), content);
+  const localPath = path.join(cloudDir, 'pdf-book.pdf');
+  fs.writeFileSync(localPath, content);
+
+  const entry = {
+    objectID: 'pdf-pos-id', displayName: 'pdf-book', fileType: 'pdf', fileSize: String(content.length),
+    progress: '80', readPage: 7, updatedAt: 200, progressUpdatedAt: 200, deviceId: 'device-a', isRemove: 0,
+    extraJSON: JSON.stringify({ webdav: { path: remotePath, sha256: digest } }),
+  };
+  seedSnapshot([entry]);
+  const book = {
+    id: 'pdf-local', source: 'webdav', objectID: 'pdf-pos-id', remotePath, sha256: digest,
+    title: 'pdf-book', format: 'PDF', pageCount: 100, path: localPath,
+    progress: 0, textProgress: 0, zenProgress: 0, progressUpdatedAt: 10, deviceId: 'device-a',
+    pageNumber: 1, layoutKey: 'paged|18|1.82|800|600',
+  };
+  library.data.books = [book];
+
+  const down = await webdavSync.sync('download');
+  check('PDF download sync succeeds', down.ok === true, down.error);
+  check('PDF pull converts readPage (ignoring conflicting percent) into local page fraction',
+    Math.abs(book.textProgress - 7 / 99) < 1e-12 && Math.abs(book.progress - 7 / 99) < 1e-12,
+    book.textProgress);
+  check('PDF pull keeps cloud percent for the shelf and clears stale layout page',
+    book.zenProgress === 80 && book.pageNumber === 8 && book.layoutKey === '', book);
+
+  // Now local user reads to 0-based page 50 (51st page): push must update readPage.
+  book.textProgress = 50 / 99;
+  book.progress = 50 / 99;
+  book.progressUpdatedAt = 900;
+  book.positionSource = 'local';
+  const up = await webdavSync.sync('upload');
+  check('PDF upload sync succeeds', up.ok === true, up.error);
+  const published = readRemoteJSON(readRemoteJSON('manifest.json').dataPath);
+  const pushed = published.files.find((e) => e.objectID === 'pdf-pos-id');
+  check('PDF push updates readPage on an existing entry (was stuck at old readPage)',
+    pushed && Number(pushed.readPage) === 50, pushed);
+  check('PDF push writes progress percent consistent with (readPage+1)/pageCount',
+    pushed && Math.abs(Number(pushed.progress) - 51) < 1e-9, pushed && pushed.progress);
+}
+
+async function testChapterWeightedTextSync() {
+  resetCloud();
+  const head0 = '第一章 很长的前半部';
+  const body0 = '前半部的正文内容，用来拉大一章的长度。'.repeat(80);
+  const head1 = '第二章 很短的后半部';
+  const body1 = '后半部文字。'.repeat(15);
+  const content = `${head0}\n${body0}\n\n${head1}\n${body1}\n`;
+  const buffer = Buffer.from(content, 'utf8');
+  const digest = crypto.createHash('sha256').update(buffer).digest('hex');
+  const remotePath = `objects/books/${digest}.txt`;
+  setResource(keyFor(remotePath), buffer);
+  const localPath = path.join(testAppData, 'chapter-weighted.txt');
+  fs.writeFileSync(localPath, buffer);
+
+  const { textModelFor } = require('../electron/text-model');
+  const book = {
+    id: 'chap-book', source: 'webdav', objectID: 'chap-obj-1', remotePath, sha256: digest,
+    title: '章节测试', format: 'TXT', path: localPath, fileSize: buffer.length,
+    progress: 0, textProgress: 0, zenProgress: 0, progressUpdatedAt: 0, positionSource: 'local',
+  };
+  const model = await textModelFor(book);
+  check('chapter-weighted test book builds a two-chapter model', model && model.chapters.length === 2 && model.chapters[1].length < model.chapters[0].length);
+  if (!model || model.chapters.length !== 2) return;
+  const ch1 = model.chapters[1];
+
+  // Pull: cloud percent 50 (chapter-weighted midpoint = start of chapter 2) -> local char fraction of ch2 start.
+  {
+    const entry = {
+      objectID: 'chap-obj-1', displayName: '章节测试', fileType: 'txt', fileSize: String(buffer.length),
+      progress: '50', readChapter: 1, readPage: 0, readText: '', updatedAt: 0, isRemove: 0,
+      extraJSON: JSON.stringify({ webdav: { path: remotePath, sha256: digest } }),
+    };
+    seedSnapshot([entry]);
+    library.data.books = [book];
+    const down = await webdavSync.sync('download');
+    const expectedFraction = ch1.start / model.totalLength;
+    check('text pull uses chapter-weighted percent to compute local char fraction (not 0.5)',
+      down.ok === true && Math.abs(book.textProgress - expectedFraction) < 1e-9 && book.textProgress > 0.6,
+      { textProgress: book.textProgress, expectedFraction });
+    check('text pull keeps cloud percent for shelf display', book.zenProgress === 50, book.zenProgress);
+  }
+
+  // Push: local reading at start of chapter 2 -> chapter-weighted percent and readChapter=1.
+  book.textProgress = (ch1.start + 4) / model.totalLength;
+  book.progress = book.textProgress;
+  book.progressUpdatedAt = 900;
+  book.positionSource = 'local';
+  book.deviceId = 'device-z';
+  const up = await webdavSync.sync('upload');
+  const published = readRemoteJSON(readRemoteJSON('manifest.json').dataPath);
+  const pushed = published.files.find((e) => e.objectID === 'chap-obj-1');
+  check('text push publishes chapter-weighted percent and readChapter', up.ok === true && pushed && Number(pushed.readChapter) === 1, pushed);
+  check('text push progress equals chapter-weighted formula for readChapter/readPage',
+    pushed && Math.abs(Number(pushed.progress) - (1 + pushed.readPage / ch1.length) / 2 * 100) < 1e-9,
+    pushed && pushed.progress);
+  check('text push writes a snippet readText from that chapter',
+    pushed && typeof pushed.readText === 'string' && pushed.readText.length > 0 && ch1.text.includes(pushed.readText),
+    pushed && pushed.readText);
+}
+
 async function main() {
   await new Promise((resolve) => redirectTarget.listen(0, '127.0.0.1', resolve));
   redirectTargetUrl = `http://127.0.0.1:${redirectTarget.address().port}`;
@@ -951,6 +1175,10 @@ async function main() {
   await testLocalFileNames();
   await testStaleObjectPointer();
   await testRemoteDeletion();
+  await testTombstoneArraySync();
+  await testRemoveBookWritesTombstoneArray();
+  await testPdfReadPageSync();
+  await testChapterWeightedTextSync();
 
   const duplicate = await Promise.all([webdavSync.sync('download'), webdavSync.sync('download')]);
   check('duplicate sync calls do not start two operations', duplicate.filter((item) => item.error === '正在同步中').length === 1);

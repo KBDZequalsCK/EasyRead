@@ -2,9 +2,9 @@
 
 四个 EasyRead 客户端共享的**云端同步协议**：规范 + 黄金测试向量。
 
-各端技术栈不同（Swift / CommonJS / ArkTS / TypeScript），无法共享实现代码。
-因此共享的是这份规范和这组向量——每个客户端用**自己的语言**实现协议，
-但必须跑通**同一组断言**。任何一端把协议改歪了，CI 立刻红。
+HarmonyOS 与 Android 直接共用 `packages/core` 的 TypeScript 源码；macOS（Swift）与
+Windows（CommonJS）使用各自原生实现。无论共用源码还是各自实现，**四端都必须跑通同一组
+向量**——任何一端把协议改歪了，CI 立刻红。
 
 ## 内容
 
@@ -17,8 +17,13 @@
 | `fixtures/snapshot-structure.json` | 快照正文的字段语义 |
 | `fixtures/manifest-structure.json` | manifest 字段与校验和关系 |
 | `fixtures/deletion-semantics.json` | 删除语义：哪些云端文件可以删、哪些必须留 |
-| `run-vectors.mjs` | 参考执行器（只用 Node 内置能力） |
-| `deletion-rule.mjs` | 删除规则的参考实现 |
+| `fixtures/position-semantics.json` | 进度换算：PDF `readPage`、章节加权百分比、`readText` 锚点、邻居搜索 |
+| `fixtures/tombstone-semantics.json` | `tombstones` 数组：收集去重、时间戳判定、并发合并与追加 |
+| `run-vectors.mjs` | 参考执行器（只用 Node 内置能力，自检向量与参考实现一致） |
+| `deletion-rule.mjs` | 删除文件规则的参考实现 |
+| `position-rule.mjs` | 进度换算规则的参考实现 |
+| `tombstone-rule.mjs` | 墓碑数组规则的参考实现 |
+| `build-vectors.mjs` | 用参考实现重新生成 `position-semantics.json` 与 `tombstone-semantics.json` 的 `expect` |
 
 ## 跑向量
 
@@ -26,7 +31,7 @@
 node packages/spec/run-vectors.mjs
 ```
 
-输出 `94 passed, 0 failed`。加 `--json` 得到机器可读的结果。
+输出 `159 passed, 0 failed`。加 `--json` 得到机器可读的结果。
 
 ## 各端怎么用
 
@@ -44,8 +49,16 @@ node packages/spec/run-vectors.mjs
 ## 改动协议的正确姿势
 
 1. 改 `PROTOCOL.md`；
-2. 改实现；
-3. **重新生成**向量（不是手改期望值）；
-4. 让四端测试全绿。
+2. 改参考实现与各端实现（共用 `packages/core` 的两端改 core 即可）；
+3. **重新生成**向量（不是手改期望值）：
+   - `position-semantics.json` 与 `tombstone-semantics.json` 的输入用例与 `models` 在
+     `build-vectors.mjs` 中维护，`expect` 由参考实现生成。改输入用例也请改 `build-vectors.mjs`，
+     然后运行 `node packages/spec/build-vectors.mjs`；
+   - 其余向量按其各自的生成方式从实现产出；
+4. 让四端测试全绿：
+   - `node packages/spec/run-vectors.mjs`；
+   - `(cd apps/harmony/tests && npm test)` 与 `(cd apps/android/web && npm test)`（含 `packages/core/tests/sync-rules.test.mjs`）；
+   - `(cd apps/windows && node tools/protocol-vectors-test.js && node tools/deletion-test.js)`；
+   - `(cd apps/mac && ./tests/run-protocol-vectors.sh)`。
 
 期望值永远是实现的产物。手写期望值等于把 bug 写进规范。

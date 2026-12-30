@@ -4,6 +4,7 @@ import { WebDavClient, WebDavError, WebDavTransport } from './WebDavClient';
 import { SyncRules, ZenMatchBook, ZenPositionRequest } from './SyncRules';
 import { BookFormats, SyncResult, ZenPositionPayload } from './ZenModels';
 import { resolveDeletions } from './DeletionRule';
+import { appendTombstone, collectTombstonesFromRoot, isTombstoned } from './TombstoneRule';
 import { sha256Text } from './Sha256';
 import { utf8Encode } from './Encoding';
 
@@ -158,7 +159,7 @@ export class ZenSyncEngine {
       throw new WebDavError('云端快照缺少书籍列表');
     }
     const files = filesNode.arrayValue;
-    const tombstonedObjects = ZenSyncEngine.tombstones(root);
+    const tombstonedObjects = collectTombstonesFromRoot(root);
     result.remoteSnapshot = latest !== null ? latest.name : '';
     result.totalRemoteBooks = files.length;
     // First upload into a freshly created folder still publishes a snapshot,
@@ -237,7 +238,7 @@ export class ZenSyncEngine {
       if (entryObjectID.length > 0 && this.objectIdOf(book) !== entryObjectID) {
         this.setObjectIdOf(book, entryObjectID);
       }
-      if (ZenSyncEngine.isTombstoned(tombstonedObjects, entryObjectID,
+      if (isTombstoned(tombstonedObjects, entryObjectID,
         SyncRules.int(entry, 'updatedAt', 0))) {
         removalIds.push(book.id);
       }
@@ -428,27 +429,14 @@ export class ZenSyncEngine {
     entry.set('deleteDate', JsonNode.number(now));
     entry.set('updatedAt', JsonNode.number(now));
     if (objectID.length > 0) {
-      let tombstones = root.get('tombstones');
-      if (tombstones === null || tombstones.kind !== JsonKind.ARRAY) {
-        tombstones = JsonNode.array();
-        root.set('tombstones', tombstones);
+      const existing = root.get('tombstones');
+      const list = existing !== null && existing.kind === JsonKind.ARRAY ? existing.arrayValue : [];
+      const next = appendTombstone(list, objectID, now);
+      const tombstones = JsonNode.array();
+      for (let i = 0; i < next.length; i++) {
+        tombstones.arrayValue.push(next[i]);
       }
-      let exists = false;
-      for (let i = 0; i < tombstones.arrayValue.length; i++) {
-        const tombstone = tombstones.arrayValue[i];
-        if (SyncRules.str(tombstone, 'entity', '') === 'file' &&
-          SyncRules.str(tombstone, 'objectID', '') === objectID) {
-          exists = true;
-          break;
-        }
-      }
-      if (!exists) {
-        const tombstone = JsonNode.object();
-        tombstone.set('deletedAt', JsonNode.number(now));
-        tombstone.set('entity', JsonNode.string('file'));
-        tombstone.set('objectID', JsonNode.string(objectID));
-        tombstones.arrayValue.push(tombstone);
-      }
+      root.set('tombstones', tombstones);
     }
     root.set('files', filesNode);
     root.set('deviceId', JsonNode.string(deviceId));
@@ -509,7 +497,7 @@ export class ZenSyncEngine {
         continue;
       }
       seen.set(objectID, true);
-      if (ZenSyncEngine.isTombstoned(tombstonedObjects, objectID,
+      if (isTombstoned(tombstonedObjects, objectID,
         SyncRules.int(entry, 'updatedAt', 0))) {
         // A live-looking entry can survive in an older snapshot after the
         // phone has already tombstoned the same object; never resurrect it.
@@ -1036,44 +1024,6 @@ export class ZenSyncEngine {
     root.set('app', JsonNode.string('readerZen'));
     root.set('formatVersion', JsonNode.number(1));
     return root;
-  }
-
-  private static tombstones(root: JsonNode): Map<string, number> {
-    const ids: Map<string, number> = new Map<string, number>();
-    const tombstones = root.get('tombstones');
-    if (tombstones === null || tombstones.kind !== JsonKind.ARRAY) {
-      return ids;
-    }
-    for (let i = 0; i < tombstones.arrayValue.length; i++) {
-      const tombstone = tombstones.arrayValue[i];
-      const entity = SyncRules.str(tombstone, 'entity', 'file').trim().toLowerCase();
-      if (entity !== 'file') {
-        continue;
-      }
-      const objectID = SyncRules.str(tombstone, 'objectID', '').trim();
-      if (objectID.length === 0) {
-        continue;
-      }
-      const deletedAt = SyncRules.int(tombstone, 'deletedAt', 0);
-      // Keep the earliest tombstone when the phone appends duplicates.
-      const previous = ids.get(objectID);
-      if (previous === undefined || (deletedAt > 0 && (previous <= 0 || deletedAt < previous))) {
-        ids.set(objectID, deletedAt);
-      }
-    }
-    return ids;
-  }
-
-  private static isTombstoned(ids: Map<string, number>, objectID: string,
-    entryUpdatedAt: number): boolean {
-    if (objectID.length === 0) {
-      return false;
-    }
-    const deletedAt = ids.get(objectID);
-    if (deletedAt === undefined) {
-      return false;
-    }
-    return deletedAt <= 0 || entryUpdatedAt <= deletedAt;
   }
 
   private static progress(onProgress: SyncProgressFn | null, stage: string, done: number, total: number): void {

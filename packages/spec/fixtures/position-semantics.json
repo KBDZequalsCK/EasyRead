@@ -1,0 +1,635 @@
+{
+  "description": "Reading position conversion rules from PROTOCOL.md section 2.4. Models map names to TextModel objects ({totalLength, chapters:[{text,start,length}]}). Percent and fraction expectations are numbers compared with tolerance 1e-9; readPage, readChapter and readText are exact. Payload expectations are null when no payload is produced.",
+  "models": {
+    "threeChapters": {
+      "chapters": [
+        {
+          "text": "第一章\n山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。山风拂过松林，雾气缓缓散开。",
+          "start": 0,
+          "length": 144
+        },
+        {
+          "text": "第二章\n河边的灯火一盏一盏亮了起来。河边的灯火一盏一盏亮了起来。河边的灯火一盏一盏亮了起来。河边的灯火一盏一盏亮了起来。河边的灯火一盏一盏亮了起来。",
+          "start": 144,
+          "length": 74
+        },
+        {
+          "text": "第三章\n夜色很深，只有远处的钟声还在回荡。夜色很深，只有远处的钟声还在回荡。夜色很深，只有远处的钟声还在回荡。夜色很深，只有远处的钟声还在回荡。",
+          "start": 218,
+          "length": 72
+        }
+      ],
+      "totalLength": 290
+    },
+    "sixChapters": {
+      "chapters": [
+        {
+          "text": "第0章 独有标记ALPHA0 内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲内容甲",
+          "start": 0,
+          "length": 75
+        },
+        {
+          "text": "第1章 独有标记BRAVO1 内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙内容乙",
+          "start": 75,
+          "length": 60
+        },
+        {
+          "text": "第2章 独有标记CHARLIE2 内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙内容丙",
+          "start": 135,
+          "length": 71
+        },
+        {
+          "text": "第3章 独有标记DELTA3 内容丁内容丁内容丁内容丁内容丁内容丁内容丁内容丁内容丁内容丁内容丁内容丁",
+          "start": 206,
+          "length": 51
+        },
+        {
+          "text": "第4章 独有标记ECHO4 内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊内容戊",
+          "start": 257,
+          "length": 62
+        },
+        {
+          "text": "第5章 独有标记FOXTROT5 内容己内容己内容己内容己内容己内容己内容己内容己内容己内容己内容己内容己内容己内容己",
+          "start": 319,
+          "length": 59
+        }
+      ],
+      "totalLength": 378
+    },
+    "anchors": {
+      "chapters": [
+        {
+          "text": "序章\n月光照在窗台上。\n月光照在窗台上。\n月光照在窗台上。\n月光照在窗台上。\n月光照在窗台上。\n月光照在窗台上。\n结尾一行。\n",
+          "start": 0,
+          "length": 63
+        },
+        {
+          "text": "第二章 深夜\n月光照在窗台上。\n月光照在窗台上。\n月光照在窗台上。\n夜深了。\n",
+          "start": 63,
+          "length": 39
+        }
+      ],
+      "totalLength": 102
+    },
+    "messyWhitespace": {
+      "chapters": [
+        {
+          "text": "开头段落。\n第一段  话\n\n第二句　话，结尾。\n填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。填充内容。",
+          "start": 0,
+          "length": 84
+        },
+        {
+          "text": "下一章从这里开始。\n更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。更多正文。",
+          "start": 84,
+          "length": 85
+        }
+      ],
+      "totalLength": 169
+    },
+    "empty": {
+      "chapters": [],
+      "totalLength": 0
+    }
+  },
+  "cases": [
+    {
+      "description": "PDF payload in the middle of a 200 page book",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 200,
+        "progress": 0.5
+      },
+      "expect": {
+        "payload": {
+          "percent": 50.5,
+          "readPage": 100,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "PDF payload at the very first page reports readPage 0",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 200,
+        "progress": 0
+      },
+      "expect": {
+        "payload": {
+          "percent": 0.5,
+          "readPage": 0,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "PDF payload at the very last page",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 200,
+        "progress": 1
+      },
+      "expect": {
+        "payload": {
+          "percent": 100,
+          "readPage": 199,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "PDF payload clamps a local fraction above one",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 10,
+        "progress": 1.4
+      },
+      "expect": {
+        "payload": {
+          "percent": 100,
+          "readPage": 9,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "PDF payload is null when pageCount is one",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 1,
+        "progress": 0.5
+      },
+      "expect": {
+        "payload": null
+      }
+    },
+    {
+      "description": "PDF payload is null when pageCount is unknown",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 0,
+        "progress": 0.5
+      },
+      "expect": {
+        "payload": null
+      }
+    },
+    {
+      "description": "PDF payload keeps the shelf percent when shownPercent is set",
+      "op": "payload",
+      "input": {
+        "format": "PDF",
+        "pageCount": 200,
+        "progress": 0.5,
+        "shownPercent": 0.1234
+      },
+      "expect": {
+        "payload": {
+          "percent": 12.34,
+          "readPage": 100,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "PDF remote uses readPage and ignores a conflicting percent",
+      "op": "remote",
+      "input": {
+        "format": "PDF",
+        "pageCount": 11,
+        "percent": 90,
+        "readPage": 5
+      },
+      "expect": {
+        "fraction": 0.5
+      }
+    },
+    {
+      "description": "PDF remote treats readPage 0 as a real position, not as missing",
+      "op": "remote",
+      "input": {
+        "format": "PDF",
+        "pageCount": 10,
+        "percent": 80,
+        "readPage": 0
+      },
+      "expect": {
+        "fraction": 0
+      }
+    },
+    {
+      "description": "PDF remote falls back to percent when readPage is absent",
+      "op": "remote",
+      "input": {
+        "format": "PDF",
+        "pageCount": 10,
+        "percent": 42,
+        "readPage": null
+      },
+      "expect": {
+        "fraction": 0.42
+      }
+    },
+    {
+      "description": "PDF remote falls back to percent when pageCount is one",
+      "op": "remote",
+      "input": {
+        "format": "PDF",
+        "pageCount": 1,
+        "percent": 50,
+        "readPage": 0
+      },
+      "expect": {
+        "fraction": 0.5
+      }
+    },
+    {
+      "description": "PDF remote clamps a readPage beyond the page count",
+      "op": "remote",
+      "input": {
+        "format": "PDF",
+        "pageCount": 10,
+        "percent": 50,
+        "readPage": 999
+      },
+      "expect": {
+        "fraction": 1
+      }
+    },
+    {
+      "description": "PDF remote accepts a numeric progress field as well as a string",
+      "op": "remote",
+      "input": {
+        "format": "PDF",
+        "pageCount": 10,
+        "entryProgress": 30,
+        "readPage": null
+      },
+      "expect": {
+        "fraction": 0.3
+      }
+    },
+    {
+      "description": "text payload is chapter-weighted, not a character ratio",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.3,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 20.138888888888886,
+          "readPage": 87,
+          "readChapter": 0,
+          "readText": "。山风拂过松林，雾气缓缓"
+        }
+      }
+    },
+    {
+      "description": "text payload at local fraction zero",
+      "op": "payload",
+      "input": {
+        "format": "TXT",
+        "progress": 0,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 0,
+          "readPage": 0,
+          "readChapter": 0,
+          "readText": "第一章\n山风拂过松林，雾"
+        }
+      }
+    },
+    {
+      "description": "text payload at local fraction one stays inside the last chapter",
+      "op": "payload",
+      "input": {
+        "format": "TXT",
+        "progress": 1,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 99.53703703703704,
+          "readPage": 71,
+          "readChapter": 2,
+          "readText": "。"
+        }
+      }
+    },
+    {
+      "description": "MOBI text payload uses the same chapter-weighted rule",
+      "op": "payload",
+      "input": {
+        "format": "MOBI",
+        "progress": 0.62,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 49.549549549549546,
+          "readPage": 36,
+          "readChapter": 1,
+          "readText": "火一盏一盏亮了起来。河边"
+        }
+      }
+    },
+    {
+      "description": "text payload uses locatorText when locatorProgress is close to progress",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.45,
+        "locatorText": "河边的灯火一盏一盏亮了起来。",
+        "locatorProgress": 0.445,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 35.13513513513513,
+          "readPage": 4,
+          "readChapter": 1,
+          "readText": "河边的灯火一盏一盏亮了起来。"
+        }
+      }
+    },
+    {
+      "description": "repeated locatorText picks the occurrence nearest to locatorProgress",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.82,
+        "locatorText": "月光照在窗台上。",
+        "locatorProgress": 0.82,
+        "model": "anchors"
+      },
+      "expect": {
+        "payload": {
+          "percent": 82.05128205128204,
+          "readPage": 25,
+          "readChapter": 1,
+          "readText": "月光照在窗台上。"
+        }
+      }
+    },
+    {
+      "description": "locatorText with different whitespace matches after collapsing whitespace",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.06,
+        "locatorText": "第一段 话 第二句 话",
+        "locatorProgress": 0.06,
+        "model": "messyWhitespace"
+      },
+      "expect": {
+        "payload": {
+          "percent": 3.571428571428571,
+          "readPage": 6,
+          "readChapter": 0,
+          "readText": "第一段 话 第二句 话"
+        }
+      }
+    },
+    {
+      "description": "locatorText that is not in the book falls back to percent lookup",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.62,
+        "locatorText": "这句话根本不在书里出现",
+        "locatorProgress": 0.62,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 49.549549549549546,
+          "readPage": 36,
+          "readChapter": 1,
+          "readText": "火一盏一盏亮了起来。河边"
+        }
+      }
+    },
+    {
+      "description": "locatorText is ignored when locatorProgress is far from progress",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.45,
+        "locatorText": "河边的灯火一盏一盏亮了起来。",
+        "locatorProgress": 0.1,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 30.324074074074076,
+          "readPage": 131,
+          "readChapter": 0,
+          "readText": "风拂过松林，雾气缓缓散开"
+        }
+      }
+    },
+    {
+      "description": "locatorText is ignored when locatorProgress is negative",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.45,
+        "locatorText": "河边的灯火一盏一盏亮了起来。",
+        "locatorProgress": -1,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 30.324074074074076,
+          "readPage": 131,
+          "readChapter": 0,
+          "readText": "风拂过松林，雾气缓缓散开"
+        }
+      }
+    },
+    {
+      "description": "text payload keeps shownPercent while locating by model",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.3,
+        "shownPercent": 0.7777,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 77.77,
+          "readPage": 87,
+          "readChapter": 0,
+          "readText": "。山风拂过松林，雾气缓缓"
+        }
+      }
+    },
+    {
+      "description": "text payload is null when there is no text model",
+      "op": "payload",
+      "input": {
+        "format": "EPUB",
+        "progress": 0.3,
+        "model": null
+      },
+      "expect": {
+        "payload": null
+      }
+    },
+    {
+      "description": "text payload is null when the text model is empty",
+      "op": "payload",
+      "input": {
+        "format": "TXT",
+        "progress": 0.3,
+        "model": "empty"
+      },
+      "expect": {
+        "payload": null
+      }
+    },
+    {
+      "description": "text remote percent zero maps to zero without needing a model",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "percent": 0,
+        "model": null
+      },
+      "expect": {
+        "fraction": 0
+      }
+    },
+    {
+      "description": "text remote percent one hundred maps to one without needing a model",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "percent": 100,
+        "model": null
+      },
+      "expect": {
+        "fraction": 1
+      }
+    },
+    {
+      "description": "text remote converts chapter-weighted percent using chapter lengths",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "percent": 50,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "fraction": 0.6241379310344828
+      }
+    },
+    {
+      "description": "text remote finds readText inside the target chapter",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "percent": 40,
+        "readText": "河边的灯火一盏一盏亮了起来。",
+        "model": "threeChapters"
+      },
+      "expect": {
+        "fraction": 0.5103448275862069
+      }
+    },
+    {
+      "description": "EPUB does not search another chapter for a snippet from elsewhere",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "percent": 20,
+        "readText": "独有标记CHARLIE2",
+        "model": "sixChapters"
+      },
+      "expect": {
+        "fraction": 0.23015873015873015
+      }
+    },
+    {
+      "description": "MOBI searches neighbor chapters when the snippet is not in the target chapter",
+      "op": "remote",
+      "input": {
+        "format": "MOBI",
+        "percent": 20,
+        "readText": "独有标记CHARLIE2",
+        "model": "sixChapters"
+      },
+      "expect": {
+        "fraction": 0.36772486772486773
+      }
+    },
+    {
+      "description": "AZW3 neighbor search reaches two chapters away",
+      "op": "remote",
+      "input": {
+        "format": "AZW3",
+        "percent": 20,
+        "readText": "独有标记DELTA3",
+        "model": "sixChapters"
+      },
+      "expect": {
+        "fraction": 0.5555555555555556
+      }
+    },
+    {
+      "description": "MOBI neighbor search does not reach four chapters away",
+      "op": "remote",
+      "input": {
+        "format": "MOBI",
+        "percent": 20,
+        "readText": "独有标记FOXTROT5",
+        "model": "sixChapters"
+      },
+      "expect": {
+        "fraction": 0.23015873015873015
+      }
+    },
+    {
+      "description": "text remote accepts numeric progress in the entry",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "entryProgress": 20,
+        "readText": "独有标记CHARLIE2",
+        "model": "sixChapters"
+      },
+      "expect": {
+        "fraction": 0.23015873015873015
+      }
+    },
+    {
+      "description": "text remote falls back to percent divided by 100 when no model is available",
+      "op": "remote",
+      "input": {
+        "format": "EPUB",
+        "percent": 37,
+        "readText": "任何锚点",
+        "model": null
+      },
+      "expect": {
+        "fraction": 0.37
+      }
+    }
+  ]
+}

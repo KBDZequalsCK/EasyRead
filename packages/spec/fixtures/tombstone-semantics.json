@@ -1,0 +1,449 @@
+{
+  "description": "Tombstone array rules from PROTOCOL.md section 2.3 and 4.3. Each client runs cases against its own tombstone implementation and compares `expect` field by field.",
+  "cases": [
+    {
+      "description": "collect keeps file tombstones and trims objectIDs",
+      "op": "map",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          },
+          {
+            "objectID": "  b  ",
+            "deletedAt": "200"
+          },
+          {
+            "entity": "FILE",
+            "objectID": "c",
+            "deletedAt": 300
+          },
+          {
+            "entity": "bookmark",
+            "objectID": "d",
+            "deletedAt": 400
+          },
+          {
+            "entity": "",
+            "objectID": "e",
+            "deletedAt": 500
+          },
+          {
+            "entity": "file",
+            "objectID": "",
+            "deletedAt": 600
+          },
+          {
+            "entity": "file",
+            "objectID": "   ",
+            "deletedAt": 700
+          },
+          {
+            "entity": "file",
+            "deletedAt": 800
+          },
+          null
+        ]
+      },
+      "expect": {
+        "map": {
+          "a": 100,
+          "b": 200,
+          "c": 300
+        }
+      }
+    },
+    {
+      "description": "collect deduplicates by keeping the earliest positive deletedAt",
+      "op": "map",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "x",
+            "deletedAt": 500
+          },
+          {
+            "entity": "file",
+            "objectID": "x",
+            "deletedAt": 300
+          },
+          {
+            "entity": "file",
+            "objectID": "x",
+            "deletedAt": 900
+          },
+          {
+            "entity": "file",
+            "objectID": "y",
+            "deletedAt": 0
+          },
+          {
+            "entity": "file",
+            "objectID": "y",
+            "deletedAt": 250
+          },
+          {
+            "entity": "file",
+            "objectID": "z",
+            "deletedAt": 200
+          },
+          {
+            "entity": "file",
+            "objectID": "z",
+            "deletedAt": 0
+          }
+        ]
+      },
+      "expect": {
+        "map": {
+          "x": 300,
+          "y": 250,
+          "z": 200
+        }
+      }
+    },
+    {
+      "description": "collect ignores non-positive deletedAt when a positive one exists",
+      "op": "map",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "m",
+            "deletedAt": 0
+          },
+          {
+            "entity": "file",
+            "objectID": "m",
+            "deletedAt": 400
+          },
+          {
+            "entity": "file",
+            "objectID": "m",
+            "deletedAt": -5
+          },
+          {
+            "entity": "file",
+            "objectID": "n",
+            "deletedAt": -1
+          },
+          {
+            "entity": "file",
+            "objectID": "n",
+            "deletedAt": 0
+          }
+        ]
+      },
+      "expect": {
+        "map": {
+          "m": 400,
+          "n": -1
+        }
+      }
+    },
+    {
+      "description": "isTombstoned is true when entry updatedAt is not newer than deletedAt",
+      "op": "isTombstoned",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 1000
+          }
+        ],
+        "objectID": "a",
+        "entryUpdatedAt": 1000
+      },
+      "expect": {
+        "value": true
+      }
+    },
+    {
+      "description": "isTombstoned is false when entry was updated after the deletion (re-added)",
+      "op": "isTombstoned",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 1000
+          }
+        ],
+        "objectID": "a",
+        "entryUpdatedAt": 1001
+      },
+      "expect": {
+        "value": false
+      }
+    },
+    {
+      "description": "isTombstoned is true for a purged entry with unknown updatedAt (0)",
+      "op": "isTombstoned",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 1000
+          }
+        ],
+        "objectID": "a",
+        "entryUpdatedAt": 0
+      },
+      "expect": {
+        "value": true
+      }
+    },
+    {
+      "description": "isTombstoned is true when deletedAt is non-positive (legacy tombstone)",
+      "op": "isTombstoned",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 0
+          }
+        ],
+        "objectID": "a",
+        "entryUpdatedAt": 999999
+      },
+      "expect": {
+        "value": true
+      }
+    },
+    {
+      "description": "isTombstoned is false for an unknown or blank objectID",
+      "op": "isTombstoned",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 1000
+          }
+        ],
+        "objectID": "other",
+        "entryUpdatedAt": 1
+      },
+      "expect": {
+        "value": false
+      }
+    },
+    {
+      "description": "merge combines lists and keeps earliest deletedAt in first-seen order",
+      "op": "merge",
+      "input": {
+        "lists": [
+          [
+            {
+              "entity": "file",
+              "objectID": "b",
+              "deletedAt": 500
+            },
+            {
+              "entity": "file",
+              "objectID": "a",
+              "deletedAt": 300
+            }
+          ],
+          [
+            {
+              "entity": "file",
+              "objectID": "c",
+              "deletedAt": 200
+            },
+            {
+              "entity": "file",
+              "objectID": "b",
+              "deletedAt": 400
+            },
+            {
+              "entity": "file",
+              "objectID": "a",
+              "deletedAt": 900
+            }
+          ]
+        ]
+      },
+      "expect": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "b",
+            "deletedAt": 400
+          },
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 300
+          },
+          {
+            "entity": "file",
+            "objectID": "c",
+            "deletedAt": 200
+          }
+        ]
+      }
+    },
+    {
+      "description": "merge never drops a tombstone that only one side has",
+      "op": "merge",
+      "input": {
+        "lists": [
+          [
+            {
+              "entity": "file",
+              "objectID": "local-only",
+              "deletedAt": 100
+            }
+          ],
+          [],
+          [
+            {
+              "entity": "file",
+              "objectID": "remote-only",
+              "deletedAt": 50
+            }
+          ]
+        ]
+      },
+      "expect": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "local-only",
+            "deletedAt": 100
+          },
+          {
+            "entity": "file",
+            "objectID": "remote-only",
+            "deletedAt": 50
+          }
+        ]
+      }
+    },
+    {
+      "description": "merge prefers positive deletedAt and preserves non-file records verbatim",
+      "op": "merge",
+      "input": {
+        "lists": [
+          [
+            {
+              "entity": "file",
+              "objectID": "a",
+              "deletedAt": 0
+            },
+            {
+              "entity": "bookmark",
+              "objectID": "bm1",
+              "deletedAt": 77
+            }
+          ],
+          [
+            {
+              "entity": "file",
+              "objectID": "a",
+              "deletedAt": 120
+            }
+          ]
+        ]
+      },
+      "expect": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 120
+          },
+          {
+            "entity": "bookmark",
+            "objectID": "bm1",
+            "deletedAt": 77
+          }
+        ]
+      }
+    },
+    {
+      "description": "append adds a tombstone when the objectID is not recorded",
+      "op": "append",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          }
+        ],
+        "objectID": "b",
+        "deletedAt": 200
+      },
+      "expect": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          },
+          {
+            "entity": "file",
+            "objectID": "b",
+            "deletedAt": 200
+          }
+        ]
+      }
+    },
+    {
+      "description": "append does not duplicate an existing tombstone or overwrite its clock",
+      "op": "append",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          }
+        ],
+        "objectID": " a ",
+        "deletedAt": 500
+      },
+      "expect": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          }
+        ]
+      }
+    },
+    {
+      "description": "append ignores a blank objectID",
+      "op": "append",
+      "input": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          }
+        ],
+        "objectID": "  ",
+        "deletedAt": 200
+      },
+      "expect": {
+        "tombstones": [
+          {
+            "entity": "file",
+            "objectID": "a",
+            "deletedAt": 100
+          }
+        ]
+      }
+    }
+  ]
+}

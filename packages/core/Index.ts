@@ -30,4 +30,5 @@ export { SyncRules, ZenMatchBook, ZenPositionRequest } from './src/main/ets/sync
 export { SyncResult } from './src/main/ets/sync/ZenModels';
 export { sha256Hex, sha256Text } from './src/main/ets/sync/Sha256';
 export { deletionPath, resolveDeletions } from './src/main/ets/sync/DeletionRule';
+export { collectTombstones, collectTombstonesFromRoot, isTombstoned, mergeTombstones, appendTombstone } from './src/main/ets/sync/TombstoneRule';
 export { ZenSyncEngine, SyncHost, SyncBook, SyncProgressFn } from './src/main/ets/sync/ZenSyncEngine';

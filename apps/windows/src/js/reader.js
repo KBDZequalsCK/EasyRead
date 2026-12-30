@@ -445,7 +445,7 @@
       state.pendingRestore = null;
       var anchored = false;
       var exactPage = false;
-      if (restore && cloudPositioned && book.cloudAnchorText) {
+      if (restore && cloudPositioned && book.cloudAnchorText && typeof api.goToText === 'function') {
         try {
           anchored = (await api.goToText(book.cloudAnchorText, restore.fraction, true)) === true;
         } catch (error) {

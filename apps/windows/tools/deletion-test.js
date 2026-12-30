@@ -15,6 +15,8 @@ const fs = require('fs');
 const path = require('path');
 
 const { resolveDeletions } = require('../electron/webdav')._test;
+const tombstoneRules = require('../electron/tombstone-rules');
+const { canonicalize } = require('../electron/zen-json');
 
 const fixtures = path.join(__dirname, '..', '..', '..', 'packages', 'spec', 'fixtures');
 const vectors = JSON.parse(
@@ -38,6 +40,27 @@ for (const vector of vectors.cases) {
   const plan = resolveDeletions(vector.files, vector.deleteObjectID);
   check(vector.description + ' (deleted)', plan.deletedPaths, vector.expect.deletedPaths);
   check(vector.description + ' (kept)', plan.keptPaths, vector.expect.keptPaths);
+}
+
+const tombstoneVectors = JSON.parse(
+  fs.readFileSync(path.join(fixtures, 'tombstone-semantics.json'), 'utf8'),
+);
+
+for (const vector of tombstoneVectors.cases) {
+  const input = vector.input || {};
+  if (vector.op === 'map') {
+    const map = Object.assign({}, tombstoneRules.collectTombstones(input.tombstones));
+    check(vector.description, map, vector.expect.map);
+  } else if (vector.op === 'isTombstoned') {
+    const ids = tombstoneRules.collectTombstones(input.tombstones);
+    check(vector.description, tombstoneRules.isTombstoned(ids, input.objectID, input.entryUpdatedAt), vector.expect.value);
+  } else if (vector.op === 'merge') {
+    const merged = tombstoneRules.mergeTombstones(input.lists);
+    check(vector.description, canonicalize(merged), canonicalize(vector.expect.tombstones));
+  } else if (vector.op === 'append') {
+    const appended = tombstoneRules.appendTombstone(input.tombstones, input.objectID, input.deletedAt);
+    check(vector.description, canonicalize(appended), canonicalize(vector.expect.tombstones));
+  }
 }
 
 console.log(`deletion vectors: ${checks} checks, ${failures} failed`);

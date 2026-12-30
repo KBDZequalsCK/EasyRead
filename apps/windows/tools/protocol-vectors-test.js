@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { canonicalize, formatNumber, sortKeys } = require('../electron/zen-json');
+const positionRules = require('../electron/position-rules');
 const {
   normalizeServer,
   validateServer,
@@ -126,6 +127,57 @@ for (const vector of load('webdav-roots.json')) {
   // The account root without its trailing slash is the normalized form.
   const expected = vector.expect.accountUrl.replace(/\/+$/, '');
   check(vector.description, normalizeServer(server), expected);
+}
+
+// 6. Reading-position rules (shared with macOS, HarmonyOS and Android).
+{
+  const vectors = load('position-semantics.json');
+  const models = vectors.models;
+  const resolveModel = (ref) => {
+    if (ref === null || ref === undefined) return null;
+    return typeof ref === 'string' ? models[ref] : ref;
+  };
+  for (const vector of vectors.cases) {
+    const input = vector.input || {};
+    const model = resolveModel(input.model);
+    if (vector.op === 'payload') {
+      const payload = positionRules.positionPayload({
+        format: input.format || 'EPUB',
+        pageCount: input.pageCount !== undefined ? input.pageCount : 0,
+        progress: input.progress !== undefined ? input.progress : 0,
+        locatorText: input.locatorText || '',
+        locatorProgress: input.locatorProgress !== undefined ? input.locatorProgress : -1,
+        shownPercent: input.shownPercent !== undefined ? input.shownPercent : -1,
+      }, model);
+      const expectPayload = vector.expect.payload;
+      if (expectPayload === null) {
+        check(vector.description, payload, null);
+      } else {
+        check(`${vector.description} (present)`, payload !== null, true);
+        check(`${vector.description} (percent)`, Math.abs(payload.percent - expectPayload.percent) <= 1e-9, true);
+        check(`${vector.description} (readPage)`, payload.readPage, expectPayload.readPage);
+        check(`${vector.description} (readChapter)`, payload.readChapter, expectPayload.readChapter);
+        check(`${vector.description} (readText)`, payload.readText, expectPayload.readText);
+      }
+    } else {
+      const entry = { readText: input.readText || '' };
+      if (Object.prototype.hasOwnProperty.call(input, 'entryProgress')) {
+        if (input.entryProgress !== null) entry.progress = input.entryProgress;
+      } else {
+        entry.progress = String(input.percent !== undefined ? input.percent : 0);
+      }
+      if (input.readPage !== undefined && input.readPage !== null) entry.readPage = input.readPage;
+      const percent = positionRules.zenPercent(entry);
+      const fraction = positionRules.remotePosition(
+        input.format || 'EPUB',
+        input.pageCount !== undefined ? input.pageCount : 0,
+        entry,
+        percent,
+        model
+      );
+      check(`${vector.description} (fraction)`, Math.abs(fraction - vector.expect.fraction) <= 1e-9, true);
+    }
+  }
 }
 
 console.log('EasyRead protocol vectors: ' + checks + ' checks, ' + failures + ' failed');

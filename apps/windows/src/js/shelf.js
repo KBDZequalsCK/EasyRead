@@ -96,7 +96,12 @@
 
   /** The percentage a row should show: cloud shelves display ZenReader's own. */
   function shownProgress(book) {
-    return book.source === 'webdav' && book.zenProgress !== null && book.zenProgress !== undefined
+    return (
+      book.source === 'webdav' &&
+      book.positionSource !== 'local' &&
+      book.zenProgress !== null &&
+      book.zenProgress !== undefined
+    )
       ? book.zenProgress / 100
       : book.progress || 0;
   }

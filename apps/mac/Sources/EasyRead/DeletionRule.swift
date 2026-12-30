@@ -67,3 +67,121 @@ enum DeletionRule {
         return false
     }
 }
+
+/// Rules for the `tombstones` array of a snapshot (PROTOCOL.md §2.3 and §4.3).
+/// Pinned by fixtures/tombstone-semantics.json on every platform.
+enum TombstoneRule {
+    static func collectTombstones(_ tombstones: [[String: Any]]) -> [String: Int] {
+        var result: [String: Int] = [:]
+        for entry in tombstones {
+            guard entityName(entry) == "file" else { continue }
+            let objectID = stringField(entry, "objectID", "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if objectID.isEmpty { continue }
+            let deletedAt = intField(entry, "deletedAt", 0)
+            if preferDeletedAt(result[objectID], deletedAt) {
+                result[objectID] = deletedAt
+            }
+        }
+        return result
+    }
+
+    static func isTombstoned(
+        _ ids: [String: Int],
+        objectID: String,
+        entryUpdatedAt: Int
+    ) -> Bool {
+        let key = objectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, let deletedAt = ids[key] else { return false }
+        return deletedAt <= 0 || entryUpdatedAt <= deletedAt
+    }
+
+    static func mergeTombstones(_ lists: [[[String: Any]]]) -> [[String: Any]] {
+        var order: [String] = []
+        var chosen: [String: Int] = [:]
+        var passthrough: [[String: Any]] = []
+        for list in lists {
+            for entry in list {
+                let dict = entry
+                if entityName(dict) != "file" {
+                    passthrough.append(dict)
+                    continue
+                }
+                let objectID = stringField(dict, "objectID", "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if objectID.isEmpty { continue }
+                let deletedAt = intField(dict, "deletedAt", 0)
+                if chosen[objectID] == nil {
+                    chosen[objectID] = deletedAt
+                    order.append(objectID)
+                } else if preferDeletedAt(chosen[objectID], deletedAt) {
+                    chosen[objectID] = deletedAt
+                }
+            }
+        }
+        var merged: [[String: Any]] = order.map { objectID in
+            [
+                "entity": "file",
+                "objectID": objectID,
+                "deletedAt": chosen[objectID] ?? 0,
+            ]
+        }
+        merged.append(contentsOf: passthrough)
+        return merged
+    }
+
+    static func appendTombstone(
+        to list: [[String: Any]],
+        objectID: String,
+        deletedAt: Int
+    ) -> [[String: Any]] {
+        var result = list
+        let id = objectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.isEmpty { return result }
+        for entry in result {
+            if entityName(entry) == "file",
+               stringField(entry, "objectID", "").trimmingCharacters(in: .whitespacesAndNewlines) == id {
+                return result
+            }
+        }
+        result.append([
+            "entity": "file",
+            "objectID": id,
+            "deletedAt": deletedAt,
+        ])
+        return result
+    }
+
+    private static func preferDeletedAt(_ previous: Int?, _ candidate: Int) -> Bool {
+        guard let previous else { return true }
+        return candidate > 0 && (previous <= 0 || candidate < previous)
+    }
+
+    private static func entityName(_ entry: [String: Any]) -> String {
+        return stringField(entry, "entity", "file")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    private static func stringField(_ entry: [String: Any], _ key: String, _ fallback: String) -> String {
+        return entry[key] as? String ?? fallback
+    }
+
+    private static func numField(_ entry: [String: Any], _ key: String, _ fallback: Double) -> Double {
+        guard let raw = entry[key] else { return fallback }
+        if let number = raw as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return fallback }
+            return number.doubleValue
+        }
+        if let text = raw as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return 0 }
+            if let value = Double(trimmed), !value.isNaN { return value }
+        }
+        return fallback
+    }
+
+    private static func intField(_ entry: [String: Any], _ key: String, _ fallback: Int) -> Int {
+        let value = numField(entry, key, Double(fallback))
+        if !value.isFinite { return fallback }
+        return Int(value.rounded(.towardZero))
+    }
+}

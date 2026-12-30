@@ -9,9 +9,10 @@ WebDAV 书库和阅读进度。本文是该协议的**唯一权威定义**。
 2. 同步更新 `fixtures/` 下的黄金测试向量；
 3. 让四个客户端的协议测试全部通过。
 
-四个客户端使用完全不同的技术栈（Swift / CommonJS / ArkTS / TypeScript），
-无法共享实现代码，因此**共享的是这份规范和这组向量**。向量由
-`packages/spec/run-vectors.mjs` 执行，各端各自实现同一组断言。
+HarmonyOS 与 Android 直接共享 `packages/core` 中的同一份 TypeScript 实现；
+macOS（Swift）和 Windows（CommonJS）使用各自的原生实现。**所有客户端都必须
+通过 `fixtures/` 下的同一组黄金向量**。向量由 `packages/spec/run-vectors.mjs`
+做参考自检，各端测试读取同一批 JSON 文件做断言。
 
 ---
 
@@ -120,7 +121,7 @@ WebDAV 书库和阅读进度。本文是该协议的**唯一权威定义**。
   "displayName": "三体",
   "fileType": "epub",
   "fileSize": "1234567",
-  "progress": 42.5,
+  "progress": "42.5",
   "readPage": 12,
   "readChapter": 0,
   "readText": "…",
@@ -137,8 +138,8 @@ WebDAV 书库和阅读进度。本文是该协议的**唯一权威定义**。
 | `displayName` | string | 书架上显示的名字，不含扩展名 |
 | `fileType` | string | 小写格式标识，如 `epub`、`pdf` |
 | `fileSize` | string | 字节数。**是字符串**，不是数字 |
-| `progress` | number | 阅读进度百分比，见 §2.4 |
-| `readPage` | number | 0 基页码，仅分页格式有意义 |
+| `progress` | string | 阅读进度百分比（数字字符串，如 `"42.5"`），见 §2.4。**读取端也必须接受 number** |
+| `readPage` | number | PDF 的 0 基页码。文本写入端也会填章内字符偏移，但文本读取端以 `progress` + `readText` 换算为准，不直接读它 |
 | `readChapter` | number | 章节号 |
 | `readText` | string | 文本锚点，用于换算成本机字符位置，可缺省 |
 | `isRemove` | number | `1` 表示墓碑（已删除），`0` 表示正常 |
@@ -171,20 +172,54 @@ WebDAV 书库和阅读进度。本文是该协议的**唯一权威定义**。
 }
 ```
 
-`entity` 目前只有 `"file"` 一种。重复的 `objectID` 只保留最早的一条。
+`entity` 目前只有 `"file"` 一种（缺省按 `"file"` 处理，比较时忽略大小写与首尾空白）。规则：
+
+- 解析时按 `objectID` 去重：`deletedAt` 优先取**正数时间戳**，多个正数取**最早**的一个；
+  只有非正数（0 或缺失）时保留首个非正值。
+- **保留与合并**：发布新快照时必须保留已有的 `tombstones` 数组，不得重写为一个不含它的新对象。
+  并发发布合并（例如 ETag 冲突重试时的 rebase）时，`tombstones` 列表按 `objectID` 取并集，
+  同样按上面的 `deletedAt` 优先级去重——**任何一端发布都不得弄丢别的设备写的墓碑记录**。
+- `tombstones` 中的非 `file` 类型记录原样保留，不擅自删除。
 
 ### 2.4 进度语义
 
-不同格式的进度口径不同，这是四端必须一致的地方：
+不同格式的进度口径不同，这是四端必须一致的地方（黄金向量 `position-semantics.json` 逐条固定了换算结果）：
 
-- **PDF**：`progress = readPage / (pageCount - 1)`，钳制到 `[0, 1]`，再乘 100；
-  `readPage` 是 0 基页码。页数为 1 时进度按 `readPage` 本身处理。
-- **文本类格式**（TXT / EPUB / MD / RTF / DOCX / FB2）：`progress` 是
-  **章节加权百分比**，不是字符比例。
-- **MOBI / AZW / AZW3**：同样按章节加权，但转换时需要搜索相邻章节，因为
-  这几种格式的章节锚点比其它格式更容易漂移。
+- **`progress` 的线上类型**：写入端一律写**数字字符串**（如 `"42.5"`、`"10.0"`，数值等价；负零写 `"0"`），
+  读取端必须同时接受数字字符串和 JSON number，并按 §2.4 下面的数值规则使用。
+- **PDF**：
+  - 本地位置用线性页比例表示：`fraction = readPage / (pageCount - 1)`（0 基页码，钳制到 `[0, 1]`）。
+  - 写入快照：仅当 `pageCount > 1` 时生成 payload；`readPage = round(clamp(fraction, 0, 1) * (pageCount - 1))`，
+    `progress = String((readPage + 1) / pageCount * 100)`。
+  - 读取快照（`pageCount` 为本机页数）：当 `readPage` 是有效数字（`>= 0`）且本机 `pageCount > 1` 时，
+    **优先用 `readPage`**，`fraction = clamp(readPage / (pageCount - 1), 0, 1)`——不要用 `progress` 覆盖它，
+    因为 `readPage` 才是精确页码。其余情况回退到 `clamp(percent / 100, 0, 1)`。
+- **文本类格式**（TXT / EPUB / MD / RTF / DOCX / FB2 等）：`progress` 是**章节加权百分比**，
+  不是整书字符比例（章节长度常常差很多）。设本机文本模型有 `N` 个非空章节，第 `i` 章从整书偏移
+  `start` 开始、长度 `length`（各章文本首尾相接，`totalLength` 为各章长度之和）：
+  - 字符位置 `offset` → 百分比：`percent = (chapterIndex + offsetInChapter / max(chapter.length, 1)) / max(N, 1) * 100`。
+    给定本地字符比例 `fraction`（`[0,1]`），`target = clamp(round(clamp(fraction, 0, 1) * totalLength), 0, totalLength - 1)`，
+    落在哪一章就取哪一章，`readChapter = chapterIndex`，`readPage = offsetInChapter`。
+  - 百分比 → 本地字符比例 `fraction`：
+    - `percent <= 0` → `0`；`percent >= 100` → `1`（这两种情况不需要文本模型）。
+    - `chapterPosition = percent / 100 * N`；`chapterIndex = clamp(floor(chapterPosition), 0, N - 1)`；
+      `fractionInChapter = clamp(chapterPosition - chapterIndex, 0, 1)`；
+      `offsetInChapter = min(round(fractionInChapter * max(chapter.length, 1)), chapter.length)`。
+    - 若 `readText` 非空：先在目标章内做字面 `indexOf` 查找，命中则把 `offsetInChapter` 改成命中位置。
+    - **邻居章节搜索只对 MOBI / AZW / AZW3 开启**：章内没找到时按 `[-3, -2, -1, 1, 2, 3]` 顺序搜索
+      邻居章节的 `readText`（越界跳过），命中即采用该邻居章与偏移。
+    - 本地字符比例 = `clamp(min(chapter.start + offsetInChapter, totalLength - 1) / totalLength, 0, 1)`。
+    - 本机没有文本模型（或模型为空）时回退 `clamp(percent / 100, 0, 1)`。
+- **本地阅读位置写入锚点（locatorText）**：若本机阅读器在刚读到的位置附近记录了文本片段 `locatorText`，
+  且它的捕获位置 `locatorProgress` 满足 `locatorProgress >= 0 && |locatorProgress - clampedFraction| <= 0.01`
+  （注意浮点误差，容差比较直接用这两个数计算），优先用 `readText` 锚点定位而不是纯比例定位：
+  先按 `readText.trim()` 全书字面搜索，命中多次时取绝对字符偏移最接近 `fraction * totalLength` 的一处；
+  全部未命中再把连续空白折叠成单个空格重试一次（偏移映射回原字符串位置）。仍找不到才回退到上面的比例定位。
+  锚点定位得到的 `readText` 就是锚点本身；比例定位得到的 `readText` 是从当前位置起截取 64 字符、去掉开头空白后的**前 12 个字符**（允许为空串）。
+- **书架显示百分比（shownPercent）**：若本机当前书架百分比来自云端且有效（`shownPercent >= 0`，以 0..1 小数传入），
+  写入 `progress` 时保留它（`percent = clamp(shownPercent * 100, 0, 100)`），但 `readPage` / `readChapter` / `readText`
+  仍按本机位置计算——显示值与阅读器坐标分开保存（显示用 `zenProgress`，本机恢复用 `progress` / `textProgress`）。
 
-`readText` 保存一段文本锚点（句子片段），用于把百分比换算成本机的字符位置。
 换算依赖本机的文本模型（章节划分、字符总数），因此**同一本书在不同设备上的
 `progress` 相同，`readText` 锚点可能不同**——这是正常的，不要把它当成不一致。
 
@@ -241,7 +276,7 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 |---|---|
 | macOS | `JSONSerialization.data(withJSONObject:options:[.sortedKeys])` |
 | HarmonyOS / Android | `packages/core` 的 `ZenJson` 模块（`canonical()`） |
-| Windows | `electron/zen-json.js`（待从 `packages/core` 迁入） |
+| Windows | `electron/zen-json.js`（CommonJS 实现，跑同一组向量） |
 
 `fixtures/canonical-payload.json` 给出规范序列化的黄金输入输出。
 
@@ -295,21 +330,46 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 ### 4.3 合并
 
 从快照识别一本书的依据（任一命中即可）：`objectID`、`sha256`、文件路径、显示名。
+但**删除（墓碑）匹配只能用硬标识**（`objectID`、路径、`sha256`，绝不用标题模糊猜测来删本地书），
+云端删除作用的对象范围是各端的云端书架记录（例如 HarmonyOS/macOS 的 `jianguoyun` 来源，
+Windows 的 `webdav` 来源；从本机文件夹导入的书即使内容相同也不能被云端墓碑删掉）。
 
-**关键规则**：一个本地记录在快照里**既不存在、也没有墓碑**，等价于**该书已被
-删除**。因此删除的传播依赖这个规则——快照必须携带墓碑（`isRemove: true`），
-否则删除操作无法跨设备生效。
+删除通过**两层墓碑**传播，缺一不可：
 
-墓碑扫描**必须以快照描述的是同一个书库为前提**（例如 `app` 和 `formatVersion`
-匹配）。否则快照被替换成另一个书库时，会把整库书籍误判为已删除。
+1. **`files` 条目上的 `isRemove`**（非零即视为已删除，规范写法是数字 `1`）：条目在保留期内留在
+   `files` 里，`isRemove = 1` 并带 `deleteDate` 与最新 `updatedAt`。删除是最高优先级的操作：
+   **一台设备上的后续阅读进度编辑绝不能把另一条删除墓碑顶回存活状态**。
+2. **顶层 `tombstones` 数组**：条目被过保留期的客户端清除后，删除记录只活在这里。条目或本机云端书架书
+   按 `objectID` 命中墓碑时，仅当 `deletedAt <= 0` 或 `entry.updatedAt <= deletedAt` 才视为已删除
+   （`updatedAt > deletedAt` 说明删除之后有更新的重建/修改，墓碑不杀新记录）。下载时也必须跳过这种
+   「`isRemove` 为 0 但已被 `tombstones` 判死」的条目，避免把已删除的书重新下回来。
+
+**缺失条目的清理（vanished sweep）必须有防误删护栏**，不能简单地「不在快照里就删」：
+
+- 空快照、或者没有任何一个本机云端记录还出现在快照里的**外来快照**（例如刚切换了 layout），
+  绝不允许据此清空书架。客户端要求至少一个本机云端身份仍在快照中出现（锚定），或快照非空且只清理
+  云端缓存路径下的书。
+- 只清理云端来源的镜像记录。Windows 还要求该书至少一次被确认出现在云端（`cloudSeenAt`），
+  保证刚导入但上传尚未写进 manifest 的书不会被误删。`isRemove` 非零的墓碑记录优先于缺失清理执行。
+- 墓碑数组本身不受上述「非空 files」限制：只要 `tombstones` 记录有效且满足时间戳规则，就可以删除对应云端书架书。
+
+**阅读进度冲突合并**（纯位置换算见 §2.4）：
+
+- 两边都有可靠时间戳时按时间戳决定新旧（云端常用 `updatedAt` 或 `progressUpdatedAt`；同毫秒冲突可用
+  `deviceId` 字典序打破平局）。新时间戳的一方获胜——**包括把进度往回退到 0%（第一页）**，不能当成倒退丢弃。
+- 没有时间戳的旧记录保持单调：百分比更大的一方上传，更小的不回退本地（已上传过的条目 Windows 会写入时间戳，
+  后续即按时间戳处理）。
+- 显式「上传到云端」模式下，HarmonyOS/Android/macOS 对本机有阅读记录的书直接以本机位置为准；
+  Windows 在合并式上传中仍按时间戳决定每个条目的进度胜负。
 
 ### 4.4 删除书籍：快照与文件
 
 用户选择「从云端删除」时，客户端要**按顺序**做两件事：
 
 **第一步，写墓碑快照。** 在新的快照里把对应的 `files` 条目标上
-`isRemove = 1` 和 `deleteDate`，并在 `tombstones` 里追加一条
-`entity = "file"` 的记录。老快照不动。
+`isRemove = 1`、`deleteDate` 和最新的 `updatedAt`（删除比之后读到一半的进度更重要，
+旧 `updatedAt` 会让别的设备把书复活），并在 `tombstones` 里按 §2.3 规则补上一条
+`entity = "file"` 的记录（已有同一 `objectID` 记录则不重复追加）。老快照不动。
 
 **第二步，删除云端文件。** 墓碑快照写成功后，对这本书在
 `extraJSON.webdav.path` 指向的对象发 WebDAV `DELETE`，把空间真正还回来。
@@ -340,7 +400,8 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 
 ## 5. 兼容性
 
-- 客户端**必须**能读取 `formatVersion` 小于自己的快照，遇到未知字段要忽略而不是报错。
+- 客户端**必须**能读取 `formatVersion` 小于自己的快照，遇到未知字段要忽略而不是报错；改写快照时也应保留
+  顶层已知与未知的其他字段（例如 `tombstones`），只覆盖自己维护的字段。
 - 快照格式的破坏性变更需要提升 `formatVersion`。
 - `EasyRead` 和 `ZenReader/v1` 两个 layout 的**正文格式完全相同**，区别只在目录名。
   切换 layout 相当于换了一个空书库，不会自动迁移数据。
@@ -358,6 +419,8 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 | `snapshot-structure.json` | 快照正文的结构与字段语义 |
 | `manifest-structure.json` | manifest 字段与校验和关系 |
 | `deletion-semantics.json` | 删除语义：哪些云端文件可以删、哪些必须留 |
+| `position-semantics.json` | 进度换算语义（§2.4）：PDF 页码与百分比、文本章节加权百分比、`readText` 锚点、邻居章节搜索 |
+| `tombstone-semantics.json` | `tombstones` 数组语义（§2.3、§4.3）：收集去重、`isTombstoned` 时间戳判定、并发合并与追加 |
 
 各端的协议测试**必须**读这些向量。端上的实现如果和向量不一致，就是实现错了，
 不是向量错了。

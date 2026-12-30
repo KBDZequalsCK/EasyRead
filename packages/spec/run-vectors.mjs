@@ -17,6 +17,8 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDeletions } from './deletion-rule.mjs';
+import { evaluatePositionCase } from './position-rule.mjs';
+import { evaluateTombstoneCase } from './tombstone-rule.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = join(here, 'fixtures');
@@ -271,12 +273,29 @@ check('the files array is named files, not books',
   snapshotStructure.topLevelFields.files.description.includes('files, not books'), true);
 check('the file size is a string, not a number',
   snapshotStructure.fileFields.fileSize.type, 'string');
+check('the progress percent is a numeric string on the wire',
+  snapshotStructure.fileFields.progress.type, 'string');
 
 // 6. Deletion semantics: which blobs may go when a book is removed.
 for (const vector of load('deletion-semantics.json').cases) {
   const result = resolveDeletions(vector.files, vector.deleteObjectID);
   check(vector.description + ' (deleted)', result.deletedPaths, vector.expect.deletedPaths);
   check(vector.description + ' (kept)', result.keptPaths, vector.expect.keptPaths);
+}
+
+// 7. Reading-position rules: the reference implementation must reproduce the
+// stored expectations exactly (the clients run the same cases in their own code).
+const positionFixture = load('position-semantics.json');
+for (const vector of positionFixture.cases) {
+  check(vector.description + ' (reference matches stored expectation)',
+    evaluatePositionCase(vector, positionFixture.models), vector.expect);
+}
+
+// 8. Tombstone array rules.
+const tombstoneFixture = load('tombstone-semantics.json');
+for (const vector of tombstoneFixture.cases) {
+  check(vector.description + ' (reference matches stored expectation)',
+    evaluateTombstoneCase(vector), vector.expect);
 }
 
 const manifestStructure = load('manifest-structure.json');

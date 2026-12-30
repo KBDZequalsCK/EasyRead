@@ -24,6 +24,7 @@ packages/core/
       SyncRules.ts                # 同步纯规则：匹配评分（matchIndex）、进度 payload 与回算、
                                   #   快照名/时间戳、大小与文件名规范化、webdav 路径与哈希读取
       DeletionRule.ts             # 删除云端文件的安全规则（墓碑后删 blob、防越界路径）
+      TombstoneRule.ts            # 快照 tombstones 数组规则（去重、时间戳判定、合并、追加）
       Sha256.ts                   # 纯 TS 的 SHA-256（书摘、accountKey、manifest 校验和）
       ZenSyncEngine.ts            # 同步引擎 + SyncHost 接口：整个对账流程（墓碑/purged 清理、
                                   #   进度冲突规则、下载/上传顺序、快照与 manifest 发布）

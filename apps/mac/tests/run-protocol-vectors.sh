@@ -17,3 +17,9 @@ swiftc -O "$ROOT_DIR/tests/deletion-vectors-test.swift" \
   "$ROOT_DIR/Sources/EasyRead/DeletionRule.swift" \
   -o "$BIN_DIR/deletion-vectors-test"
 "$BIN_DIR/deletion-vectors-test" "$SPEC_DIR"
+
+swiftc -O "$ROOT_DIR/tests/sync-rules-vectors-test.swift" \
+  "$ROOT_DIR/Sources/EasyRead/ZenPositionRules.swift" \
+  "$ROOT_DIR/Sources/EasyRead/DeletionRule.swift" \
+  -o "$BIN_DIR/sync-rules-vectors-test"
+"$BIN_DIR/sync-rules-vectors-test" "$SPEC_DIR"

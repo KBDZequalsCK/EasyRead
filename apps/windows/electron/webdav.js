@@ -15,6 +15,9 @@ const {
   isPreconditionFailed,
 } = require('./webdav-client');
 const { canonicalize, sortKeys } = require('./zen-json');
+const positionRules = require('./position-rules');
+const tombstoneRules = require('./tombstone-rules');
+const { textModelFor } = require('./text-model');
 
 const PROVIDERS = {
   jianguoyun: {
@@ -427,15 +430,113 @@ function entrySize(entry) {
   return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-function entryPercent(entry) {
-  const value = Number(entry.progress);
-  return Number.isFinite(value) ? Math.min(Math.max(value, 0), 100) : 0;
+function isRemovedEntry(entry) {
+  if (!entry) return false;
+  const value = Number(entry.isRemove);
+  return Number.isFinite(value) && value !== 0;
+}
+
+function entryTime(entry) {
+  const value = Number(entry && entry.updatedAt);
+  return Number.isFinite(value) ? Math.trunc(value) : 0;
+}
+
+/**
+ * Local character/page fraction in [0, 1] — the coordinate this device's reader
+ * uses (`textProgress` for text, `(page - 1) / (pages - 1)` for PDF).
+ */
+function localCharFraction(book) {
+  const raw = book && book.textProgress !== undefined && book.textProgress !== null
+    ? book.textProgress
+    : (book ? book.progress : 0);
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(Math.max(value, 0), 1);
 }
 
 function localPercent(book) {
-  const raw = book.textProgress !== undefined && book.textProgress !== null ? book.textProgress : book.progress;
-  const value = Number(raw || 0) * 100;
-  return Math.round(Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 100) * 10000) / 10000;
+  return Math.round(localCharFraction(book) * 100 * 10000) / 10000;
+}
+
+function pageCountOf(book) {
+  const count = Number(book && book.pageCount);
+  return Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+}
+
+/** Shelf-displayed cloud percent (0..1 fraction for positionPayload), or -1. */
+function shownPercentOf(book) {
+  if (book && book.positionSource === 'cloud' &&
+    typeof book.zenProgress === 'number' && Number.isFinite(book.zenProgress) && book.zenProgress >= 0) {
+    return book.zenProgress / 100;
+  }
+  return -1;
+}
+
+/**
+ * Convert a cloud entry's position into this device's local fraction using the
+ * shared rules (PROTOCOL.md §2.4): readPage for PDF, chapter-weighted percent
+ * plus the readText snippet for text formats.
+ */
+async function remoteLocalFractionFor(book, entry) {
+  const format = String(entry.fileType || (book && book.format) || '').toUpperCase();
+  const percent = positionRules.zenPercent(entry);
+  if (percent < 0) return 0;
+  let model = null;
+  if (format !== 'PDF' && percent > 0 && percent < 100 && book && book.path) {
+    model = await textModelFor(book);
+  }
+  return positionRules.remotePosition(format, pageCountOf(book), entry, percent, model);
+}
+
+/** Compute the position fields to publish for a local book. */
+async function localPushPositionFor(book) {
+  const format = String(book.format || '').toUpperCase();
+  const local = localCharFraction(book);
+  const model = format === 'PDF' ? null : await textModelFor(book);
+  const locatorText = book.positionSource === 'local' && typeof book.anchorText === 'string' ? book.anchorText : '';
+  const locatorProgress = typeof book.textProgress === 'number' && Number.isFinite(book.textProgress)
+    ? book.textProgress
+    : -1;
+  const payload = positionRules.positionPayload({
+    format,
+    pageCount: pageCountOf(book),
+    progress: local,
+    locatorText,
+    locatorProgress,
+    shownPercent: shownPercentOf(book),
+  }, model);
+  const fallbackPercent = shownPercentOf(book) >= 0 ? shownPercentOf(book) * 100 : local * 100;
+  const percent = payload !== null ? payload.percent : fallbackPercent;
+  return { format, payload, percent: Math.min(Math.max(percent, 0), 100), local };
+}
+
+/** Write position fields into a snapshot entry following the shared field rules. */
+function writePositionToEntry(entry, posInfo, now, id) {
+  if (posInfo.payload !== null) {
+    entry.progress = positionRules.percentString(posInfo.payload.percent);
+    if (posInfo.format === 'PDF') {
+      entry.readPage = posInfo.payload.readPage;
+    } else {
+      entry.readChapter = posInfo.payload.readChapter;
+      entry.readPage = posInfo.payload.readPage;
+      if (posInfo.payload.readText && posInfo.payload.readText.length > 0) {
+        entry.readText = posInfo.payload.readText;
+      }
+    }
+  } else {
+    entry.progress = positionRules.percentString(posInfo.percent);
+  }
+  entry.updatedAt = now;
+  entry.progressUpdatedAt = now;
+  entry.lastOpenDate = now;
+  entry.isReadOver = posInfo.local >= 0.995 ? 1 : 0;
+  entry.deviceId = id;
+  entry.progressDeviceId = id;
+}
+
+function pushLocalToEntry(book, entry, posInfo, now, id) {
+  writePositionToEntry(entry, posInfo, now, id);
+  book.zenProgress = posInfo.percent;
 }
 
 function entryKey(entry) {
@@ -545,14 +646,58 @@ function dropLocalBook(book) {
  * with HTTP 409 when the other device pruned the objects collection.
  */
 function applyRemoteRemovals(files, result) {
-  const tombstones = (Array.isArray(files) ? files : []).filter(
-    (entry) => entry && Number(entry.isRemove || 0) === 1
-  );
+  const tombstones = (Array.isArray(files) ? files : []).filter(isRemovedEntry);
   if (!tombstones.length) return 0;
   let removed = 0;
   for (const entry of tombstones) {
     const book = matchTombstone(entry);
     if (!book) continue;
+    if (dropLocalBook(book)) removed += 1;
+  }
+  if (removed) {
+    persistLibrary();
+    if (result) result.removed = (result.removed || 0) + removed;
+  }
+  return removed;
+}
+
+/**
+ * Apply the `tombstones` array: records that survive after a `files` tombstone
+ * has been purged by another device. Only cloud-linked records and hard
+ * identities (objectID, or the hard identity of a tombstoned entry) may remove
+ * a local book — never a title guess.
+ */
+function applyTombstoneArray(payload, result) {
+  const list = payload && Array.isArray(payload.tombstones) ? payload.tombstones : [];
+  const ids = tombstoneRules.collectTombstones(list);
+  const all = payload && Array.isArray(payload.files) ? payload.files : [];
+  const toDrop = [];
+
+  for (const entry of all) {
+    if (!entry) continue;
+    const objectID = String(entry.objectID || '').trim();
+    if (objectID && tombstoneRules.isTombstoned(ids, objectID, entryTime(entry))) {
+      const book = matchTombstone(entry);
+      if (book && !toDrop.includes(book)) toDrop.push(book);
+    }
+  }
+
+  for (const book of library.data.books) {
+    if (!book || book.source !== 'webdav') continue;
+    const objectID = String(book.objectID || '').trim();
+    if (!objectID || !Object.prototype.hasOwnProperty.call(ids, objectID)) continue;
+    let latestUpdatedAt = 0;
+    for (const entry of all) {
+      if (!entry || String(entry.objectID || '').trim() !== objectID) continue;
+      latestUpdatedAt = Math.max(latestUpdatedAt, entryTime(entry));
+    }
+    if (tombstoneRules.isTombstoned(ids, objectID, latestUpdatedAt) && !toDrop.includes(book)) {
+      toDrop.push(book);
+    }
+  }
+
+  let removed = 0;
+  for (const book of toDrop) {
     if (dropLocalBook(book)) removed += 1;
   }
   if (removed) {
@@ -631,7 +776,7 @@ function entryAnchorText(entry) {
     .slice(0, 160);
 }
 
-function applyCloudPosition(book, percent, entry = {}) {
+function applyCloudPosition(book, percent, entry = {}, localFraction) {
   if (!(percent >= 0)) return false;
   const previous = Number(book.zenProgress !== null && book.zenProgress !== undefined ? book.zenProgress : localPercent(book));
   const localAt = Number(book.progressUpdatedAt || 0);
@@ -644,24 +789,27 @@ function applyCloudPosition(book, percent, entry = {}) {
     return false;
   }
   if (percent === previous && localAt === remoteAt) return false;
+  const fraction = typeof localFraction === 'number' && Number.isFinite(localFraction)
+    ? Math.min(Math.max(localFraction, 0), 1)
+    : percent / 100;
   book.zenProgress = percent;
-  book.progress = percent / 100;
-  book.textProgress = percent / 100;
+  book.progress = fraction;
+  book.textProgress = fraction;
   book.positionSource = 'cloud';
   const cloudAnchor = entryAnchorText(entry);
-  if (cloudAnchor) book.cloudAnchorText = cloudAnchor;
+  if (String(book.format || '').toUpperCase() === 'PDF') {
+    book.cloudAnchorText = '';
+    const readPage = Number(entry.readPage);
+    if (Number.isFinite(readPage) && readPage >= 0) book.pageNumber = Math.trunc(readPage) + 1;
+  } else if (cloudAnchor) {
+    book.cloudAnchorText = cloudAnchor;
+  }
+  // A stale local page number must never override a position that just arrived
+  // from the cloud: force the reader's anchor / fraction restore path.
+  book.layoutKey = '';
   book.progressUpdatedAt = remoteAt || Date.now();
   book.deviceId = remoteDevice || book.deviceId || '';
   return true;
-}
-
-function setEntryPosition(entry, percent, now, id) {
-  entry.progress = String(percent);
-  entry.updatedAt = now;
-  entry.progressUpdatedAt = now;
-  entry.lastOpenDate = now;
-  entry.deviceId = id;
-  entry.progressDeviceId = id;
 }
 
 // ------------------------------------------------------------------ download
@@ -894,8 +1042,14 @@ async function download(client, result, loadedSnapshot) {
   }
   if (!Array.isArray(snapshot.payload.files)) throw new Error('云端 readerzen.json 缺少 files 数组');
   applyRemoteRemovals(snapshot.payload.files, result);
+  applyTombstoneArray(snapshot.payload, result);
   applyVanishedEntries(snapshot.payload.files, result);
-  const files = snapshot.payload.files.filter((entry) => Number(entry.isRemove || 0) === 0);
+  const tombstoneIds = tombstoneRules.collectTombstones(snapshot.payload.tombstones);
+  const files = snapshot.payload.files.filter(
+    (entry) =>
+      !isRemovedEntry(entry) &&
+      !tombstoneRules.isTombstoned(tombstoneIds, String(entry.objectID || '').trim(), entryTime(entry))
+  );
   const dir = localDownloadDir();
   const cloudIndex = manifestIndex(snapshot.manifest);
 
@@ -909,13 +1063,14 @@ async function download(client, result, loadedSnapshot) {
       recordFailure(result, entry.displayName || entry.objectID, new Error('云端记录缺少文件路径'));
       continue;
     }
-    const percent = entryPercent(entry);
+    const percent = positionRules.zenPercent(entry);
     const existing = matchLocalBook(entry);
     try {
       const inspection = await inspectLocalFile(existing, entry, remote);
       if (existing && inspection.usable) {
         bindCloudRecord(existing, entry, existing.path, inspection);
-        applyCloudPosition(existing, percent, entry);
+        const fraction = percent >= 0 ? await remoteLocalFractionFor(existing, entry) : 0;
+        applyCloudPosition(existing, percent, entry, fraction);
         renameToReadableName(existing, entry);
         continue;
       }
@@ -943,10 +1098,18 @@ async function download(client, result, loadedSnapshot) {
       });
       if (existing) {
         bindCloudRecord(existing, entry, target, info, remote);
-        applyCloudPosition(existing, percent, entry);
+        const fraction = percent >= 0 ? await remoteLocalFractionFor(existing, entry) : 0;
+        applyCloudPosition(existing, percent, entry, fraction);
         renameToReadableName(existing, entry);
       } else {
-        library.data.books.push(cloudRecord(entry, target, percent, info, remote));
+        const record = cloudRecord(entry, target, percent >= 0 ? percent : 0, info, remote);
+        if (percent >= 0) {
+          const fraction = await remoteLocalFractionFor(record, entry);
+          record.progress = fraction;
+          record.textProgress = fraction;
+        }
+        if (type === 'pdf') record.cloudAnchorText = '';
+        library.data.books.push(record);
       }
       result.downloaded += 1;
       if (inspection.reason) result.repaired += 1;
@@ -967,8 +1130,10 @@ async function upload(client, result, snapshot) {
   const id = deviceId();
   // Honour cloud tombstones before choosing candidates; otherwise a book
   // deleted on another device is re-uploaded (or fails with HTTP 409).
-  applyRemoteRemovals(snapshot.payload && snapshot.payload.files, result);
-  applyVanishedEntries(snapshot.payload && snapshot.payload.files, result);
+  const snapshotPayload = (snapshot && snapshot.payload) || {};
+  applyRemoteRemovals(snapshotPayload.files, result);
+  applyTombstoneArray(snapshotPayload, result);
+  applyVanishedEntries(snapshotPayload.files, result);
   const candidates = library.data.books.filter((book) => books.isPhoneSyncable(book.path));
 
   const existingNames = new Set();
@@ -983,15 +1148,20 @@ async function upload(client, result, snapshot) {
     await client.ensureCollection('objects/books');
   }
 
-  const allEntries = snapshot.payload && Array.isArray(snapshot.payload.files) ? snapshot.payload.files : [];
+  const allEntries = Array.isArray(snapshotPayload.files) ? snapshotPayload.files : [];
   // Some clients refresh the manifest index but leave the snapshot entry
   // pointing at the previous object; fix those before republishing.
   const cloudIndex = manifestIndex(snapshot.manifest);
   // Tombstones must survive the next publish: they are the deletion records
   // every not-yet-synced device relies on. Matching, however, only ever sees
   // live entries, so a locally re-added book never binds to a deleted entry.
+  const tombstoneIds = tombstoneRules.collectTombstones(snapshotPayload.tombstones);
   const files = allEntries.map((entry) => Object.assign({}, entry));
-  const liveFiles = files.filter((entry) => Number(entry.isRemove || 0) === 0);
+  const liveFiles = files.filter(
+    (entry) =>
+      !isRemovedEntry(entry) &&
+      !tombstoneRules.isTombstoned(tombstoneIds, String(entry.objectID || '').trim(), entryTime(entry))
+  );
   const byKey = new Map();
   for (const entry of liveFiles) if (entryKey(entry)) byKey.set(entryKey(entry), entry);
   const now = Date.now();
@@ -1008,14 +1178,19 @@ async function upload(client, result, snapshot) {
       continue;
     }
 
-    const rounded = localPercent(book);
+    const localFrac = localCharFraction(book);
+    let posInfoPromise = null;
+    const getPosInfo = () => {
+      if (!posInfoPromise) posInfoPromise = localPushPositionFor(book);
+      return posInfoPromise;
+    };
     const localAt = Number(book.progressUpdatedAt || 0);
     const localDevice = String(book.deviceId || id);
     let matched = null;
     for (const keyName of [
       book.objectID ? `id:${String(book.objectID).toLowerCase()}` : '',
       book.remotePath ? `path:${book.remotePath}` : '',
-      book.sha256 ? `sha:${String(book.sha256).toLowerCase()}:${book.format.toLowerCase()}` : '',
+      book.sha256 ? `sha:${String(book.sha256).toLowerCase()}:${String(book.format || '').toLowerCase()}` : '',
     ]) {
       if (keyName && byKey.has(keyName)) {
         matched = byKey.get(keyName);
@@ -1030,20 +1205,22 @@ async function upload(client, result, snapshot) {
         const remoteDevice = String(matched.deviceId || matched.progressDeviceId || '');
         if (localAt && remoteAt) {
           if (localAt > remoteAt || (localAt === remoteAt && localDevice > remoteDevice)) {
-            setEntryPosition(matched, rounded, localAt, localDevice);
-            if (book.anchorText) matched.readText = book.anchorText;
+            pushLocalToEntry(book, matched, await getPosInfo(), localAt, localDevice);
             result.positions += 1;
-          } else if (applyCloudPosition(book, entryPercent(matched), matched)) {
-            result.positions += 1;
+          } else {
+            const remotePercent = positionRules.zenPercent(matched);
+            const fraction = remotePercent >= 0 ? await remoteLocalFractionFor(book, matched) : 0;
+            if (applyCloudPosition(book, remotePercent, matched, fraction)) result.positions += 1;
           }
         } else {
-          // Legacy entries stay monotonic in both directions.
-          if (rounded > entryPercent(matched)) {
-            setEntryPosition(matched, rounded, now, id);
-            if (book.anchorText) matched.readText = book.anchorText;
-            book.zenProgress = rounded;
+          // Legacy entries without timestamps compare local fractions in the
+          // same coordinate system and stay monotonic in both directions.
+          const remotePercent = positionRules.zenPercent(matched);
+          const remoteFraction = remotePercent >= 0 ? await remoteLocalFractionFor(book, matched) : 0;
+          if ((remotePercent < 0 && localFrac > 0) || localFrac > remoteFraction + 0.0001) {
+            pushLocalToEntry(book, matched, await getPosInfo(), localAt || now, localDevice);
             result.positions += 1;
-          } else if (applyCloudPosition(book, entryPercent(matched), matched)) {
+          } else if (applyCloudPosition(book, remotePercent, matched, remoteFraction)) {
             result.positions += 1;
           }
         }
@@ -1059,8 +1236,10 @@ async function upload(client, result, snapshot) {
       if (byHash) {
         bindCloudRecord(book, byHash, book.path, { size: stat.size, sha256: digest });
         const remoteAt = Number(byHash.progressUpdatedAt || byHash.updatedAt || 0);
-        if (localAt > remoteAt || (!localAt && rounded > entryPercent(byHash))) {
-          setEntryPosition(byHash, rounded, localAt || now, localDevice);
+        const remotePercent = positionRules.zenPercent(byHash);
+        const remoteFraction = remotePercent >= 0 ? await remoteLocalFractionFor(book, byHash) : 0;
+        if (localAt > remoteAt || (!localAt && localFrac > remoteFraction + 0.0001)) {
+          pushLocalToEntry(book, byHash, await getPosInfo(), localAt || now, localDevice);
           result.positions += 1;
         }
         continue;
@@ -1069,7 +1248,9 @@ async function upload(client, result, snapshot) {
         await client.putFile(`objects/books/${remoteName}`, book.path);
         existingNames.add(remoteName);
       }
-      const entry = makeEntry(book, digest, remoteName, stat.size, key, localAt || now, rounded, id);
+      const posInfo = await getPosInfo();
+      const entry = makeEntry(book, digest, remoteName, stat.size, key, localAt || now, id, posInfo);
+      book.zenProgress = posInfo.percent;
       files.push(entry);
       byKey.set(entryKey(entry), entry);
       book.objectID = entry.objectID;
@@ -1086,7 +1267,7 @@ async function upload(client, result, snapshot) {
   return files;
 }
 
-function makeEntry(book, digest, remoteName, size, key, now, percent, id) {
+function makeEntry(book, digest, remoteName, size, key, now, id, posInfo) {
   const extra = {
     schemaVersion: 1,
     webdav: { accountKey: key, path: `objects/books/${remoteName}`, sha256: digest, syncedAt: now },
@@ -1100,7 +1281,7 @@ function makeEntry(book, digest, remoteName, size, key, now, percent, id) {
     fileType: book.format.toLowerCase(),
     fromType: '',
     isLock: 0,
-    isReadOver: percent >= 99.5 ? 1 : 0,
+    isReadOver: posInfo.local >= 0.995 ? 1 : 0,
     isRemove: 0,
     isTop: 0,
     lastOpenDate: now,
@@ -1108,7 +1289,6 @@ function makeEntry(book, digest, remoteName, size, key, now, percent, id) {
     parentId: '',
     picModel: 0,
     pinYinName: normalizeName(displayNameFor(book)),
-    progress: String(percent),
     readChapter: 0,
     readPage: 0,
     score: 0,
@@ -1117,7 +1297,7 @@ function makeEntry(book, digest, remoteName, size, key, now, percent, id) {
     deviceId: id,
     progressDeviceId: id,
   };
-  if (book.anchorText) entry.readText = book.anchorText;
+  writePositionToEntry(entry, posInfo, now, id);
   return entry;
 }
 
@@ -1235,7 +1415,7 @@ function manifestFor(files, root, stamp, now, digest) {
   // The index is what other clients read to see which books exist; a tombstone
   // is a deletion record, not an available download.
   const booksIndex = files
-    .filter((entry) => Number(entry.isRemove || 0) === 0)
+    .filter((entry) => !isRemovedEntry(entry))
     .map((entry) => ({
       available: true,
       contentUpdatedAt: entry.createDate || now.getTime(),
@@ -1274,10 +1454,18 @@ function manifestFor(files, root, stamp, now, digest) {
   };
 }
 
-async function writeSnapshot(client, files, root, previousDataPath) {
+async function writeSnapshot(client, files, root, previousDataPath, tombstones, basePayload) {
   const now = new Date();
   const stamp = snapshotStamp(now);
-  const payload = { app: 'readerZen', formatVersion: 1, createdAt: now.getTime(), deviceId: deviceId(), files };
+  const base = basePayload && typeof basePayload === 'object' && !Array.isArray(basePayload) ? basePayload : {};
+  const payload = Object.assign({}, base, {
+    app: 'readerZen',
+    formatVersion: 1,
+    createdAt: now.getTime(),
+    deviceId: deviceId(),
+    files,
+    tombstones: Array.isArray(tombstones) ? tombstones : [],
+  });
   const digest = payloadDigest(payload);
   const text = JSON.stringify(sortKeys(payload), null, 2);
   await client.ensureCollection('snapshots');
@@ -1291,8 +1479,14 @@ async function writeSnapshot(client, files, root, previousDataPath) {
 
 async function publish(client, files, previousDataPath, options = {}) {
   const baseDataPath = previousDataPath || (options.snapshot && options.snapshot.dataPath) || '';
-  const baseFiles = options.baseFiles || (options.snapshot && options.snapshot.payload && options.snapshot.payload.files) || [];
+  const baseSnapshot = options.snapshot && options.snapshot.payload;
+  const baseFiles = options.baseFiles || (baseSnapshot && baseSnapshot.files) || [];
   let desired = cloneEntries(files);
+  let desiredTombstones = tombstoneRules.mergeTombstones([
+    baseSnapshot && baseSnapshot.tombstones,
+    Array.isArray(options.tombstones) ? options.tombstones : [],
+  ]);
+  let basePayload = baseSnapshot;
   let previous = baseDataPath;
 
   for (let attempt = 0; attempt < MAX_PUBLISH_ATTEMPTS; attempt++) {
@@ -1303,9 +1497,11 @@ async function publish(client, files, previousDataPath, options = {}) {
       const latest = await readSnapshotAt(client, latestPath);
       if (!Array.isArray(latest.payload.files)) throw new Error('最新云端快照缺少 files 数组');
       desired = rebaseEntries(baseFiles, desired, latest.payload.files);
+      desiredTombstones = tombstoneRules.mergeTombstones([desiredTombstones, latest.payload.tombstones]);
+      basePayload = latest.payload;
       previous = latestPath;
     }
-    const written = await writeSnapshot(client, desired, root, previous);
+    const written = await writeSnapshot(client, desired, root, previous, desiredTombstones, basePayload);
     try {
       const conditions = rootResource.etag
         ? { ifMatch: rootResource.etag }
@@ -1438,6 +1634,8 @@ async function removeBookExclusive(id) {
     const client = clientFor(settings, password);
     const snapshot = await loadRemoteSnapshot(client);
     const files = cloneEntries(snapshot.payload && snapshot.payload.files);
+    const baseTombstones = tombstoneRules.mergeTombstones([snapshot.payload && snapshot.payload.tombstones]);
+    let tombstonesList = baseTombstones;
     let changed = false;
     const removedAt = Date.now();
     // The entries this deletion covers. The book may be matched by its
@@ -1468,8 +1666,21 @@ async function removeBookExclusive(id) {
         changed = true;
       }
     }
+    // §4.4 requires both the files tombstone and the tombstones array record so
+    // deletion still propagates after a phone purges the files entry.
+    const idsToRecord = removedObjectIDs.slice();
+    const localObjectID = String(book.objectID || '').trim();
+    if (localObjectID && !idsToRecord.includes(localObjectID)) idsToRecord.push(localObjectID);
+    for (const id of idsToRecord) {
+      tombstonesList = tombstoneRules.appendTombstone(tombstonesList, id, removedAt);
+    }
+    if (tombstonesList.length !== baseTombstones.length) changed = true;
     if (changed) {
-      await publish(client, files, snapshot.dataPath, { snapshot, baseFiles: snapshot.payload && snapshot.payload.files });
+      await publish(client, files, snapshot.dataPath, {
+        snapshot,
+        baseFiles: snapshot.payload && snapshot.payload.files,
+        tombstones: tombstonesList,
+      });
     }
     // Now that the tombstone is durable, the book file can go. The blob is
     // content-addressed, so another live entry may still point at the same

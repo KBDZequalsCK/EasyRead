@@ -3142,31 +3142,8 @@ enum ZenTextLocator {
     }
 
     static func locate(progress: Double, model: ZenReaderTextModel) -> ZenPositionPayload? {
-        guard model.totalLength > 0, !model.chapters.isEmpty else { return nil }
-        let clamped = min(max(progress, 0), 1)
-        let target = min(
-            max(Int((clamped * Double(model.totalLength)).rounded()), 0),
-            model.totalLength - 1
-        )
-        var chapterIndex = 0
-        for (index, chapter) in model.chapters.enumerated() {
-            if target >= chapter.start {
-                chapterIndex = index
-            } else {
-                break
-            }
-        }
-        let chapter = model.chapters[chapterIndex]
-        let offsetInChapter = min(max(target - chapter.start, 0), max(chapter.length - 1, 0))
-        let chapterLength = max(chapter.length, 1)
-        let percent = (Double(chapterIndex) + Double(offsetInChapter) / Double(chapterLength))
-            / Double(max(model.chapters.count, 1)) * 100
-        return ZenPositionPayload(
-            percent: min(max(percent, 0), 100),
-            readPage: offsetInChapter,
-            readChapter: chapterIndex,
-            readText: snippet(from: chapter.text, offset: offsetInChapter)
-        )
+        guard let result = ZenPositionRules.locate(progress: progress, model: positionModel(model)) else { return nil }
+        return payload(from: result)
     }
 
     /// Finds a text anchor in the chapter table and returns the
@@ -3174,105 +3151,8 @@ enum ZenTextLocator {
     /// occurs more than once, the occurrence closest to the expected local
     /// fraction wins, so uploads keep the phone on the same passage.
     static func locate(readText: String, near progress: Double, model: ZenReaderTextModel) -> ZenPositionPayload? {
-        let needle = readText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty, model.totalLength > 0, !model.chapters.isEmpty else { return nil }
-        let target = min(max(progress, 0), 1) * Double(model.totalLength)
-        var bestChapter = 0
-        var bestOffset = 0
-        var bestDistance = Double.greatestFiniteMagnitude
-
-        func consider(chapterIndex: Int, offset: Int) {
-            let absolute = Double(model.chapters[chapterIndex].start + offset)
-            let distance = abs(absolute - target)
-            if distance < bestDistance {
-                bestDistance = distance
-                bestChapter = chapterIndex
-                bestOffset = offset
-            }
-        }
-
-        for (index, chapter) in model.chapters.enumerated() {
-            let nsChapter = chapter.text as NSString
-            guard nsChapter.length > 0 else { continue }
-            var searchLocation = 0
-            while searchLocation < nsChapter.length {
-                let range = nsChapter.range(
-                    of: needle,
-                    options: [],
-                    range: NSRange(location: searchLocation, length: nsChapter.length - searchLocation)
-                )
-                guard range.location != NSNotFound else { break }
-                consider(chapterIndex: index, offset: range.location)
-                searchLocation = range.location + max(range.length, 1)
-            }
-        }
-
-        // Whitespace between words differs between the phone's chapter table,
-        // this Mac's extracted text and the rendered HTML. Retry once with
-        // every whitespace run collapsed to a single space.
-        if bestDistance == .greatestFiniteMagnitude {
-            let collapsedNeedle = collapseWhitespace(needle).text
-            if !collapsedNeedle.isEmpty {
-                for (index, chapter) in model.chapters.enumerated() {
-                    let collapsed = collapseWhitespace(chapter.text as String)
-                    let nsText = collapsed.text as NSString
-                    guard nsText.length > 0 else { continue }
-                    var searchLocation = 0
-                    while searchLocation < nsText.length {
-                        let range = nsText.range(
-                            of: collapsedNeedle,
-                            options: [],
-                            range: NSRange(location: searchLocation, length: nsText.length - searchLocation)
-                        )
-                        guard range.location != NSNotFound else { break }
-                        if range.location < collapsed.offsets.count {
-                            consider(chapterIndex: index, offset: collapsed.offsets[range.location])
-                        }
-                        searchLocation = range.location + max(range.length, 1)
-                    }
-                }
-            }
-        }
-
-        guard bestDistance != .greatestFiniteMagnitude else { return nil }
-        let chapter = model.chapters[bestChapter]
-        let chapterLength = max(chapter.length, 1)
-        let percent = (Double(bestChapter) + Double(bestOffset) / Double(chapterLength))
-            / Double(max(model.chapters.count, 1)) * 100
-        return ZenPositionPayload(
-            percent: min(max(percent, 0), 100),
-            readPage: bestOffset,
-            readChapter: bestChapter,
-            readText: needle
-        )
-    }
-
-    /// Collapses every whitespace run into one space and keeps a map from
-    /// each resulting UTF-16 offset back to the original text offset.
-    private static func collapseWhitespace(_ text: String) -> (text: String, offsets: [Int]) {
-        var result = ""
-        var offsets: [Int] = []
-        var pendingSpace = false
-        var utf16Offset = 0
-        for character in text {
-            let length = String(character).utf16.count
-            if character.isWhitespace || character.isNewline {
-                if !result.isEmpty {
-                    pendingSpace = true
-                }
-                utf16Offset += length
-                continue
-            }
-            if pendingSpace {
-                result.append(" ")
-                offsets.append(max(utf16Offset - 1, 0))
-                pendingSpace = false
-            }
-            result.append(character)
-            for _ in 0..<length { offsets.append(utf16Offset) }
-            utf16Offset += length
-        }
-        return (result, offsets)
+        guard let result = ZenPositionRules.locateByText(readText, near: progress, model: positionModel(model)) else { return nil }
+        return payload(from: result)
     }
 
     static func progress(
@@ -3281,41 +3161,28 @@ enum ZenTextLocator {
         searchNeighborChapters: Bool = false,
         model: ZenReaderTextModel
     ) -> Double? {
-        guard model.totalLength > 0, !model.chapters.isEmpty else { return nil }
-        let clamped = min(max(percent, 0), 100)
-        let chapterPosition = clamped / 100 * Double(model.chapters.count)
-        var chapterIndex = min(max(Int(chapterPosition.rounded(.down)), 0), model.chapters.count - 1)
-        if chapterPosition >= Double(model.chapters.count) {
-            chapterIndex = model.chapters.count - 1
-        }
-        let fraction = min(max(chapterPosition - Double(chapterIndex), 0), 1)
-        var chapter = model.chapters[chapterIndex]
-        var offsetInChapter = min(
-            Int((fraction * Double(max(chapter.length, 1))).rounded()),
-            chapter.length
+        return ZenPositionRules.progressFromPercent(
+            percent,
+            readText: readText ?? "",
+            searchNeighborChapters: searchNeighborChapters,
+            model: positionModel(model)
         )
-        if let readText, !readText.isEmpty {
-            let snippet = readText as NSString
-            let range = chapter.text.range(of: snippet as String)
-            if range.location != NSNotFound {
-                offsetInChapter = range.location
-            } else if searchNeighborChapters {
-                let deltas = [-3, -2, -1, 1, 2, 3]
-                for delta in deltas {
-                    let neighborIndex = chapterIndex + delta
-                    guard neighborIndex >= 0, neighborIndex < model.chapters.count else { continue }
-                    let neighbor = model.chapters[neighborIndex]
-                    let neighborRange = neighbor.text.range(of: snippet as String)
-                    if neighborRange.location != NSNotFound {
-                        chapter = neighbor
-                        offsetInChapter = neighborRange.location
-                        break
-                    }
-                }
-            }
+    }
+
+    private static func positionModel(_ model: ZenReaderTextModel) -> ZenPositionModel {
+        let chapters = model.chapters.map {
+            ZenPositionChapter(text: $0.text as String, start: $0.start, length: $0.length)
         }
-        let offset = min(chapter.start + offsetInChapter, model.totalLength - 1)
-        return min(max(Double(offset) / Double(model.totalLength), 0), 1)
+        return ZenPositionModel(chapters: chapters, totalLength: model.totalLength)
+    }
+
+    private static func payload(from result: ZenPositionResult) -> ZenPositionPayload {
+        return ZenPositionPayload(
+            percent: result.percent,
+            readPage: result.readPage,
+            readChapter: result.readChapter,
+            readText: result.readText
+        )
     }
 
     private static func model(forTXTAt url: URL) throws -> ZenReaderTextModel {
@@ -3525,17 +3392,6 @@ enum ZenTextLocator {
         return text
     }
 
-    private static func snippet(from chapter: NSString, offset: Int) -> String {
-        guard chapter.length > 0 else { return "" }
-        let start = min(max(offset, 0), chapter.length - 1)
-        let windowLength = min(64, chapter.length - start)
-        let range = chapter.rangeOfComposedCharacterSequences(
-            for: NSRange(location: start, length: windowLength)
-        )
-        let window = chapter.substring(with: range)
-        let trimmed = window.drop(while: { $0.isWhitespace || $0.isNewline })
-        return String(trimmed.prefix(12))
-    }
 }
 
 /// Caches content digests by path, size and modification date. Syncs used to
@@ -4223,19 +4079,12 @@ final class ZenReaderSync {
         object["files"] = files
 
         if !objectID.isEmpty {
-            var tombstones = object["tombstones"] as? [[String: Any]] ?? []
-            let alreadyRecorded = tombstones.contains { tombstone in
-                ((tombstone["entity"] as? String) ?? "") == "file" &&
-                    ((tombstone["objectID"] as? String) ?? "") == objectID
-            }
-            if !alreadyRecorded {
-                tombstones.append([
-                    "deletedAt": nowMilliseconds,
-                    "entity": "file",
-                    "objectID": objectID
-                ])
-            }
-            object["tombstones"] = tombstones
+            let tombstones = object["tombstones"] as? [[String: Any]] ?? []
+            object["tombstones"] = TombstoneRule.appendTombstone(
+                to: tombstones,
+                objectID: objectID,
+                deletedAt: nowMilliseconds
+            )
         }
 
         object["deviceId"] = deviceID
@@ -5250,15 +5099,16 @@ final class ZenReaderSync {
         pdfPageCounts: inout [String: Int]
     ) -> ZenPositionPayload? {
         if book.format == "PDF" {
-            guard let count = Self.pdfPageCount(for: book, cache: &pdfPageCounts), count > 1 else {
+            guard let count = Self.pdfPageCount(for: book, cache: &pdfPageCounts),
+                  let pagePayload = ZenPositionRules.pdfPayload(progress: progress, pageCount: count) else {
                 return nil
             }
-            let index = min(
-                max(Int((progress * Double(count - 1)).rounded()), 0),
-                count - 1
+            return ZenPositionPayload(
+                percent: pagePayload.percent,
+                readPage: pagePayload.readPage,
+                readChapter: nil,
+                readText: nil
             )
-            let percent = Double(index + 1) / Double(count) * 100
-            return ZenPositionPayload(percent: percent, readPage: index, readChapter: nil, readText: nil)
         }
         // Reuse the sync's shared chapter cache. Calling ZenTextLocator
         // directly here re-parsed the book for every MOBI pushed during upload,

@@ -11,7 +11,10 @@ import assert from 'node:assert/strict';
 
 import {
   SyncRules, ZenMatchBook, ZenPositionRequest, ZenTextLocator, JsonCodec,
+  collectTombstones, isTombstoned, mergeTombstones, appendTombstone,
 } from 'easyread_core';
+import positionVectors from '../../spec/fixtures/position-semantics.json' with { type: 'json' };
+import tombstoneVectors from '../../spec/fixtures/tombstone-semantics.json' with { type: 'json' };
 
 function entry(fields) {
   const node = JsonCodec.parse(JSON.stringify(fields));
@@ -112,4 +115,102 @@ test('remoteSizeMatches compares raw byte counts and formatted sizes', () => {
   assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: 1000 }), 1000), true);
   assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: '260.41 KB' }), 266656), true);
   assert.equal(SyncRules.remoteSizeMatches(entry({ fileSize: '1000' }), 2000), false);
+});
+
+// ---------------------------------------------------------------- position vectors
+
+function toModel(raw) {
+  if (!raw) return null;
+  return {
+    totalLength: raw.totalLength,
+    chapters: raw.chapters.map((c) => ({ text: c.text, start: c.start, length: c.length })),
+  };
+}
+
+function closeEnough(actual, expected, label) {
+  assert.ok(Number.isFinite(actual) && Math.abs(actual - expected) <= 1e-9,
+    `${label}: expected ${expected}, got ${actual}`);
+}
+
+test('position rules match the shared position-semantics vectors', () => {
+  for (const vector of positionVectors.cases) {
+    const input = vector.input;
+    const model = input.model === null || input.model === undefined
+      ? null
+      : (typeof input.model === 'string' ? positionVectors.models[input.model] : input.model);
+    if (vector.op === 'payload') {
+      const req = new ZenPositionRequest(
+        input.format,
+        input.pageCount ?? 0,
+        input.progress ?? 0,
+        input.locatorText ?? '',
+        input.locatorProgress ?? -1,
+        input.shownPercent ?? -1,
+      );
+      const payload = SyncRules.positionPayload(req, toModel(model));
+      const expectPayload = vector.expect.payload;
+      if (expectPayload === null) {
+        assert.equal(payload, null, vector.description);
+      } else {
+        assert.ok(payload !== null, vector.description);
+        closeEnough(payload.percent, expectPayload.percent, `${vector.description} percent`);
+        assert.equal(payload.readPage, expectPayload.readPage, `${vector.description} readPage`);
+        assert.equal(payload.readChapter, expectPayload.readChapter, `${vector.description} readChapter`);
+        assert.equal(payload.readText, expectPayload.readText, `${vector.description} readText`);
+      }
+    } else {
+      const fields = {};
+      if (Object.prototype.hasOwnProperty.call(input, 'entryProgress')) {
+        if (input.entryProgress !== null) fields.progress = input.entryProgress;
+      } else {
+        fields.progress = String(input.percent ?? 0);
+      }
+      if (input.readPage !== undefined && input.readPage !== null) fields.readPage = input.readPage;
+      fields.readText = input.readText || '';
+      const entryNode = JsonCodec.parse(JSON.stringify(fields));
+      const percent = SyncRules.zenPercent(entryNode);
+      const fraction = SyncRules.remotePosition(
+        input.format, input.pageCount ?? 0, entryNode, percent, toModel(model)
+      );
+      closeEnough(fraction, vector.expect.fraction, vector.description);
+    }
+  }
+});
+
+function toJsonNodes(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    out.push(JsonCodec.parse(JSON.stringify(item)));
+  }
+  return out;
+}
+
+function fromJsonNodes(nodes) {
+  return nodes.map((node) => JSON.parse(JsonCodec.stringify(node, true, false, false)));
+}
+
+test('tombstone rules match the shared tombstone-semantics vectors', () => {
+  for (const vector of tombstoneVectors.cases) {
+    const input = vector.input || {};
+    if (vector.op === 'map') {
+      const map = Object.fromEntries(collectTombstones(toJsonNodes(input.tombstones)).entries());
+      assert.deepEqual(map, vector.expect.map, vector.description);
+    } else if (vector.op === 'isTombstoned') {
+      const ids = collectTombstones(toJsonNodes(input.tombstones));
+      assert.equal(
+        isTombstoned(ids, input.objectID, input.entryUpdatedAt),
+        vector.expect.value,
+        vector.description,
+      );
+    } else if (vector.op === 'merge') {
+      const lists = (Array.isArray(input.lists) ? input.lists : []).map(toJsonNodes);
+      assert.deepEqual(fromJsonNodes(mergeTombstones(lists)), vector.expect.tombstones, vector.description);
+    } else if (vector.op === 'append') {
+      const result = appendTombstone(toJsonNodes(input.tombstones), input.objectID, input.deletedAt);
+      assert.deepEqual(fromJsonNodes(result), vector.expect.tombstones, vector.description);
+    } else {
+      assert.fail(`unexpected vector op ${vector.op}`);
+    }
+  }
 });
