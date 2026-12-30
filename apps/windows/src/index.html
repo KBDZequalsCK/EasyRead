@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' easyread:; frame-src 'self'; child-src 'self'" />
+    <title>EasyRead</title>
+    <link rel="stylesheet" href="/app/styles/app.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="sidebar-head">
+          <h1 id="appTitle">简阅</h1>
+          <button id="clearShelf" class="mini ghost" title="清理书架" data-i18n-title="清理书架" data-i18n="清理书架">清理书架</button>
+          <div class="spacer"></div>
+          <button id="hideSidebar" class="icon-btn" title="隐藏左侧书架（Ctrl+Shift+S）" aria-label="隐藏书架" data-i18n-title="隐藏左侧书架（Ctrl+Shift+S）"></button>
+        </div>
+
+        <div id="libraryBar" class="library-bar">
+          <button class="library-main" id="librarySwitch">
+            <span class="library-icon" data-icon="folder"></span>
+            <span class="library-title" id="libraryTitle">书库</span>
+            <span class="library-chevron" data-icon="chevronDown"></span>
+          </button>
+          <div class="library-actions">
+            <button id="syncBtn" class="mini ghost">同步</button>
+            <button id="uploadBtn" class="mini ghost hidden">上传</button>
+            <button id="downloadBtn" class="mini ghost hidden">下载</button>
+            <button id="libSettings" class="icon-btn" title="书库设置" aria-label="书库设置" data-icon="gear" data-i18n-title="书库设置"></button>
+          </div>
+          <div class="library-status">
+            <span id="libSpinner" class="spinner"></span>
+            <span id="libStatusText">准备同步</span>
+          </div>
+        </div>
+
+        <div class="shelf-toolbar">
+          <span id="shelfCount" class="count"></span>
+          <div class="spacer"></div>
+          <button id="layoutBtn" class="icon-btn bordered" title="切换列表 / 封面" aria-label="切换列表 / 封面"></button>
+          <button id="importBtn" class="mini">
+            <span data-icon="plus"></span><span>导入</span>
+          </button>
+        </div>
+
+        <div id="shelfScroll">
+          <div id="shelfList" class="shelf-list"></div>
+          <div id="shelfEmpty" class="shelf-empty hidden"></div>
+        </div>
+
+        <div class="sidebar-foot">
+          <span id="footerFormats">TXT · MD · EPUB · PDF · MOBI · AZW3</span>
+          <button id="langBtn" class="link-btn">English</button>
+        </div>
+      </aside>
+
+      <div id="divider"></div>
+
+      <main id="reader">
+        <header class="reader-toolbar" id="readerToolbar">
+          <button id="showSidebarBtn" class="mini tool hidden" data-icon="sidebar" title="显示书架" aria-label="显示书架" data-i18n-title="显示书架"></button>
+          <div class="title-block">
+            <div id="bookTitle" class="book-title">选择一本书开始阅读</div>
+            <div id="bookSubtitle" class="book-subtitle">支持拖入本地文件，内容保存在你的电脑上</div>
+          </div>
+          <div class="spacer"></div>
+          <div class="tool-group">
+            <button id="tocBtn" class="icon-btn bordered" title="目录" aria-label="目录" data-icon="list" data-i18n-title="目录"></button>
+            <button id="searchBtn" class="icon-btn bordered" title="在书中查找（Ctrl+F）" aria-label="在书中查找" data-icon="search" data-i18n-title="在书中查找（Ctrl+F）"></button>
+            <button id="bookmarkBtn" class="icon-btn bordered" title="书签与笔记" aria-label="书签与笔记" data-icon="bookmark" data-i18n-title="书签与笔记"></button>
+            <button id="modeBtn" class="mini ghost mode">
+              <span data-icon="columns"></span><span id="modeLabel">滚动</span>
+            </button>
+            <div class="stepper">
+              <button id="fontDown" class="mini ghost">A−</button>
+              <span id="fontSizeLabel" class="font-size">18</span>
+              <button id="fontUp" class="mini ghost">A+</button>
+            </div>
+            <button id="themeBtn" class="mini ghost">
+              <span data-icon="moon"></span><span id="themeLabel">夜间</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="readerBody">
+          <div id="emptyState" class="empty-state">
+            <div class="empty-mark">◌</div>
+            <div class="empty-title" data-i18n="安静地读一本书">安静地读一本书</div>
+            <div class="empty-subtitle" data-i18n="从左侧导入书籍，或直接把文件拖进窗口">从左侧导入书籍，或直接把文件拖进窗口</div>
+          </div>
+
+          <!-- Electron custom schemes need allow-same-origin to navigate in a framed document; book content is isolated by sanitization, CSP and session-scoped RPC. -->
+          <iframe id="bookFrame" class="book-frame hidden" title="正文" sandbox="allow-scripts allow-same-origin"></iframe>
+
+          <div id="pageIndicator" class="page-indicator hidden"><span id="pageIndicatorText"></span></div>
+
+          <div id="loadingOverlay" class="loading-overlay hidden">
+            <div class="spinner large"></div>
+            <div id="loadingText" data-i18n="正在打开…">正在打开…</div>
+          </div>
+
+          <div id="findBar" class="find-bar hidden">
+            <input id="findInput" type="text" placeholder="在书中查找" spellcheck="false" data-i18n-ph="在书中查找" />
+            <span id="findResult" class="find-result" role="status" aria-live="polite" aria-atomic="true"></span>
+            <button id="findPrev" class="icon-btn" data-icon="chevronUp" title="上一个" aria-label="上一个查找结果" data-i18n-title="上一个"></button>
+            <button id="findNext" class="icon-btn" data-icon="chevronDown" title="下一个" aria-label="下一个查找结果" data-i18n-title="下一个"></button>
+            <button id="findClose" class="icon-btn" data-icon="close" title="关闭查找" aria-label="关闭查找" data-i18n-title="关闭查找"></button>
+          </div>
+
+          <div id="dropHint" class="drop-hint hidden" data-i18n="松开以导入书籍">松开以导入书籍</div>
+        </div>
+      </main>
+    </div>
+
+    <!-- floating panels -->
+    <div id="popover" class="popover hidden">
+      <div class="popover-head">
+        <span id="popoverTitle">目录</span>
+        <button class="icon-btn" id="popoverClose" data-icon="close" title="关闭" aria-label="关闭" data-i18n-title="关闭"></button>
+      </div>
+      <div id="popoverSearchWrap" class="popover-search hidden">
+        <input id="tocFilter" type="text" placeholder="筛选目录" spellcheck="false" data-i18n-ph="筛选目录" />
+      </div>
+      <div id="popoverBody" class="popover-body"></div>
+    </div>
+
+    <!-- dialogs -->
+    <dialog id="metaDialog" class="sheet">
+      <form method="dialog" class="sheet-inner">
+        <h2 data-i18n="编辑书名和作者">编辑书名和作者</h2>
+        <label><span data-i18n="书名">书名</span><input id="metaTitle" type="text" /></label>
+        <label><span data-i18n="作者">作者</span><input id="metaAuthor" type="text" /></label>
+        <div class="sheet-actions">
+          <button value="cancel" class="mini ghost" data-i18n="取消">取消</button>
+          <button value="ok" id="metaConfirm" class="mini primary" data-i18n="保存">保存</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="noteDialog" class="sheet">
+      <form method="dialog" class="sheet-inner">
+        <h2 id="noteHeading">添加笔记</h2>
+        <p id="noteQuote" class="quote"></p>
+        <textarea id="noteText" rows="6" placeholder="写下你的想法…" data-i18n-ph="写下你的想法…"></textarea>
+        <div class="sheet-actions">
+          <button value="cancel" class="mini ghost" data-i18n="取消">取消</button>
+          <button value="ok" id="noteConfirm" class="mini primary" data-i18n="保存笔记">保存笔记</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="webdavDialog" class="sheet wide" tabindex="-1">
+      <form method="dialog" class="sheet-inner" id="webdavForm">
+        <div class="sheet-head">
+          <h2 data-i18n="WebDAV 云端书库">WebDAV 云端书库</h2>
+          <button type="button" class="icon-btn" id="webdavClose" data-icon="close" title="关闭" aria-label="关闭" data-i18n-title="关闭"></button>
+        </div>
+        <p class="hint" data-i18n="云端书库会把书籍文件和阅读进度与手机、平板上的「极简阅读」互通。">云端书库会把书籍文件和阅读进度与手机、平板上的「极简阅读」互通。</p>
+        <div class="grid-2">
+          <label><span data-i18n="服务商">服务商</span>
+            <select id="wdProvider">
+              <option value="jianguoyun">坚果云</option>
+              <option value="nextcloud">Nextcloud</option>
+              <option value="infinicloud">InfiniCLOUD</option>
+              <option value="synology" data-i18n="群晖">群晖</option>
+              <option value="custom" data-i18n="自定义 WebDAV">自定义 WebDAV</option>
+            </select>
+          </label>
+          <label><span data-i18n="云端目录">云端目录</span>
+            <select id="wdLayout">
+              <option value="easyread" data-i18n="EasyRead（默认）">EasyRead（默认）</option>
+              <option value="zenreader" data-i18n="ZenReader（兼容极简阅读）">ZenReader（兼容极简阅读）</option>
+            </select>
+          </label>
+        </div>
+        <label><span id="wdServerLabel">服务器地址（填账号根目录）</span><input id="wdServer" type="text" spellcheck="false" /></label>
+        <p id="wdHint" class="hint small"></p>
+        <div class="grid-2">
+          <label><span data-i18n="账号">账号</span><input id="wdUser" type="text" spellcheck="false" /></label>
+          <label><span data-i18n="应用密码">应用密码</span><input id="wdPass" type="password" /></label>
+        </div>
+        <label class="checkbox-row"><input id="wdAuto" type="checkbox" /> <span data-i18n="打开时自动同步">打开时自动同步</span></label>
+        <div class="status-row"><span id="wdSpinner" class="spinner hidden"></span><span id="wdStatus">未连接</span></div>
+        <div class="sheet-actions">
+          <button type="button" id="wdTest" class="mini ghost" data-i18n="测试连接">测试连接</button>
+          <button type="button" id="wdUpload" class="mini ghost" data-i18n="上传到云端">上传到云端</button>
+          <button type="button" id="wdDownload" class="mini ghost" data-i18n="从云端下载">从云端下载</button>
+          <div class="spacer"></div>
+          <button type="button" id="wdSave" class="mini primary" data-i18n="保存配置">保存配置</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="aboutDialog" class="sheet">
+      <form method="dialog" class="sheet-inner">
+        <h2>EasyRead for Windows</h2>
+        <p class="hint" data-i18n="一个安静的本地阅读器，支持 TXT、Markdown、EPUB、PDF、MOBI、AZW3、FB2、CBZ、RTF、DOCX。">一个安静的本地阅读器，支持 TXT、Markdown、EPUB、PDF、MOBI、AZW3、FB2、CBZ、RTF、DOCX。</p>
+        <p class="hint small" data-i18n="书籍与阅读进度保存在本机；WebDAV 云端书库可选。所有格式内置解码，不依赖 Calibre。">书籍与阅读进度保存在本机；WebDAV 云端书库可选。所有格式内置解码，不依赖 Calibre。</p>
+        <div class="sheet-actions">
+          <button value="cancel" class="mini ghost" data-i18n="关闭">关闭</button>
+          <button value="ok" class="mini primary" data-i18n="好">好</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="contextMenu" class="context-menu hidden"></div>
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="/app/js/icons.js"></script>
+    <script src="/app/js/i18n.js"></script>
+    <script src="/app/js/ui.js"></script>
+    <script src="/app/js/pdf-cover.js"></script>
+    <script src="/app/js/shelf.js"></script>
+    <script src="/app/js/reader.js"></script>
+    <script src="/app/js/dialogs.js"></script>
+    <script src="/app/js/app.js"></script>
+  </body>
+</html>

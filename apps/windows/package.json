@@ -1,0 +1,66 @@
+{
+  "name": "easyread",
+  "version": "1.0.1",
+  "description": "EasyRead for Windows - a minimal native reading app",
+  "main": "electron/main.js",
+  "author": "EasyRead",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "test": "node tools/scan-test.js && node tools/selftest.js && node tools/pager-test.js && node tools/comic-test.js && node tools/dialog-test.js && node tools/webdav-test.js && node tools/security-test.js",
+    "test:ui": "node tools/ui-test.js",
+    "icon": "node tools/make-icon.js",
+    "pack": "node tools/package-app.js",
+    "dist": "node tools/build-installer.js"
+  },
+  "dependencies": {
+    "linkedom": "^0.18.11",
+    "pdfjs-dist": "^4.10.38",
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "rcedit": "^5.0.2"
+  },
+  "build": {
+    "appId": "com.easyread.windows",
+    "productName": "EasyRead",
+    "artifactName": "EasyRead-${version}-Setup.${ext}",
+    "afterPack": "tools/after-pack.js",
+    "directories": {
+      "output": "outputs"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "LICENSE"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EasyRead",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico"
+    }
+  }
+}

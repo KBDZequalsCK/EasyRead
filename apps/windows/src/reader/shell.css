@@ -1,0 +1,353 @@
+/* EasyRead reader shell. Mirrors the warm paper palette of the macOS build. */
+
+:root {
+  --bg: #f6f5f0;
+  --fg: #2c302d;
+  --muted: rgba(44, 48, 45, 0.62);
+  --link: #3f7560;
+  --rule: #d9d8d0;
+  --mark: rgba(214, 200, 138, 0.55);
+  --font-size: 18px;
+  --line-height: 1.82;
+  color-scheme: light;
+}
+
+html[data-theme='dark'] {
+  --bg: #1b1c1a;
+  --fg: #e7e4dc;
+  --muted: rgba(231, 228, 220, 0.6);
+  --link: #8db6a0;
+  --rule: #3a3b36;
+  --mark: rgba(140, 130, 70, 0.45);
+  color-scheme: dark;
+}
+
+html[data-theme='sepia'] {
+  --bg: #f3ead8;
+  --fg: #4e3f2f;
+  --muted: rgba(78, 63, 47, 0.6);
+  --link: #8a6437;
+  --rule: #ddcfb6;
+  --mark: rgba(198, 168, 96, 0.5);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  overflow: hidden;
+}
+
+body {
+  font-family: Georgia, 'Times New Roman', 'Songti SC', 'SimSun', 'Source Han Serif SC',
+    'Noto Serif CJK SC', serif;
+  font-size: var(--font-size);
+  line-height: var(--line-height);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#frame {
+  position: absolute;
+  inset: 0;
+}
+
+#stage {
+  position: absolute;
+  top: 40px;
+  left: 0;
+  right: 0;
+  bottom: 26px;
+  overflow: hidden;
+}
+
+#flow {
+  margin: 0 auto;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  will-change: transform;
+}
+
+#page {
+  outline: none;
+}
+
+/* Mac-style paging affordances: the chevron appears only over a side band. */
+.easyread-turn-zone {
+  position: fixed;
+  display: none;
+  z-index: 30;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.easyread-turn-arrow {
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease-out;
+}
+
+.easyread-turn-zone:hover .easyread-turn-arrow,
+.easyread-turn-zone:focus-visible .easyread-turn-arrow {
+  opacity: 0.65;
+}
+
+.easyread-turn-zone:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -3px;
+}
+
+.easyread-turn-arrow svg {
+  width: 26px;
+  height: 26px;
+}
+
+/* ------------------------------------------------------------------ prose */
+
+p {
+  margin: 0 0 1.05em;
+  text-align: justify;
+  text-justify: inter-ideograph;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  line-height: 1.4;
+  margin: 1.6em 0 0.8em;
+  font-weight: 600;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+h1 {
+  font-size: 1.55em;
+}
+h2 {
+  font-size: 1.32em;
+}
+h3 {
+  font-size: 1.16em;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+figure {
+  margin: 1.2em 0;
+  text-align: center;
+}
+
+a {
+  color: var(--link);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+em {
+  font-style: italic;
+}
+
+blockquote {
+  margin: 1.2em 1.6em;
+  color: var(--fg);
+  opacity: 0.92;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 2.2em 0;
+}
+
+hr.chapter-break {
+  margin: 2.6em 20%;
+  opacity: 0.7;
+}
+
+pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(127, 127, 127, 0.09);
+  border-radius: 6px;
+  padding: 0.9em 1em;
+  font-size: 0.88em;
+  line-height: 1.6;
+  overflow-x: auto;
+}
+
+code {
+  font-family: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: 0.9em;
+  background: rgba(127, 127, 127, 0.1);
+  border-radius: 3px;
+  padding: 0.1em 0.32em;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+}
+
+table {
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.94em;
+  width: 100%;
+}
+
+th,
+td {
+  border: 1px solid var(--rule);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+ul,
+ol {
+  margin: 0.6em 0 1.1em;
+  padding-left: 1.6em;
+}
+
+li {
+  margin: 0.25em 0;
+}
+
+.md-task {
+  font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+  margin-right: 0.35em;
+  color: var(--muted);
+}
+
+.md-task.done {
+  color: var(--link);
+}
+
+.md-missing-image {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.epub-doc {
+  display: block;
+}
+
+/* --------------------------------------------------------------- search */
+
+::highlight(easyread-find) {
+  background-color: var(--mark);
+  color: inherit;
+}
+
+::highlight(easyread-find-active) {
+  background-color: rgba(240, 176, 74, 0.85);
+  color: #1d1d1b;
+}
+
+::selection {
+  background: rgba(120, 168, 140, 0.35);
+}
+
+/* ----------------------------------------------------------------- comic */
+
+body[data-kind='comic'] {
+  font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+.comic-page {
+  margin: 0 auto 0;
+  text-align: center;
+  line-height: 0;
+}
+
+.comic-page img {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+}
+
+.comic-spread {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  height: 100%;
+}
+
+.comic-spread img {
+  max-height: 100%;
+  max-width: 50%;
+  object-fit: contain;
+}
+
+.comic-spread.single img {
+  max-width: 100%;
+}
+
+/* ------------------------------------------------------------------- pdf */
+
+body[data-kind='pdf'] {
+  font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  background: var(--bg);
+}
+
+.pdf-page {
+  position: relative;
+  margin: 0 auto 14px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+  background: #fff;
+  line-height: 0;
+}
+
+.pdf-page canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+html[data-theme='dark'] .pdf-page {
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+.pdf-page-number {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
+  font-size: 10px;
+  color: rgba(0, 0, 0, 0.35);
+  font-family: 'Segoe UI', sans-serif;
+  line-height: 1;
+}
+
+.pdf-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-size: 13px;
+}
