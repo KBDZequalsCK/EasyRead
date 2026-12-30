@@ -22,6 +22,10 @@ const suites = [
   { name: 'protocol-vectors.test.mjs', entry: resolve(here, '..', 'tests', 'protocol-vectors.test.mjs') },
   { name: 'deletion-vectors.test.mjs', entry: resolve(here, '..', 'tests', 'deletion-vectors.test.mjs') },
   {
+    name: 'shared-webdav.test.mjs',
+    entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'webdav-client.test.mjs'),
+  },
+  {
     name: 'shared-parsers.test.mjs',
     entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'parsers.test.mjs'),
   },

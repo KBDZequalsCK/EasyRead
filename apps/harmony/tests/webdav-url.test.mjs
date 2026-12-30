@@ -5,7 +5,7 @@ import {
   normalizeWebDavRoots,
   webDavUrl,
   WebDavUrlError,
-} from '../entry/src/main/ets/service/WebDavUrl.ts';
+} from 'easyread_core';
 
 const JIANGUO = 'https://dav.jianguoyun.com/dav/';
 

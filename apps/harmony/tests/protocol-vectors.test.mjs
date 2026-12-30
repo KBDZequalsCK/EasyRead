@@ -14,12 +14,7 @@ import webdavRoots from '../../../packages/spec/fixtures/webdav-roots.json' with
 import canonicalPayload from '../../../packages/spec/fixtures/canonical-payload.json' with { type: 'json' };
 import stripCreatedAt from '../../../packages/spec/fixtures/canonical-payload-strip-createdat.json' with { type: 'json' };
 
-import {
-  normalizeWebDavRoots,
-  webDavUrl,
-  WebDavUrlError,
-} from '../entry/src/main/ets/service/WebDavUrl.ts';
-import { JsonCodec } from 'easyread_core';
+import { JsonCodec, normalizeWebDavRoots, webDavUrl, WebDavUrlError } from 'easyread_core';
 
 
 function sha256Hex(text) {

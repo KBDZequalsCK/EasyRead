@@ -21,3 +21,6 @@ export { comicaPageSort, renderTXT } from './src/main/ets/parser/TxtParser';
 export { XmlAttr, XmlLite, XmlTag, baseName, dirName, resolvePath, stripExtension } from './src/main/ets/parser/XmlLite';
 export { JsonCodec, JsonKind, JsonNode } from './src/main/ets/parser/ZenJson';
 export { ZipArchive, ZipEntry, naturalCompare } from './src/main/ets/parser/ZipReader';
+export { normalizeWebDavRoots, webDavUrl, WebDavRoots, WebDavUrlError } from './src/main/ets/sync/WebDavUrl';
+export { WebDavClient, WebDavError, WebDavTransport, WebDavTransportSpec, WebDavTransportResponse, SnapshotInfo } from './src/main/ets/sync/WebDavClient';
+export { base64EncodeBytes, base64Utf8, propfindHrefs, utf8Decode, utf8Encode } from './src/main/ets/sync/Encoding';
