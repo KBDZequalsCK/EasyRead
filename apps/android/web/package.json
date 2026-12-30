@@ -1,0 +1,14 @@
+{
+  "name": "easyread-android-web",
+  "private": true,
+  "version": "1.0.0",
+  "description": "EasyRead Android WebView UI",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.3"
+  }
+}

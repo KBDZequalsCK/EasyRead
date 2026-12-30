@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh" data-theme="paper">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"/>
+  <meta name="theme-color" content="#fbf8f1"/>
+  <title>简阅 EasyRead</title>
+  <link rel="stylesheet" href="styles.css"/>
+</head>
+<body>
+  <div id="app">
+    <div class="shell">
+      <aside class="shelf" id="shelf">
+        <div class="shelf-head">
+          <div class="brand">
+            <h1>简阅</h1>
+            <span>EasyRead</span>
+          </div>
+          <div class="head-actions">
+            <button class="icon-btn" id="btn-sync" title="坚果云同步">☁</button>
+            <button class="icon-btn" id="btn-settings" title="阅读设置">Aa</button>
+            <button class="icon-btn accent" id="btn-import" title="导入书籍">＋</button>
+          </div>
+        </div>
+        <div class="source-tabs" id="source-tabs">
+          <button class="tab active" data-source="local">本机 <span class="count" id="count-local">0</span></button>
+          <button class="tab" data-source="jianguoyun">坚果云 <span class="count" id="count-cloud">0</span></button>
+          <span class="source-spacer"></span>
+          <button class="text-btn" id="btn-sync-settings">同步设置</button>
+        </div>
+        <div class="shelf-search">
+          <input id="shelf-search" type="search" placeholder="搜索书名或作者" autocomplete="off"/>
+        </div>
+        <div class="book-list" id="book-list"></div>
+        <div class="shelf-foot">
+          <span class="status" id="shelf-status">正在载入书架…</span>
+        </div>
+      </aside>
+
+      <main class="stage" id="stage">
+        <div class="empty-stage" id="empty-stage">
+          <div class="empty-card">
+            <div class="mark">阅</div>
+            <h2>从一本书开始</h2>
+            <p>支持 TXT、EPUB、PDF、MOBI、AZW、AZW3、FB2、CBZ、Markdown、RTF 和 DOCX。</p>
+            <p>在左侧书架选择一本书，或者导入新的文件。</p>
+            <p style="margin-top:18px"><button class="text-btn" id="empty-import">导入书籍</button></p>
+          </div>
+        </div>
+
+        <section class="reader hidden" id="reader">
+          <header class="reader-top">
+            <button class="back" id="btn-back" title="返回书架">‹</button>
+            <div class="reader-heading">
+              <div class="title" id="reader-title"></div>
+              <div class="chapter" id="reader-chapter"></div>
+            </div>
+            <div class="reader-actions">
+              <button id="btn-toc" title="目录">目录</button>
+              <button id="btn-search" title="搜索">搜索</button>
+              <button id="btn-marks" title="书签与笔记">书签</button>
+              <button id="btn-type" title="排版与主题">Aa</button>
+              <button id="btn-spread" class="hidden" title="切换单双页">双页</button>
+            </div>
+          </header>
+          <div class="reader-body" id="reader-body">
+            <iframe class="reader-frame hidden" id="reader-frame" title="正文"></iframe>
+            <div class="pdf-view hidden" id="pdf-view"></div>
+            <div class="comic-view hidden" id="comic-view"></div>
+            <div class="searchbar hidden" id="searchbar">
+              <input id="search-input" type="search" placeholder="在本书中搜索" autocomplete="off"/>
+              <span class="count" id="search-count"></span>
+              <button id="search-prev" title="上一个">↑</button>
+              <button id="search-next" title="下一个">↓</button>
+              <button id="search-close" title="关闭">×</button>
+            </div>
+            <div class="reader-overlay" id="reader-overlay">
+              <div>
+                <div class="spinner" id="overlay-spinner"></div>
+                <div class="message" id="overlay-message">正在打开…</div>
+                <button class="overlay-action hidden" id="overlay-action">返回书架</button>
+              </div>
+            </div>
+          </div>
+          <footer class="reader-bottom" id="reader-bottom">
+            <span class="page-label" id="page-label">–</span>
+            <div class="progress-track" id="progress-track"><i id="progress-fill"></i><b id="progress-thumb"></b></div>
+            <span class="percent-label" id="percent-label">0%</span>
+          </footer>
+        </section>
+      </main>
+    </div>
+
+    <div class="drawer-mask" id="drawer-mask">
+      <aside class="drawer">
+        <div class="drawer-head">
+          <div class="drawer-tabs" id="drawer-tabs">
+            <button class="drawer-tab active" data-panel="toc">目录</button>
+            <button class="drawer-tab" data-panel="marks">书签</button>
+            <button class="drawer-tab" data-panel="notes">笔记</button>
+          </div>
+          <button class="drawer-close" id="drawer-close">×</button>
+        </div>
+        <div class="drawer-body" id="drawer-body"></div>
+        <div class="drawer-actions">
+          <button id="btn-add-bookmark">添加书签</button>
+          <button id="btn-add-note">添加笔记</button>
+        </div>
+      </aside>
+    </div>
+
+    <div class="sheet-mask hidden" id="sheet-mask">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2 id="sheet-title"></h2>
+          <button class="sheet-close" id="sheet-close">×</button>
+        </div>
+        <div class="sheet-body" id="sheet-body"></div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast"></div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

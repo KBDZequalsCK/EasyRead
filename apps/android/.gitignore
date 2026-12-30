@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# macOS resource-fork junk files
+Icon*
+
+# Gradle / Android Studio
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+
+# Node / web
+node_modules/
+web/node_modules/
+
+# Generated web assets (built from web/ by web/build.mjs)
+app/src/main/assets/app/
+
+# Build output
+*.log
