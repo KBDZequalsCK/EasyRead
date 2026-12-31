@@ -1,0 +1,6 @@
+# Normalize text files to LF in the working tree on every platform so Node and
+# shell tests behave the same on macOS/Linux and on Windows runners.
+* text=auto eol=lf
+
+# Windows batch scripts need CRLF for cmd.exe.
+*.bat text eol=crlf

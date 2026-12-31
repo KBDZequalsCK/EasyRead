@@ -137,7 +137,7 @@ async function buildOne(target) {
     validateCommonJs(output, mjsKeys, target.outName);
   }
 
-  return { outPath, output, label: target.outName };
+  return { outPath, output: output.replace(/\r\n/g, '\n'), label: target.outName };
 }
 
 async function main() {
@@ -145,8 +145,9 @@ async function main() {
   const results = await Promise.all(TARGETS.map(buildOne));
   const stale = [];
 
+  const normalizeEol = (value) => (value === null ? null : value.replace(/\r\n/g, '\n'));
   for (const item of results) {
-    const existing = fs.existsSync(item.outPath) ? fs.readFileSync(item.outPath, 'utf8') : null;
+    const existing = fs.existsSync(item.outPath) ? normalizeEol(fs.readFileSync(item.outPath, 'utf8')) : null;
     if (check) {
       if (existing !== item.output) stale.push(item);
     } else {
