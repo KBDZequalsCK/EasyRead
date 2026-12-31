@@ -2,6 +2,85 @@ import { ReaderSettings, SyncConfig, SyncNamespace } from '../model/LibraryModel
 import { JsonCodec, JsonNode } from 'easyread_core';
 import { AppPaths, FileService } from './FileService';
 import { util } from '@kit.ArkTS';
+import { asset } from '@kit.AssetStoreKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { SecretStoreBackend, SyncPasswordVault } from '../model/SyncPasswordVault';
+
+const WEBDAV_PASSWORD_ALIAS = 'easyread.webdav.password';
+const ASSET_NOT_FOUND_CODE = 24000002;
+
+function assetAliasBytes(): Uint8Array {
+  return new util.TextEncoder().encodeInto(WEBDAV_PASSWORD_ALIAS);
+}
+
+function assetErrorCode(error: Object): number {
+  return (error as BusinessError).code;
+}
+
+/** API 12 synchronous Asset Store wrapper. Secrets and alias bytes are never logged. */
+class HarmonyAssetSecretBackend implements SecretStoreBackend {
+  private ensureSupported(): void {
+    if (deviceInfo.sdkApiVersion < 12) {
+      throw new Error('Asset Store synchronous APIs require API 12');
+    }
+  }
+
+  readSecret(): string | null {
+    this.ensureSupported();
+    const query = new Map<asset.Tag, asset.Value>();
+    query.set(asset.Tag.ALIAS, assetAliasBytes());
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+    query.set(asset.Tag.RETURN_LIMIT, 1);
+    try {
+      const found = asset.querySync(query);
+      if (found.length === 0) {
+        return null;
+      }
+      const secret = found[0].get(asset.Tag.SECRET);
+      if (secret === undefined || secret === null) {
+        return null;
+      }
+      const bytes = secret as Uint8Array;
+      return new util.TextDecoder('utf-8').decodeWithStream(bytes);
+    } catch (error) {
+      if (assetErrorCode(error as Object) === ASSET_NOT_FOUND_CODE) {
+        return null;
+      }
+      throw error as Error;
+    }
+  }
+
+  writeSecret(secret: string): void {
+    this.ensureSupported();
+    const attributes = new Map<asset.Tag, asset.Value>();
+    attributes.set(asset.Tag.ALIAS, assetAliasBytes());
+    attributes.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(secret));
+    attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    try {
+      asset.addSync(attributes);
+    } catch (addError) {
+      const query = new Map<asset.Tag, asset.Value>();
+      query.set(asset.Tag.ALIAS, assetAliasBytes());
+      const updates = new Map<asset.Tag, asset.Value>();
+      updates.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(secret));
+      asset.updateSync(query, updates);
+    }
+  }
+
+  removeSecret(): void {
+    this.ensureSupported();
+    const query = new Map<asset.Tag, asset.Value>();
+    query.set(asset.Tag.ALIAS, assetAliasBytes());
+    try {
+      asset.removeSync(query);
+    } catch (error) {
+      if (assetErrorCode(error as Object) !== ASSET_NOT_FOUND_CODE) {
+        throw error as Error;
+      }
+    }
+  }
+}
 
 export class SettingsStore {
   /** Bump this when the in-app privacy policy changes materially. */
@@ -11,6 +90,8 @@ export class SettingsStore {
   reader: ReaderSettings = new ReaderSettings();
   sync: SyncConfig = new SyncConfig();
   privacyAcceptedVersion: number = 0;
+  private passwordVault: SyncPasswordVault =
+    new SyncPasswordVault(new HarmonyAssetSecretBackend());
 
   static shared(): SettingsStore {
     if (SettingsStore.instance === null) {
@@ -62,6 +143,9 @@ export class SettingsStore {
         // Keep defaults when the settings file is damaged.
       }
     }
+
+    let legacyPassword = '';
+    let savedNamespace = '';
     if (FileService.exists(AppPaths.syncFile())) {
       try {
         const root = JsonCodec.parse(FileService.readText(AppPaths.syncFile()));
@@ -71,18 +155,25 @@ export class SettingsStore {
         this.sync.autoSync = SettingsStore.bool(root, 'autoSync', true);
         this.sync.lastSyncAt = SettingsStore.number(root, 'lastSyncAt', 0);
         this.sync.deviceId = SettingsStore.string(root, 'deviceId', '');
-        const encoded = SettingsStore.string(root, 'password', '');
-        if (encoded.length > 0) {
-          this.sync.password = SettingsStore.decodePassword(encoded);
-        }
-        this.sync.remoteFolder = SettingsStore.migrateNamespace(
-          SettingsStore.string(root, 'namespace', ''), this.sync.server,
-          this.sync.username.trim().length > 0 || this.sync.password.length > 0 ||
-            this.sync.lastSyncAt > 0
-        );
+        legacyPassword = SettingsStore.string(root, 'password', '');
+        savedNamespace = SettingsStore.string(root, 'namespace', '');
       } catch (error) {
-        // Keep defaults when the sync file is damaged.
+        legacyPassword = '';
+        savedNamespace = '';
       }
+    }
+
+    const outcome = this.passwordVault.load(legacyPassword,
+      (value: string): string => SettingsStore.decodePassword(value),
+      (value: string): string => SettingsStore.encodePassword(value));
+    this.sync.password = outcome.password;
+    this.sync.remoteFolder = SettingsStore.migrateNamespace(
+      savedNamespace, this.sync.server,
+      this.sync.username.trim().length > 0 || this.sync.password.length > 0 ||
+        this.sync.lastSyncAt > 0
+    );
+    if (outcome.rewriteFile) {
+      this.writeSyncJson(outcome.base64ForFile);
     }
   }
 
@@ -138,12 +229,29 @@ export class SettingsStore {
     FileService.writeTextAtomic(AppPaths.settingsFile(), JsonCodec.stringify(root, false, true, false));
   }
 
+  /**
+   * WebDAV passwords live in system Asset Store whenever the service works;
+   * sync.json carries an empty password placeholder then. Only when Asset Store
+   * throws or is unavailable do we fall back to Base64 in sync.json (kept
+   * consistent with the in-memory vault cache) so sync never breaks.
+   */
   saveSync(): void {
+    const outcome = this.passwordVault.store(this.sync.password,
+      (value: string): string => SettingsStore.encodePassword(value));
+    this.writeSyncJson(outcome.base64ForFile);
+  }
+
+  clearSyncPassword(): void {
+    this.passwordVault.clear();
+    this.sync.password = '';
+  }
+
+  private writeSyncJson(base64Password: string): void {
     const root = JsonNode.object();
     root.set('provider', JsonNode.string(this.sync.provider));
     root.set('server', JsonNode.string(this.sync.server));
     root.set('username', JsonNode.string(this.sync.username));
-    root.set('password', JsonNode.string(SettingsStore.encodePassword(this.sync.password)));
+    root.set('password', JsonNode.string(base64Password));
     root.set('autoSync', JsonNode.bool(this.sync.autoSync));
     root.set('lastSyncAt', JsonNode.number(this.sync.lastSyncAt));
     root.set('deviceId', JsonNode.string(this.sync.deviceId));
@@ -151,10 +259,6 @@ export class SettingsStore {
     FileService.writeTextAtomic(AppPaths.syncFile(), JsonCodec.stringify(root, false, true, false));
   }
 
-  /**
-   * A Jianguoyun app password is revocable and only grants WebDAV access to
-   * its own folder; it is obfuscated here, not treated as a system secret.
-   */
   private static encodePassword(value: string): string {
     const helper = new util.Base64Helper();
     return helper.encodeToStringSync(new util.TextEncoder().encodeInto(value));

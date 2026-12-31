@@ -126,6 +126,48 @@ const positionCases = [
     op: 'remote',
     input: { format: 'PDF', pageCount: 10, entryProgress: 30, readPage: null },
   },
+  // ---- CBZ page-based payloads and remote positions share the PDF page rule.
+  {
+    description: 'CBZ payload in the middle of a 24 page comic',
+    op: 'payload',
+    input: { format: 'CBZ', pageCount: 24, progress: 0.5 },
+  },
+  {
+    description: 'CBZ payload at the very first page reports readPage 0',
+    op: 'payload',
+    input: { format: 'CBZ', pageCount: 24, progress: 0 },
+  },
+  {
+    description: 'CBZ payload at the last page',
+    op: 'payload',
+    input: { format: 'CBZ', pageCount: 24, progress: 1 },
+  },
+  {
+    description: 'CBZ payload is null when pageCount is one',
+    op: 'payload',
+    input: { format: 'CBZ', pageCount: 1, progress: 0.5 },
+  },
+  {
+    description: 'CBZ remote uses readPage over percent',
+    op: 'remote',
+    input: { format: 'CBZ', pageCount: 12, percent: 90, readPage: 5 },
+  },
+  {
+    description: 'CBZ remote treats readPage 0 as a real position',
+    op: 'remote',
+    input: { format: 'CBZ', pageCount: 10, percent: 80, readPage: 0 },
+  },
+  {
+    description: 'CBZ remote falls back to percent when readPage is absent',
+    op: 'remote',
+    input: { format: 'CBZ', pageCount: 10, percent: 42, readPage: null },
+  },
+  // ---- Markdown uses the text chapter-weighted model rule.
+  {
+    description: 'Markdown text payload uses chapter-weighted percent',
+    op: 'payload',
+    input: { format: 'MD', progress: 0.3, model: 'threeChapters' },
+  },
   // ---- Text payloads: chapter-weighted percent, readChapter, in-chapter readPage, snippet.
   {
     description: 'text payload is chapter-weighted, not a character ratio',

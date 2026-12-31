@@ -45,6 +45,7 @@ final class ComicPageSchemeHandler: NSObject, WKURLSchemeHandler {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self, !self.isCancelled(task) else { return }
+            self.archive.resetSessionBudget()
             guard let data = try? self.archive.contents(of: self.names[index]) else {
                 DispatchQueue.main.async {
                     guard !self.isCancelled(task) else { return }

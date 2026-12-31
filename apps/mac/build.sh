@@ -11,8 +11,8 @@ EXECUTABLE_NAME="EasyRead"
 ICON_SOURCE="$ROOT_DIR/Resources/AppIcon.png"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 
-# x86_64 (default) | arm64 | universal
-ARCH="${ARCH:-x86_64}"
+# universal (default) | arm64 | x86_64
+ARCH="${ARCH:-universal}"
 case "$ARCH" in
   x86_64|arm64|universal) ;;
   *)
@@ -21,23 +21,13 @@ case "$ARCH" in
     ;;
 esac
 
-SOURCES=(
-  "$ROOT_DIR/Sources/EasyRead/MarkdownRenderer.swift"
-  "$ROOT_DIR/Sources/EasyRead/MOBIParser.swift"
-  "$ROOT_DIR/Sources/EasyRead/ZipArchive.swift"
-  "$ROOT_DIR/Sources/EasyRead/BookmarkStore.swift"
-  "$ROOT_DIR/Sources/EasyRead/ChapterHeading.swift"
-  "$ROOT_DIR/Sources/EasyRead/FB2Renderer.swift"
-  "$ROOT_DIR/Sources/EasyRead/ComicRenderer.swift"
-  "$ROOT_DIR/Sources/EasyRead/ComicReaderView.swift"
-  "$ROOT_DIR/Sources/EasyRead/RTFRenderer.swift"
-  "$ROOT_DIR/Sources/EasyRead/DOCXRenderer.swift"
-  "$ROOT_DIR/Sources/EasyRead/DeletionRule.swift"
-  "$ROOT_DIR/Sources/EasyRead/ZenPositionRules.swift"
-  "$ROOT_DIR/Sources/EasyRead/ReaderPagerScript.swift"
-  "$ROOT_DIR/Sources/EasyRead/BookCoverLoader.swift"
-  "$ROOT_DIR/Sources/EasyRead/main.swift"
-)
+# Compile every Swift source in Sources/EasyRead automatically (zsh sorted glob
+# with (N) null_glob), so new or split files never need manual list edits.
+SOURCES=("$ROOT_DIR"/Sources/EasyRead/*.swift(N))
+if (( ${#SOURCES[@]} == 0 )); then
+  echo "No Swift sources found in $ROOT_DIR/Sources/EasyRead" >&2
+  exit 1
+fi
 
 build_slice() {
   local slice_arch="$1"
@@ -79,21 +69,22 @@ chmod +x "$EXECUTABLE"
 ditto "$STAGE_APP_DIR" "$APP_DIR"
 
 # Signing strategy:
-# - x86_64 is kept unsigned. An unsigned process gets the stable "unsigned:"
-#   keychain partition, and macOS pins the saved Jianguoyun password to it, so
-#   saved WebDAV passwords survive rebuilds. An ad-hoc signature would change
-#   the "cdhash:<cdhash>" partition on every build and ask for the password again.
-# - arm64 must be signed, at least ad hoc, to launch on Apple Silicon. Sign the
-#   whole bundle after assembly: the linker only signs the executable, and
-#   codesign will not treat that as a valid bundle signature in place.
-# - universal builds are signed the same way. Their cdhash changes on rebuild,
-#   so switching between unsigned x86_64 and universal builds may prompt for
-#   saved WebDAV passwords again.
-if [[ "$ARCH" == "x86_64" ]]; then
-  codesign --remove-signature "$APP_DIR/Contents/MacOS/$EXECUTABLE_NAME" 2>/dev/null || true
+# - Local development builds (CODESIGN_IDENTITY unset or empty) ad-hoc sign the
+#   whole bundle for every architecture (x86_64 included, so Intel slices run
+#   under Rosetta on Apple Silicon). Ad-hoc cdhash changes across rebuilds, so
+#   KeychainStore keeps its open development ACL only for ad-hoc/unsigned dev
+#   builds and a rebuild can prompt once for the saved WebDAV password.
+# - Formal Developer ID builds set CODESIGN_IDENTITY (for example
+#   "Developer ID Application: Name (TEAMID)") and receive hardened runtime and
+#   a secure timestamp; KeychainStore then writes a restricted self-only ACL.
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_DIR"
 else
   codesign --force --sign - --timestamp=none "$APP_DIR"
-  codesign --verify --arch arm64 "$APP_DIR"
+fi
+codesign --verify --strict --verbose=2 "$APP_DIR"
+if lipo -archs "$APP_DIR/Contents/MacOS/$EXECUTABLE_NAME" | grep -q "arm64"; then
+  codesign --verify --strict --arch arm64 "$APP_DIR"
 fi
 
 rm -rf "$BUILD_DIR"

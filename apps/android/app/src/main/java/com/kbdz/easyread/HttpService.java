@@ -1,21 +1,25 @@
 package com.kbdz.easyread;
 
-import android.os.Handler;
-import android.os.Looper;
-
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
 import okhttp3.Headers;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -26,84 +30,225 @@ import okio.BufferedSink;
 
 /**
  * OkHttp wrapper that exposes arbitrary WebDAV methods to the H5 layer.
- * Request bodies come from a path, an inline string, or a small Base64
- * payload; responses either stream into a file or come back as text.
+ * Request bodies come from a path or an inline string; responses stream into
+ * a temporary .part file before an atomic rename, or come back as bounded text.
  */
 public class HttpService {
+    private static final long MAX_TEXT_BYTES = 32L * 1024 * 1024;
+    private static final long MAX_ERROR_TEXT_BYTES = 1024 * 1024;
+    private static final int MAX_REDIRECTS = 5;
+
     private final MainActivity activity;
     private final OkHttpClient client;
-    private final ExecutorService executor = Executors.newFixedThreadPool(3);
-    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newFixedThreadPool(6);
+    private final ConcurrentHashMap<String, Call> inFlight = new ConcurrentHashMap<>();
+    private volatile boolean shutdown = false;
 
     public HttpService(MainActivity activity, android.webkit.WebView webView) {
         this.activity = activity;
         this.client = new OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(180, TimeUnit.SECONDS)
-                .writeTimeout(300, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(60, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
-                .followRedirects(true)
+                // Redirects are handled below so HTTPS downgrade and cross-host
+                // credential forwarding rules are enforced in one place.
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build();
+        this.client.dispatcher().setMaxRequests(16);
+        this.client.dispatcher().setMaxRequestsPerHost(8);
+    }
+
+    /**
+     * Pure URL policy for redirect targets: no non-http(s) schemes, no https
+     * downgrade to http, no embedded userinfo credentials.
+     */
+    static boolean isSafeRedirectUrl(String originalUrl, String redirectUrl) {
+        try {
+            if (originalUrl == null || redirectUrl == null) {
+                return false;
+            }
+            URI from = new URI(originalUrl);
+            URI to = new URI(redirectUrl);
+            String fromScheme = from.getScheme() == null ? "" : from.getScheme().toLowerCase(Locale.ROOT);
+            String toScheme = to.getScheme() == null ? "" : to.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(toScheme) && !"https".equals(toScheme)) {
+                return false;
+            }
+            if ("https".equals(fromScheme) && !"https".equals(toScheme)) {
+                return false;
+            }
+            if (to.getHost() == null || to.getHost().length() == 0 || to.getUserInfo() != null) {
+                return false;
+            }
+            return from.getHost() != null && from.getHost().length() > 0;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    static boolean sameOrigin(String firstUrl, String secondUrl) {
+        try {
+            URI a = new URI(firstUrl);
+            URI b = new URI(secondUrl);
+            String schemeA = a.getScheme() == null ? "" : a.getScheme().toLowerCase(Locale.ROOT);
+            String schemeB = b.getScheme() == null ? "" : b.getScheme().toLowerCase(Locale.ROOT);
+            if (!schemeA.equals(schemeB)) {
+                return false;
+            }
+            String hostA = a.getHost() == null ? "" : a.getHost().toLowerCase(Locale.ROOT);
+            String hostB = b.getHost() == null ? "" : b.getHost().toLowerCase(Locale.ROOT);
+            if (!hostA.equals(hostB)) {
+                return false;
+            }
+            int portA = a.getPort() >= 0 ? a.getPort() : ("https".equals(schemeA) ? 443 : 80);
+            int portB = b.getPort() >= 0 ? b.getPort() : ("https".equals(schemeB) ? 443 : 80);
+            return portA == portB;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    public void cancel(String id) {
+        if (id == null) {
+            return;
+        }
+        Call call = inFlight.get(id);
+        if (call != null) {
+            try {
+                call.cancel();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public void request(String id, String method, String url, String headersJson,
                         String bodyPath, String bodyText, String destPath, String contentType) {
-        final String verb = method == null ? "GET" : method.toUpperCase();
-        executor.execute(() -> {
-            JSONObject result = new JSONObject();
-            try {
-                result.put("id", id);
-                Request.Builder builder = new Request.Builder().url(url);
-                JSONObject headers = new JSONObject(headersJson == null ? "{}" : headersJson);
-                Iterator<String> names = headers.keys();
+        if (shutdown) {
+            return;
+        }
+        final String verb = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
+        final String requestId = id;
+        final String initialUrl = url;
+        final String initialHeaders = headersJson == null ? "{}" : headersJson;
+        try {
+            executor.execute(() -> executeRequest(requestId, verb, initialUrl, initialHeaders,
+                    bodyPath, bodyText, destPath, contentType));
+        } catch (Exception rejected) {
+            callbackError(requestId, 0, "请求队列已关闭");
+        }
+    }
+
+    private void executeRequest(String id, String verb, String initialUrl, String headersJson,
+                                String bodyPath, String bodyText, String destPath, String contentType) {
+        if (shutdown) {
+            return;
+        }
+        String currentUrl = initialUrl;
+        String currentVerb = verb;
+        File partFile = null;
+        int httpStatus = 0;
+        try {
+            JSONObject headerObject = new JSONObject(headersJson);
+            MediaType type = contentType == null || contentType.length() == 0
+                    ? null : MediaType.parse(contentType);
+            RequestBody initialBody = null;
+            if (bodyText != null && bodyText.length() > 0) {
+                MediaType effectiveType = type == null ? MediaType.parse("text/plain; charset=utf-8") : type;
+                initialBody = RequestBody.create(effectiveType, bodyText.getBytes("UTF-8"));
+            } else if (bodyPath != null && bodyPath.length() > 0) {
+                File file = AppPaths.check(activity, bodyPath);
+                if (!file.isFile()) {
+                    throw new IOException("请求文件不存在");
+                }
+                initialBody = new FileBody(id, file, type);
+            }
+            RequestBody currentBody = ("GET".equals(currentVerb) || "HEAD".equals(currentVerb))
+                    ? null : initialBody;
+
+            int hop = 0;
+            boolean sendAuth = true;
+            while (true) {
+                if (shutdown) {
+                    throw new IOException("应用正在关闭");
+                }
+                Request.Builder builder = new Request.Builder().url(currentUrl);
+                Iterator<String> names = headerObject.keys();
                 while (names.hasNext()) {
                     String name = names.next();
-                    builder.addHeader(name, headers.optString(name, ""));
-                }
-
-                MediaType type = contentType == null || contentType.length() == 0
-                        ? null : MediaType.parse(contentType);
-                RequestBody body = null;
-                if (bodyText != null && bodyText.length() > 0) {
-                    body = RequestBody.create(type == null ? MediaType.parse("text/plain; charset=utf-8") : type,
-                            bodyText.getBytes("UTF-8"));
-                } else if (bodyPath != null && bodyPath.length() > 0) {
-                    File file = AppPaths.check(activity, bodyPath);
-                    if (!file.isFile()) {
-                        throw new IOException("请求文件不存在");
+                    if (!sendAuth && name.equalsIgnoreCase("Authorization")) {
+                        continue;
                     }
-                    body = new FileBody(id, file, type);
+                    builder.addHeader(name, headerObject.optString(name, ""));
                 }
-                if (("GET".equals(verb) || "HEAD".equals(verb)) && body != null) {
-                    body = null;
+                if ("GET".equals(currentVerb) || "HEAD".equals(currentVerb)) {
+                    currentBody = null;
                 }
-                builder.method(verb, body);
+                Request request = builder.method(currentVerb, currentBody).build();
+                Call call = client.newCall(request);
+                inFlight.put(id, call);
+                Response response = null;
+                try {
+                    response = call.execute();
+                    httpStatus = response.code();
+                    int code = httpStatus;
+                    if (hop < MAX_REDIRECTS && (code == 301 || code == 302 || code == 303
+                            || code == 307 || code == 308)) {
+                        String location = response.header("Location");
+                        if (location != null && location.length() > 0) {
+                            HttpUrl next = request.url().resolve(location);
+                            String nextUrl = next != null ? next.toString() : "";
+                            response.close();
+                            response = null;
+                            if (!isSafeRedirectUrl(currentUrl, nextUrl)) {
+                                throw new IOException("不安全的重定向");
+                            }
+                            if (!sameOrigin(currentUrl, nextUrl)) {
+                                sendAuth = false;
+                            }
+                            if (code == 303 || ((code == 301 || code == 302) && "POST".equals(currentVerb))) {
+                                currentVerb = "GET";
+                                currentBody = null;
+                            }
+                            currentUrl = nextUrl;
+                            hop++;
+                            continue;
+                        }
+                    }
 
-                try (Response response = client.newCall(builder.build()).execute()) {
-                    result.put("status", response.code());
-                    result.put("ok", response.isSuccessful());
+                    JSONObject result = new JSONObject();
+                    result.put("id", id);
+                    result.put("status", code);
                     result.put("statusText", response.message());
                     JSONObject responseHeaders = new JSONObject();
                     Headers rawHeaders = response.headers();
                     for (int i = 0; i < rawHeaders.size(); i++) {
-                        responseHeaders.put(rawHeaders.name(i), rawHeaders.value(i));
+                        responseHeaders.put(rawHeaders.name(i).toLowerCase(Locale.ROOT), rawHeaders.value(i));
                     }
                     result.put("headers", responseHeaders);
+
                     ResponseBody responseBody = response.body();
                     long expected = responseBody == null ? 0 : responseBody.contentLength();
-                    if (destPath != null && destPath.length() > 0 && responseBody != null) {
+                    if (destPath != null && destPath.length() > 0 && response.isSuccessful()
+                            && responseBody != null) {
                         File dest = AppPaths.check(activity, destPath);
                         File parent = dest.getParentFile();
                         if (parent != null && !parent.exists()) {
                             parent.mkdirs();
                         }
+                        File temporary = new File(dest.getAbsolutePath() + ".part");
+                        partFile = temporary;
                         long total = 0;
                         long lastNotify = 0;
                         try (InputStream input = responseBody.byteStream();
-                             java.io.FileOutputStream output = new java.io.FileOutputStream(dest)) {
+                             FileOutputStream output = new FileOutputStream(temporary)) {
                             byte[] buffer = new byte[256 * 1024];
                             int read;
                             while ((read = input.read(buffer)) > 0) {
+                                if (shutdown) {
+                                    throw new IOException("应用正在关闭");
+                                }
                                 output.write(buffer, 0, read);
                                 total += read;
                                 long now = System.currentTimeMillis();
@@ -112,33 +257,111 @@ public class HttpService {
                                     progress(id, "down", total, expected);
                                 }
                             }
+                            output.flush();
                         }
+                        if (!renameReplacing(temporary, dest)) {
+                            throw new IOException("无法保存下载文件");
+                        }
+                        partFile = null;
+                        result.put("ok", true);
                         result.put("size", total);
-                        result.put("path", dest.getAbsolutePath());
-                    } else if (responseBody != null) {
-                        String text = responseBody.string();
-                        if (text.length() > 8 * 1024 * 1024) {
-                            text = text.substring(0, 8 * 1024 * 1024);
-                        }
-                        result.put("text", text);
-                        result.put("size", text.getBytes("UTF-8").length);
-                    } else {
                         result.put("text", "");
-                        result.put("size", 0);
+                        result.put("path", dest.getAbsolutePath());
+                    } else {
+                        long limit = response.isSuccessful() ? MAX_TEXT_BYTES : MAX_ERROR_TEXT_BYTES;
+                        ByteArrayOutputStream collected = new ByteArrayOutputStream();
+                        long total = 0;
+                        boolean tooLarge = false;
+                        if (responseBody != null) {
+                            try (InputStream input = responseBody.byteStream()) {
+                                byte[] buffer = new byte[64 * 1024];
+                                int read;
+                                while ((read = input.read(buffer)) > 0) {
+                                    total += read;
+                                    if (total > limit) {
+                                        tooLarge = true;
+                                        break;
+                                    }
+                                    collected.write(buffer, 0, read);
+                                }
+                            }
+                        }
+                        if (tooLarge) {
+                            result.put("ok", false);
+                            result.put("text", "");
+                            result.put("size", total);
+                            result.put("error", "响应超过大小上限");
+                        } else {
+                            byte[] bytes = collected.toByteArray();
+                            String text;
+                            if (response.isSuccessful()) {
+                                MediaType mediaType = responseBody != null ? responseBody.contentType() : null;
+                                java.nio.charset.Charset charset = mediaType != null
+                                        ? mediaType.charset() : null;
+                                if (charset != null) {
+                                    text = new String(bytes, charset);
+                                } else {
+                                    text = new String(bytes, StandardCharsets.UTF_8);
+                                }
+                            } else {
+                                text = new String(bytes, StandardCharsets.UTF_8);
+                            }
+                            result.put("ok", response.isSuccessful());
+                            result.put("text", text);
+                            result.put("size", bytes.length);
+                            if (!response.isSuccessful()) {
+                                result.put("error", "HTTP " + code);
+                            }
+                            if (destPath != null && destPath.length() > 0) {
+                                result.put("path", destPath);
+                            }
+                        }
                     }
                     callback("onHttpResult", result);
+                    return;
+                } finally {
+                    if (response != null) {
+                        response.close();
+                    }
+                    Call active = inFlight.get(id);
+                    if (active == call) {
+                        inFlight.remove(id);
+                    }
                 }
-            } catch (Exception error) {
+            }
+        } catch (Exception error) {
+            if (partFile != null) {
                 try {
-                    result.put("id", id);
-                    result.put("ok", false);
-                    result.put("status", 0);
-                    result.put("error", describe(error));
-                    callback("onHttpResult", result);
+                    partFile.delete();
                 } catch (Exception ignored) {
                 }
             }
-        });
+            callbackError(id, httpStatus, describe(error));
+        }
+    }
+
+    private static boolean renameReplacing(File source, File target) {
+        try {
+            android.system.Os.rename(source.getAbsolutePath(), target.getAbsolutePath());
+            return true;
+        } catch (Exception error) {
+            if (target.exists() && !target.delete()) {
+                return false;
+            }
+            return source.renameTo(target);
+        }
+    }
+
+    private void callbackError(String id, int status, String message) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("id", id);
+            result.put("ok", false);
+            result.put("status", status);
+            result.put("error", message);
+            callback("onHttpResult", result);
+        } catch (Exception ignored) {
+        }
     }
 
     private static String describe(Exception error) {
@@ -162,6 +385,9 @@ public class HttpService {
     }
 
     private void callback(String method, JSONObject payload) {
+        if (shutdown) {
+            return;
+        }
         activity.callback(method, payload.toString());
     }
 
@@ -195,6 +421,9 @@ public class HttpService {
             try (InputStream input = new FileInputStream(file)) {
                 int read;
                 while ((read = input.read(buffer)) > 0) {
+                    if (shutdown) {
+                        throw new IOException("已取消上传");
+                    }
                     sink.write(buffer, 0, read);
                     sent += read;
                     long now = System.currentTimeMillis();
@@ -209,7 +438,18 @@ public class HttpService {
     }
 
     public void shutdown() {
+        if (shutdown) {
+            return;
+        }
+        shutdown = true;
         try {
+            for (Call call : inFlight.values()) {
+                try {
+                    call.cancel();
+                } catch (Exception ignored) {
+                }
+            }
+            inFlight.clear();
             executor.shutdownNow();
         } catch (Exception ignored) {
         }

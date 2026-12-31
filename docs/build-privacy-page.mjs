@@ -2,16 +2,12 @@
 /**
  * Builds the public privacy policy page from docs/privacy-policy.md.
  *
- * The Markdown file is the single source of truth. The page, the in-app
- * policy and the policy shipped with each client all have to agree, and
- * they only agree if they are generated from the same text.
+ * The Markdown file is the single source of truth. The page and every in-app
+ * policy view are generated from it by this script and
+ * docs/build-privacy-resources.mjs.
  *
  * Usage:
  *   node docs/build-privacy-page.mjs [output-file]
- *
- * The output defaults to docs/privacy/index.html. The standalone
- * EasyRead-Privacy repository passes the path of its own index.html, since
- * that is where its Pages site is served from.
  */
 
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -19,12 +15,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = join(here, 'privacy-policy.md');
-const target = process.argv[2]
-  ? resolve(process.cwd(), process.argv[2])
-  : join(here, 'privacy', 'index.html');
-
-const markdown = readFileSync(source, 'utf8');
 
 function escapeHtml(text) {
   return text
@@ -49,50 +39,53 @@ function slug(text) {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
 }
 
-const lines = markdown.split('\n');
-const blocks = [];
-let list = null;
+export function renderPrivacyBody(markdown) {
+  const lines = markdown.split('\n');
+  const blocks = [];
+  let list = null;
 
-function flushList() {
-  if (list !== null) {
-    blocks.push(`<ul>\n${list.map((item) => `  <li>${inline(item)}</li>`).join('\n')}\n</ul>`);
-    list = null;
+  function flushList() {
+    if (list !== null) {
+      blocks.push(`<ul>\n${list.map((item) => `  <li>${inline(item)}</li>`).join('\n')}\n</ul>`);
+      list = null;
+    }
   }
-}
 
-for (const raw of lines) {
-  const line = raw.trim();
+  for (const raw of lines) {
+    const line = raw.trim();
 
-  if (line.length === 0) {
+    if (line.length === 0) {
+      flushList();
+      continue;
+    }
+    if (line.startsWith('---')) {
+      flushList();
+      blocks.push('<hr />');
+      continue;
+    }
+    const heading = line.match(/^(#{1,4})\s+(.*)$/);
+    if (heading !== null) {
+      flushList();
+      const level = heading[1].length;
+      const text = heading[2];
+      blocks.push(`<h${level} id="${slug(text)}">${inline(text)}</h${level}>`);
+      continue;
+    }
+    if (line.startsWith('- ')) {
+      if (list === null) list = [];
+      list.push(line.slice(2));
+      continue;
+    }
     flushList();
-    continue;
-  }
-  if (line.startsWith('---')) {
-    flushList();
-    blocks.push('<hr />');
-    continue;
-  }
-  const heading = line.match(/^(#{1,4})\s+(.*)$/);
-  if (heading !== null) {
-    flushList();
-    const level = heading[1].length;
-    const text = heading[2];
-    blocks.push(`<h${level} id="${slug(text)}">${inline(text)}</h${level}>`);
-    continue;
-  }
-  if (line.startsWith('- ')) {
-    if (list === null) list = [];
-    list.push(line.slice(2));
-    continue;
+    blocks.push(`<p>${inline(line)}</p>`);
   }
   flushList();
-  blocks.push(`<p>${inline(line)}</p>`);
+  return blocks.join('\n');
 }
-flushList();
 
-const body = blocks.join('\n');
-
-const page = `<!doctype html>
+export function buildPrivacyPage(markdown) {
+  const body = renderPrivacyBody(markdown);
+  return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -139,7 +132,6 @@ const page = `<!doctype html>
   h1 {
     margin: 0 0 28px;
     padding-bottom: 18px;
-    border-bottom: 1px solid var(--border);
     font-size: 32px;
     letter-spacing: -0.01em;
   }
@@ -192,7 +184,16 @@ ${body}
 </body>
 </html>
 `;
+}
 
-mkdirSync(dirname(target), { recursive: true });
-writeFileSync(target, page, 'utf8');
-console.log('privacy page written to ' + target);
+const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  const source = join(here, 'privacy-policy.md');
+  const target = process.argv[2]
+    ? resolve(process.cwd(), process.argv[2])
+    : join(here, 'privacy', 'index.html');
+  const markdown = readFileSync(source, 'utf8');
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, buildPrivacyPage(markdown), 'utf8');
+  console.log('privacy page written to ' + target);
+}

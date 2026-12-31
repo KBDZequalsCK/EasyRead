@@ -1,6 +1,7 @@
 import { AssetBlob, ChapterLink, RenderedBook } from './BookTypes';
 import { ByteBuffer, Bytes, TextCodec } from './Bytes';
 import { HtmlText } from './HtmlText';
+import { HtmlSanitizer } from './HtmlSanitizer';
 
 /**
  * 原生 PalmDOC / Mobipocket 6 / KF8 (AZW3) 解码器。
@@ -1316,16 +1317,7 @@ class MobiParser {
    * h1-h6、blockquote、table 这类阅读所需的基本标记。
    */
   private static sanitizeHtml(source: string): string {
-    let text = source;
-    text = text.replace(/<\?xml[\s\S]*?\?>/gi, '');
-    text = text.replace(/<!DOCTYPE[\s\S]*?>/gi, '');
-    text = text.replace(/<head[\s\S]*?<\/head>/gi, '');
-    text = text.replace(/<script[\s\S]*?<\/script>/gi, '');
-    text = text.replace(/<style[\s\S]*?<\/style>/gi, '');
-    text = text.replace(/<\/?(iframe|object|embed|applet|form|input|button|select|textarea|base|link|meta|frame|frameset)[^>]*>/gi, '');
-    text = text.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-    text = text.replace(/href\s*=\s*("javascript:[^"]*"|'javascript:[^']*')/gi, 'href="#"');
-    return text;
+    return HtmlSanitizer.sanitizeBody(source);
   }
 
   /** 与 Swift 版 plainText(fromHTML:) 一致：保留换行，不压缩空白。 */

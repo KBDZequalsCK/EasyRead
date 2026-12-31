@@ -2,6 +2,7 @@
 (function () {
   'use strict';
 
+  var HOST_ORIGIN = 'easyread://local';
   var session = '';
   try {
     session = new URLSearchParams(window.location.search).get('session') || '';
@@ -15,7 +16,7 @@
       type: type,
       sessionId: session,
     });
-    if (window.parent !== window) window.parent.postMessage(message, '*');
+    if (window.parent !== window) window.parent.postMessage(message, HOST_ORIGIN);
     return message;
   };
 
@@ -47,8 +48,23 @@
     allowed[method] = true;
   });
 
+  // Route external http(s) link clicks through the session-checked host bridge
+  // instead of navigating the book iframe (which CSP/sandbox would block).
+  document.addEventListener('click', function (event) {
+    var node = event.target;
+    while (node && node !== document && node.nodeType === 1 && String(node.tagName || '').toUpperCase() !== 'A') {
+      node = node.parentNode;
+    }
+    if (!node || String(node.tagName || '').toUpperCase() !== 'A') return;
+    var href = String(node.getAttribute('href') || '').trim();
+    if (!/^https?:/i.test(href)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.__erPost('easyread:external-link', { url: href });
+  }, true);
+
   window.addEventListener('message', async function (event) {
-    if (event.source !== window.parent) return;
+    if (event.source !== window.parent || event.origin !== HOST_ORIGIN) return;
     var data = event.data;
     if (!data || typeof data !== 'object' || data.type !== 'easyread:command') return;
     if (typeof data.sessionId !== 'string' || data.sessionId !== session) return;

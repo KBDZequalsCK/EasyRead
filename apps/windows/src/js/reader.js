@@ -2,6 +2,8 @@
 (function () {
   'use strict';
 
+  var BOOK_ORIGIN = 'easyread-book://local';
+
   var state = {
     book: null,
     meta: null,
@@ -198,7 +200,7 @@
             method: method,
             args: args || [],
           },
-          '*'
+          BOOK_ORIGIN
         );
       } catch (error) {
         clearTimeout(timer);
@@ -409,7 +411,7 @@
     var session = state.session;
     var separator = String(result.book.url).indexOf('?') >= 0 ? '&' : '?';
     var url =
-      'easyread://local' +
+      BOOK_ORIGIN +
       result.book.url +
       separator +
       'v=' +
@@ -718,6 +720,7 @@
   // ------------------------------------------------------------------ events
 
   window.addEventListener('message', function (event) {
+    if (event.origin !== BOOK_ORIGIN) return;
     var data = event.data;
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
     if (!state.session || data.sessionId !== state.session) return;
@@ -733,6 +736,18 @@
       clearTimeout(request.timer);
       if (data.ok) request.resolve(data.result);
       else request.reject(new Error(data.error));
+      return;
+    }
+
+    if (data.type === 'easyread:external-link') {
+      if (
+        typeof data.url === 'string' &&
+        /^https?:/i.test(data.url) &&
+        window.easyread &&
+        typeof window.easyread.openExternal === 'function'
+      ) {
+        window.easyread.openExternal(data.url);
+      }
       return;
     }
 

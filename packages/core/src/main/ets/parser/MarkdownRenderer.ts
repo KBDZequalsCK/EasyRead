@@ -1,5 +1,6 @@
-import { AssetBlob, ChapterLink, RenderedBook } from './BookTypes';
+import { AssetBlob, ChapterLink, RenderedBook, TextModel } from './BookTypes';
 import { HtmlText } from './HtmlText';
+import { HtmlSanitizer } from './HtmlSanitizer';
 
 /** 段内硬换行占位符，行内处理结束后替换为 <br>。 */
 const HARD_BREAK = '\uE00F';
@@ -151,8 +152,9 @@ export function renderMarkdown(
   const book = new RenderedBook();
   const store = new ImageStore(imageLoader);
   const builder = new MarkdownBuilder(store);
-  book.html = builder.render(source);
-  book.textModel = null;
+  const renderedHtml = HtmlSanitizer.sanitizeBody(builder.render(source));
+  book.html = renderedHtml;
+  book.textModel = buildMarkdownTextModel(renderedHtml);
   book.assets = store.getAssets();
   const headings = builder.getHeadings();
   for (let i = 0; i < headings.length; i++) {
@@ -166,6 +168,30 @@ export function renderMarkdown(
     book.chapters.push(link);
   }
   return book;
+}
+
+/** Splits rendered HTML at headings so each TextModel chapter aligns with its HTML text. */
+function buildMarkdownTextModel(html: string): TextModel {
+  const texts: string[] = [];
+  const pattern = /<h[1-6]\b[^>]*>/gi;
+  const ranges: number[] = [];
+  let match: RegExpExecArray | null = pattern.exec(html);
+  while (match !== null) {
+    ranges.push(match.index);
+    match = pattern.exec(html);
+  }
+  if (ranges.length === 0 || ranges[0] > 0) {
+    ranges.unshift(0);
+  }
+  ranges.push(html.length);
+  for (let i = 0; i < ranges.length - 1; i++) {
+    const segment = html.substring(ranges[i], ranges[i + 1]);
+    const text = HtmlText.stripTags(segment);
+    if (text.length > 0) {
+      texts.push(text);
+    }
+  }
+  return HtmlText.buildTextModel(texts);
 }
 
 class MarkdownBuilder {

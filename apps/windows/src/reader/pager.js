@@ -48,7 +48,14 @@
     if (!host) return;
     var message = Object.assign({ type: type }, payload || {});
     if (querySessionId && message.sessionId === undefined) message.sessionId = querySessionId;
-    host.postMessage(message, '*');
+    var targetOrigin = 'easyread://local';
+    try {
+      var refOrigin = new URL(document.referrer).origin;
+      if (refOrigin && refOrigin !== 'null') targetOrigin = refOrigin;
+    } catch (error) {
+      /* keep the canonical host origin */
+    }
+    host.postMessage(message, targetOrigin);
   }
 
   // ---------------------------------------------------------------- text index

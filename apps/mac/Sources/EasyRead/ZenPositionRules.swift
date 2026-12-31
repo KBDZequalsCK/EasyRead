@@ -21,10 +21,15 @@ struct ZenPositionResult {
 /// Pure reading-position rules from packages/spec/PROTOCOL.md §2.4.
 /// Pinned by fixtures/position-semantics.json on every client.
 enum ZenPositionRules {
-    static func positionPayload(input: [String: Any], model: ZenPositionModel?) -> ZenPositionResult? {
+    static func positionPayload(
+        input: [String: Any],
+        model: ZenPositionModel?,
+        localTextAnchor: String? = nil,
+        localTextAnchorProgress: Double? = nil
+    ) -> ZenPositionResult? {
         let format = strField(input, "format", "")
         let shownPercent = numField(input, "shownPercent", -1)
-        if format == "PDF" {
+        if format == "PDF" || format == "CBZ" {
             let pageCount = numField(input, "pageCount", 0)
             let progress = numField(input, "progress", 0)
             guard let payload = pdfPayload(progress: progress, pageCount: Int(pageCount)) else { return nil }
@@ -32,6 +37,12 @@ enum ZenPositionRules {
         }
         guard let model, model.totalLength > 0, !model.chapters.isEmpty else { return nil }
         let progress = min(max(numField(input, "progress", 0), 0), 1)
+        if let localTextAnchor, !localTextAnchor.isEmpty,
+           let localTextAnchorProgress,
+           abs(localTextAnchorProgress - progress) <= 0.01,
+           let anchored = locateByText(localTextAnchor, near: progress, model: model) {
+            return withShownPercent(shownPercent, anchored)
+        }
         let locatorText = strField(input, "locatorText", "")
         let locatorProgress = numField(input, "locatorProgress", -1)
         if !locatorText.isEmpty && locatorProgress >= 0 && abs(locatorProgress - progress) <= 0.01 {
@@ -60,7 +71,7 @@ enum ZenPositionRules {
         percent: Double,
         model: ZenPositionModel?
     ) -> Double {
-        if format == "PDF" {
+        if format == "PDF" || format == "CBZ" {
             let page = intField(entry, "readPage", -1)
             if page >= 0 && pageCount > 1 {
                 return min(max(Double(page) / Double(pageCount - 1), 0), 1)

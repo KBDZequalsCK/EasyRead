@@ -1,6 +1,74 @@
 import { ReaderSettings, SyncConfig } from '../model/LibraryModels';
 import { AppPaths } from './AppPaths';
 import { FileService } from './FileService';
+import * as Native from './NativeBridge';
+
+export const WEBDAV_PASSWORD_SECRET_KEY = 'webdav.password';
+
+export interface SecretBackend {
+  put(key: string, value: string): boolean;
+  get(key: string): string;
+  delete(key: string): boolean;
+}
+
+const nativeSecrets: SecretBackend = {
+  put: (key: string, value: string): boolean => Native.secretPut(key, value),
+  get: (key: string): string => Native.secretGet(key),
+  delete: (key: string): boolean => Native.secretDelete(key)
+};
+
+/**
+ * Decides how a password is persisted. When the Android Keystore secretPut
+ * succeeds, sync.json only gets an empty password and passwordInKeystore:true.
+ * Only if Keystore is unavailable/throws does it fall back to the legacy
+ * Base64 obfuscation in the app-private sandbox so sync keeps working.
+ */
+export function planPasswordPersistence(
+  password: string,
+  secrets: SecretBackend | null,
+  encodeFallback: (value: string) => string
+): { passwordInKeystore: boolean; storedPassword: string } {
+  if (secrets !== null) {
+    try {
+      if (password.length === 0) {
+        if (secrets.delete(WEBDAV_PASSWORD_SECRET_KEY)) {
+          return { passwordInKeystore: true, storedPassword: '' };
+        }
+      } else if (secrets.put(WEBDAV_PASSWORD_SECRET_KEY, password)) {
+        return { passwordInKeystore: true, storedPassword: '' };
+      }
+    } catch (error) {
+      // Fall through to sandboxed Base64 obfuscation below.
+    }
+  }
+  return {
+    passwordInKeystore: false,
+    storedPassword: password.length > 0 ? encodeFallback(password) : ''
+  };
+}
+
+/**
+ * Resolves password on load: Keystore first, then one-time migration of the
+ * legacy Base64 field. Returns rewriteWithoutLegacy=true only when migration
+ * or secret retrieval succeeded and the file should be rewritten cleanly.
+ */
+export function resolvePasswordOnLoad(
+  keystorePassword: string,
+  legacyEncodedPassword: string,
+  decodeLegacy: (value: string) => string
+): { password: string; rewriteWithoutLegacy: boolean } {
+  if (keystorePassword.length > 0) {
+    return {
+      password: keystorePassword,
+      rewriteWithoutLegacy: legacyEncodedPassword.length > 0
+    };
+  }
+  if (legacyEncodedPassword.length > 0) {
+    const decoded = decodeLegacy(legacyEncodedPassword);
+    return { password: decoded, rewriteWithoutLegacy: decoded.length > 0 };
+  }
+  return { password: '', rewriteWithoutLegacy: false };
+}
 
 export class SettingsStore {
   private static instance: SettingsStore | null = null;
@@ -71,8 +139,20 @@ export class SettingsStore {
         if (typeof root.deviceId === 'string') {
           sync.deviceId = root.deviceId;
         }
-        if (typeof root.password === 'string' && root.password.length > 0) {
-          sync.password = SettingsStore.decodePassword(root.password);
+        const legacyPassword = typeof root.password === 'string' ? root.password : '';
+        let keystorePassword = '';
+        try {
+          keystorePassword = Native.secretGet(WEBDAV_PASSWORD_SECRET_KEY) || '';
+        } catch (error) {
+          keystorePassword = '';
+        }
+        const resolved = resolvePasswordOnLoad(keystorePassword, legacyPassword,
+          (value: string): string => SettingsStore.decodePassword(value));
+        sync.password = resolved.password;
+        if (resolved.rewriteWithoutLegacy) {
+          // Migrates legacy Base64 into Keystore, or rewrites sync.json without
+          // a stale password once Keystore already holds the active password.
+          this.saveSync();
         }
       } catch (error) {
         // Keep defaults when the sync file is damaged.
@@ -98,10 +178,13 @@ export class SettingsStore {
 
   saveSync(): void {
     const sync = this.sync;
-    const payload = {
+    const plan = planPasswordPersistence(sync.password, nativeSecrets,
+      (value: string): string => SettingsStore.encodePassword(value));
+    const payload: Record<string, unknown> = {
       server: sync.server,
       username: sync.username,
-      password: SettingsStore.encodePassword(sync.password),
+      password: plan.storedPassword,
+      passwordInKeystore: plan.passwordInKeystore,
       autoSync: sync.autoSync,
       lastSyncAt: sync.lastSyncAt,
       deviceId: sync.deviceId
@@ -109,11 +192,15 @@ export class SettingsStore {
     FileService.writeTextAtomic(AppPaths.syncFile(), JSON.stringify(payload, null, 2));
   }
 
-  /**
-   * A Jianguoyun app password is revocable and only grants WebDAV access to
-   * its own folder; it is obfuscated here rather than treated as a system
-   * secret. The file lives in the app sandbox and never leaves the device.
-   */
+  clearPassword(): void {
+    this.sync.password = '';
+    try {
+      Native.secretDelete(WEBDAV_PASSWORD_SECRET_KEY);
+    } catch (error) {
+    }
+    this.saveSync();
+  }
+
   private static encodePassword(value: string): string {
     try {
       return btoa(unescape(encodeURIComponent(value)));

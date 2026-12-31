@@ -47,10 +47,24 @@ macOS（Swift）和 Windows（CommonJS）使用各自的原生实现。**所有�
     covers/<sha256>.<png>        # 封面
 ```
 
-`snapshotRoot` 的命名规则：`snapshots/<yyyyMMdd-HHmmss>-<短哈希>`。
+**新快照目录名规范格式**：`snapshots/<yyyyMMdd-HHmmss-SSS>-<6位小写hex>`，其中
+`yyyyMMdd-HHmmss-SSS` 是 **UTC** 时间（`SSS` 为 3 位毫秒），后缀为 6 位十六进制随机串，
+避免两台设备同一毫秒写入同一个目录互相覆盖。
 
-每次上传或下载写入**一个新快照**，从不覆盖旧快照。历史在 `manifest.json` 的
-`snapshots` 数组里保留最近 20 条。
+兼容与解析规则（黄金向量 `snapshot-names.json` 固定）：
+
+- 客户端列目录识别快照名时必须接受正则 `^\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$`
+  （即兼容旧三段名 `yyyyMMdd-HHmmss-SSS` 以及带 hex 后缀的名字），拒绝其他目录与路径。
+- 解析时间戳时只取前 19 个字符 `yyyyMMdd-HHmmss-SSS` 按 **UTC** 解析并忽略后缀；
+  必须做日历分量回读校验（拒绝 `2` 月 `29` 日非闰年、`2` 月 `31` 日、`13` 月等会被
+  `Date` 自动进位的值），且 epoch 毫秒必须为正数；非法名字解析结果为无效。
+- **选“最新快照”**：优先读顶层 `manifest.json` 的 `dataPath` 指向的快照；仅在根清单
+  404 或 `dataPath` 所指正文 404 时回退列目录。回退时在可读取且校验通过的候选中按快照
+  **正文 `createdAt` 最大**者选择（缺失或为 `0` 时退回名字解析出的时间戳，再按目录名
+  字典序大者兜底），不能盲取目录名字典序最大者——旧版本地时区目录名与并发写入顺序可能不一致。
+
+每次同步写入**一个新快照目录**，从不原地覆盖旧快照文件。历史在 `manifest.json` 的
+`snapshots` 数组里保留最近 20 条引用；未被引用的旧快照目录按 §1.4 规则回收。
 
 ### 1.2 两个根不能混用
 
@@ -83,6 +97,22 @@ macOS（Swift）和 Windows（CommonJS）使用各自的原生实现。**所有�
 地址必须被拒绝——服务器地址里带的就是账号密码。
 
 ---
+
+### 1.4 历史快照目录回收（GC）
+
+只增不减的 `snapshots/<stamp>/` 目录会在用户 WebDAV 上无限累积。四端统一按以下安全规则回收：
+
+- 时机：在顶层根 `manifest.json` **条件提交成功之后** best-effort 执行。单个目录删除失败或
+  整个 GC 失败都不得让已经提交成功的同步报错。
+- 保护集合：本次提交的根 `manifest.json` 中 `snapshots` 数组全部 `snapshotRoot` 的目录名，
+  加上顶层 `snapshotRoot` 目录名与本次刚写入的快照目录名。
+- 候选条件：目录名通过上面的快照名与日历校验，**不在保护集合中**，且按名字 UTC 时间戳计算
+  的年龄 **大于等于 7 天**（7 天安全期防止其他设备正在回读刚写的快照，或 412 重试刚留下的孤儿目录）。
+- 删除方式：使用**专用的快照集合删除**方法，只对 `DELETE snapshots/<合法快照名>/`（带尾斜杠的
+  collection 路径）发请求；`name` 必须是裸目录名（拒绝 `/`、`..`、非 hex 后缀、查询串等）。
+  **不得放宽 `objects/` 文件删除接口（`deleteObject`）只允许 `objects/` 前缀的白名单**。
+- 边界：历史快照 GC 只清理快照清单目录，**绝不删除 `objects/` 下的书籍原始文件**；书籍原始文件
+  只按 §4.4 的显式云端删除与引用规则删除。
 
 ## 2. 快照正文 `readerzen.json`
 
@@ -187,7 +217,8 @@ macOS（Swift）和 Windows（CommonJS）使用各自的原生实现。**所有�
 
 - **`progress` 的线上类型**：写入端一律写**数字字符串**（如 `"42.5"`、`"10.0"`，数值等价；负零写 `"0"`），
   读取端必须同时接受数字字符串和 JSON number，并按 §2.4 下面的数值规则使用。
-- **PDF**：
+- **PDF 与 CBZ（页码模式）**：PDF 用 PDF 页数；CBZ（漫画）用漫画总页数作为 `pageCount`
+  （本端从已持久化的页数/漫画会话/目录索引获取），两者共用同一组页码换算向量。规则如下（PDF 与 CBZ 相同）：
   - 本地位置用线性页比例表示：`fraction = readPage / (pageCount - 1)`（0 基页码，钳制到 `[0, 1]`）。
   - 写入快照：仅当 `pageCount > 1` 时生成 payload；`readPage = round(clamp(fraction, 0, 1) * (pageCount - 1))`，
     `progress = String((readPage + 1) / pageCount * 100)`。
@@ -308,24 +339,52 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 
 ## 4. 同步语义
 
-### 4.1 上传
+### 4.1 上传与并发安全发布
 
-1. 收集本地书籍，计算内容哈希，缺的书上传到 `objects/books/`；
-2. 写一个新的 `readerzen.json` 快照；
-3. 写该快照的 `manifest.json`；
-4. 写顶层 `manifest.json`，指向新快照。
+1. 收集本地书籍，计算内容哈希（墓碑命中与已删除对象不得作为新候选重传复活），缺的书上传到
+   `objects/books/`。
+2. 读取顶层 `manifest.json`（含 ETag）与其指向的最新快照。若最新快照相对本次同步开始时的
+   基线快照 `base` 已变化（首次发布前或 412 冲突后），做**三方 rebase**：`base` = 基线快照，
+   `desired` = 本机本次计算后的目标 `files`/`tombstones`，`latest` = 刚读到的最新远端：
+   - 以稳定身份键（优先 `objectID`，缺失时退化 `objects/` 路径、`sha256+fileType` 等）对齐条目；
+   - **远端新增而基线与本地目标都没有的条目必须保留**（不能因为本机书架视图不同丢掉另一台设备刚传的书）；
+   - 本地在 `base → desired` 间**未改动**的条目采用远端 `latest` 版本；本地**改动过**的条目采用本机改动；
+   - **删除优先**：`isRemove != 0` 或按 §4.3 时间戳规则被 `tombstones` 判死的条目，不能被本机的
+     进度修改顶回存活状态（除非满足时间戳规则的新建/重建 `updatedAt > deletedAt`）；
+   - `tombstones` 用 `mergeTombstones` 合并基线、本地与远端的列表取并集，非 `file` 类型记录按内容去重后原样保留。
+3. 每一轮发布尝试都基于**本轮 rebase 后的最终内容**写入新的快照目录 `snapshots/<name>/` 下的
+   `readerzen.json` 与该目录的 `manifest.json`。注意顺序：**先确定 rebase 结果再上传快照正文**，
+   保证 manifest 的 `dataSha256`/`dataSize` 与本轮最终上传的快照正文规范载荷严格一致，不能先传正文再改内容。
+4. 写顶层 `manifest.json` 必须带**条件请求头**：
+   - 读到根清单且返回了非空 ETag → `If-Match: <etag>`；
+   - 根清单 404 不存在 → `If-None-Match: *`；
+   - 收到 HTTP `412 Precondition Failed` 时，回到第 2 步
+     重读最新清单与正文、重新 rebase 后重试，最多 4 次尝试（退避等待），仍冲突则抛出明确冲突错误，
+     **不得降级为无条件覆盖写**。
+5. 根清单提交成功后按 §1.4 做历史快照目录回收。
 
-**每一步都写新快照，绝不覆盖旧快照。**
+**服务端不提供 ETag 的降级策略**：Windows 要求服务端必须支持 ETag 条件发布，缺少 ETag 时拒绝发布并给出
+明确错误；HarmonyOS / Android / macOS 在根清单返回 200 但缺 ETag 时，允许在普通 PUT 前**立即再读一次
+根清单与快照做一次合并**缩短读改写窗口后写入，并在同步结果警告中注明当前服务无 ETag 并发保护。
+
+传输层必须把响应头（至少 `etag`、`retry-after`）和自定义条件头（`If-Match`、`If-None-Match`）原样透传，
+并把 `412`/`409` 作为普通响应状态码交给协议层判断，不能当网络异常吞掉或重试。
 
 ### 4.2 下载
 
-1. 读顶层 `manifest.json`，拿到 `dataPath`；
-2. 读 `dataPath` 指向的 `readerzen.json`；
-3. 按第 3 节重算规范载荷，校验 `dataSha256` 和 `dataSize`；
-4. 按需下载书籍文件。
+1. 读顶层 `manifest.json`，拿到 `dataPath`（根清单必须是合法 JSON 对象）；
+2. 读 `dataPath` 指向的 `readerzen.json`，严格解析 JSON（拒绝截断/非法语法/尾随垃圾）并要求
+   顶层 `files` 是数组；
+3. 按第 3 节重算规范载荷：当 `manifest.json` 提供非空 `dataSha256` 或非零 `dataSize` 时，**必须**
+   逐项核对 `dataSha256` 与 `dataSize`（旧清单两个字段都缺时允许仅做严格 JSON 与结构校验）；
+   **任一不匹配、哈希校验失败或 JSON 非法都必须抛错中止**，绝不能回退去读另一个旧目录快照当作
+   “最新快照”，更不能把残缺 JSON 当成“少了若干本书的快照”继续合并；
+4. 按需下载书籍文件（跳过 `isRemove` 与命中 `tombstones` 的条目）。
 
-`manifest.json` 返回 404 表示**云端书库为空**，这是一个正常状态，不是错误。
-其他错误码要当错误处理。
+仅当根 `manifest.json` 返回 404 或 `dataPath` 指向的正文返回 404 时，允许回退扫描
+`snapshots/` 目录，按 §1.1 规则选出 `createdAt` 最大且通过该快照自身 `manifest.json`（若有）哈希
+校验的候选。根清单与回退目录都不存在表示**云端书库为空**，这是正常状态，不是错误；
+其他 HTTP 错误码或 JSON/哈希校验错误都要当错误处理。
 
 ### 4.3 合并
 
@@ -346,11 +405,14 @@ Windows 的 `webdav` 来源；从本机文件夹导入的书即使内容相同�
 
 **缺失条目的清理（vanished sweep）必须有防误删护栏**，不能简单地「不在快照里就删」：
 
-- 空快照、或者没有任何一个本机云端记录还出现在快照里的**外来快照**（例如刚切换了 layout），
-  绝不允许据此清空书架。客户端要求至少一个本机云端身份仍在快照中出现（锚定），或快照非空且只清理
-  云端缓存路径下的书。
-- 只清理云端来源的镜像记录。Windows 还要求该书至少一次被确认出现在云端（`cloudSeenAt`），
-  保证刚导入但上传尚未写进 manifest 的书不会被误删。`isRemove` 非零的墓碑记录优先于缺失清理执行。
+- 非空快照只是必要条件之一，还必须满足**本机云端身份锚定**：至少一个本机既有云端来源记录
+  （`objectID` 或可靠身份匹配）仍出现在快照的 `files` 里，才允许把「快照里消失的本机云端镜像书」
+  判为云端已删除。空快照、或没有任何一个本机云端身份命中的**外来快照**（例如刚切换了 layout、
+  或被截断成了完全另一批书），绝不允许据此清理书架。
+- 只清理云端来源的镜像记录：HarmonyOS/Android/macOS 进一步限定只清理云端缓存目录下的镜像文件
+  （`objects` 镜像缓存路径），Windows 还要求该书至少一次被确认出现在云端（`cloudSeenAt`），
+  保证刚导入但上传尚未写进 manifest 的本机文件不会被误删。`isRemove` 非零与顶层 `tombstones`
+  的精确删除判定优先于缺失清理执行（见下一条，不受锚定与非空 `files` 限制）。
 - 墓碑数组本身不受上述「非空 files」限制：只要 `tombstones` 记录有效且满足时间戳规则，就可以删除对应云端书架书。
 
 **阅读进度冲突合并**（纯位置换算见 §2.4）：
@@ -396,6 +458,20 @@ Windows 的 `webdav` 来源；从本机文件夹导入的书即使内容相同�
 
 只有「从云端删除」才会写墓碑并删云端文件。
 
+
+### 4.6 跨端同步格式矩阵
+
+四端共享同一组 WebDAV 可同步扩展名（唯一契约向量 `fixtures/sync-formats.json`）：
+
+`txt`、`epub`、`pdf`、`mobi`、`azw`、`azw3`、`fb2`、`cbz`、`rtf`、`docx`、`md`、`markdown`
+
+其中 `md` 与 `markdown` 都表示 Markdown（core 的 `BookFormats.fromExtension` 统一归一为 `MD`）。
+各端的上传候选过滤与下载过滤必须引用**同一份格式数据源**，不得出现“本端能上传但另一端下载白名单
+不含该格式”或反之的分裂。未内置纯文本章节模型（或暂未生成文本模型）的格式允许进度回退到百分比
+换算；PDF 与 CBZ 走 §2.4 的页码模式。
+
+---
+
 ---
 
 ## 5. 兼容性
@@ -415,12 +491,14 @@ Windows 的 `webdav` 来源；从本机文件夹导入的书即使内容相同�
 | 文件 | 覆盖内容 |
 |---|---|
 | `webdav-roots.json` | 服务器地址归一化、layout 选择、两个根的区分 |
-| `canonical-payload.json` | 规范序列化的输入与期望输出 |
+| `canonical-payload.json` / `canonical-payload-strip-createdat.json` | 规范序列化的输入、期望输出与 `createdAt` 剥离对照 |
 | `snapshot-structure.json` | 快照正文的结构与字段语义 |
 | `manifest-structure.json` | manifest 字段与校验和关系 |
 | `deletion-semantics.json` | 删除语义：哪些云端文件可以删、哪些必须留 |
-| `position-semantics.json` | 进度换算语义（§2.4）：PDF 页码与百分比、文本章节加权百分比、`readText` 锚点、邻居章节搜索 |
+| `position-semantics.json` | 进度换算语义（§2.4）：PDF 与 CBZ 页码、`MD`/文本章节加权百分比、`readText` 锚点、邻居章节搜索 |
 | `tombstone-semantics.json` | `tombstones` 数组语义（§2.3、§4.3）：收集去重、`isTombstoned` 时间戳判定、并发合并与追加 |
+| `snapshot-names.json` | 快照目录命名规范格式、UTC 时间解析、日历回读拒绝非法日期（§1.1） |
+| `sync-formats.json` | 四端 WebDAV 可同步扩展名唯一集合（§4.6） |
 
 各端的协议测试**必须**读这些向量。端上的实现如果和向量不一致，就是实现错了，
 不是向量错了。

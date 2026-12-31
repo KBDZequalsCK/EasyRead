@@ -1,5 +1,6 @@
 import { AssetBlob, ChapterLink, RenderedBook } from './BookTypes';
 import { HtmlText } from './HtmlText';
+import { HtmlSanitizer } from './HtmlSanitizer';
 
 /** FB2 内嵌图片的原始数据。 */
 class Fb2Binary {
@@ -167,7 +168,7 @@ class Fb2Builder {
       this.scan(body, 0);
     }
 
-    book.html = this.html.join('');
+    book.html = HtmlSanitizer.sanitizeBody(this.html.join(''));
     book.css = FB2_CSS;
     book.assets = this.assets;
     book.textModel = HtmlText.buildTextModel(this.collectSectionTexts());

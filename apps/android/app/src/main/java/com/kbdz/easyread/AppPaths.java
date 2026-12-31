@@ -44,6 +44,7 @@ final class AppPaths {
                 cache(context, "Covers"),
                 cache(context, "Comic"),
                 cache(context, "Pdf"),
+                cache(context, "Models"),
                 cache(context, "Tmp")
         };
         for (File dir : dirs) {

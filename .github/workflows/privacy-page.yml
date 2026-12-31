@@ -29,8 +29,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Generate the page
-        run: node docs/build-privacy-page.mjs
+      - name: Generate and verify all policy outputs
+        run: |
+          node docs/build-privacy-page.mjs
+          node docs/build-privacy-resources.mjs
+          git diff --exit-code docs/privacy/index.html apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets apps/windows/src/js/privacy-policy.generated.js apps/android/web/src/services/PrivacyPolicyData.generated.ts apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

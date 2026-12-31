@@ -1,5 +1,6 @@
 import { LibraryBook } from '../model/LibraryModels';
 import { BookFormats, JsonCodec, JsonKind, JsonNode } from 'easyread_core';
+import { chooseLibraryRecovery, isValidLibraryJson, shouldPreserveCorruptInBak } from '../model/LibraryRecovery';
 import { AppPaths, FileService } from './FileService';
 export { BookFormats } from 'easyread_core';
 
@@ -17,7 +18,11 @@ export class LibraryStore {
   /** Picker URI of the folder linked to the local shelf, if any. */
   localFolderUri: string = '';
   localFolderName: string = '';
+  /** Non-empty when load recovered from damage; surfaced once by the UI. */
+  loadWarning: string = '';
   private loaded: boolean = false;
+  /** Blocks background/automatic writes after a corrupt load until a real user change. */
+  private saveBlocked: boolean = false;
   private saveTimer: number = -1;
 
   static shared(): LibraryStore {
@@ -34,44 +39,85 @@ export class LibraryStore {
     this.activeSource = 'local';
     this.localFolderUri = '';
     this.localFolderName = '';
-    this.loaded = true;
-    if (!FileService.exists(AppPaths.libraryFile())) {
-      return;
+    this.loadWarning = '';
+    this.saveBlocked = false;
+    if (this.saveTimer >= 0) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = -1;
     }
-    let raw = '';
-    try {
-      raw = FileService.readText(AppPaths.libraryFile());
-      const root = JsonCodec.parse(raw);
-      const last = root.get('lastOpenedId');
-      this.lastOpenedId = last !== null ? last.asString() : '';
-      const resume = root.get('resumeReaderOnLaunch');
-      this.resumeReaderOnLaunch = resume !== null ? resume.asBool(false) : false;
-      const source = root.get('activeSource');
-      if (source !== null) {
-        this.activeSource = source.asString('local');
-      }
-      const folderUri = root.get('localFolderUri');
-      this.localFolderUri = folderUri !== null ? folderUri.asString() : '';
-      const folderName = root.get('localFolderName');
-      this.localFolderName = folderName !== null ? folderName.asString() : '';
-      const list = root.get('books');
-      if (list === null || list.kind !== JsonKind.ARRAY) {
-        return;
-      }
-      for (let i = 0; i < list.arrayValue.length; i++) {
-        const book = LibraryStore.bookFromJson(list.arrayValue[i]);
-        if (book !== null) {
-          this.books.push(book);
-        }
-      }
-    } catch (error) {
-      // A damaged library file must not stop the app from starting; the
-      // original is kept beside the fresh one so it can be inspected.
+    this.loaded = false;
+
+    const path = AppPaths.libraryFile();
+    const backupPath = path + '.bak';
+    const primaryExists = FileService.exists(path);
+    let primaryRaw: string | null = null;
+    if (primaryExists) {
       try {
-        if (raw.length > 0) {
-          FileService.writeText(AppPaths.libraryFile() + '.broken', raw);
+        primaryRaw = FileService.readText(path);
+      } catch (error) {
+        primaryRaw = '';
+      }
+    }
+    let backupRaw: string | null = null;
+    if (FileService.exists(backupPath)) {
+      try {
+        backupRaw = FileService.readText(backupPath);
+      } catch (error) {
+        backupRaw = null;
+      }
+    }
+
+    const plan = chooseLibraryRecovery(primaryRaw, backupRaw);
+    if (plan.preserveCorruptPrimary && primaryRaw !== null) {
+      const stamp = Date.now();
+      try {
+        // Keep an immutable forensic copy before touching anything else.
+        FileService.writeTextAtomic(path + '.corrupt-' + stamp, primaryRaw);
+        if (shouldPreserveCorruptInBak(backupRaw)) {
+          FileService.writeTextAtomic(backupPath, primaryRaw);
         }
-      } catch (inner) {
+      } catch (error) {
+      }
+      this.saveBlocked = true;
+    }
+    this.loadWarning = plan.warning;
+
+    if (plan.raw.length > 0) {
+      try {
+        this.applyJson(plan.raw);
+      } catch (error) {
+        this.books = [];
+        this.saveBlocked = true;
+        if (this.loadWarning.length === 0) {
+          this.loadWarning = '书库文件损坏，已保留备份';
+        }
+      }
+    }
+    this.loaded = true;
+  }
+
+  private applyJson(raw: string): void {
+    const root = JsonCodec.parse(raw);
+    const books = root.get('books');
+    if (root.kind !== JsonKind.OBJECT || books === null || books.kind !== JsonKind.ARRAY) {
+      throw new Error('书库 JSON 缺少 books 数组');
+    }
+    const last = root.get('lastOpenedId');
+    this.lastOpenedId = last !== null ? last.asString() : '';
+    const resume = root.get('resumeReaderOnLaunch');
+    this.resumeReaderOnLaunch = resume !== null ? resume.asBool(false) : false;
+    const source = root.get('activeSource');
+    if (source !== null) {
+      this.activeSource = source.asString('local');
+    }
+    const folderUri = root.get('localFolderUri');
+    this.localFolderUri = folderUri !== null ? folderUri.asString() : '';
+    const folderName = root.get('localFolderName');
+    this.localFolderName = folderName !== null ? folderName.asString() : '';
+    for (let i = 0; i < books.arrayValue.length; i++) {
+      const book = LibraryStore.bookFromJson(books.arrayValue[i]);
+      if (book !== null) {
+        this.books.push(book);
       }
     }
   }
@@ -166,14 +212,32 @@ export class LibraryStore {
   }
 
   saveNow(): void {
-    if (!this.loaded) {
+    if (!this.loaded || this.saveBlocked) {
       return;
     }
-    FileService.writeTextAtomic(AppPaths.libraryFile(), this.toJson());
+    const path = AppPaths.libraryFile();
+    const backupPath = path + '.bak';
+    if (FileService.exists(path)) {
+      try {
+        // Only roll a valid primary into .bak so a broken file never replaces
+        // a known-good backup.
+        const previous = FileService.readText(path);
+        if (isValidLibraryJson(previous)) {
+          FileService.copyFile(path, backupPath);
+        }
+      } catch (error) {
+      }
+    }
+    FileService.writeTextAtomic(path, this.toJson());
+    this.loadWarning = '';
+  }
+
+  private allowUserSave(): void {
+    this.saveBlocked = false;
   }
 
   scheduleSave(): void {
-    if (!this.loaded) {
+    if (!this.loaded || this.saveBlocked) {
       return;
     }
     if (this.saveTimer >= 0) {
@@ -212,6 +276,7 @@ export class LibraryStore {
   }
 
   add(book: LibraryBook): void {
+    this.allowUserSave();
     for (let i = 0; i < this.books.length; i++) {
       if (this.books[i].path === book.path) {
         this.books[i] = book;
@@ -224,6 +289,7 @@ export class LibraryStore {
   }
 
   remove(id: string): void {
+    this.allowUserSave();
     const next: LibraryBook[] = [];
     for (let i = 0; i < this.books.length; i++) {
       if (this.books[i].id !== id) {
@@ -266,6 +332,7 @@ export class LibraryStore {
     }
     book.progressUpdatedAt = Date.now();
     if (settled) {
+      this.allowUserSave();
       this.scheduleSave();
     }
   }
@@ -276,6 +343,7 @@ export class LibraryStore {
     if (book === null) {
       return;
     }
+    this.allowUserSave();
     book.progress = progress;
     book.textProgress = textProgress;
     book.locatorText = locatorText;

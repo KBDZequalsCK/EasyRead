@@ -1,0 +1,23 @@
+{
+  "description": "Book file extensions synced across clients; MD and markdown both map to Markdown.",
+  "extensions": [
+    "txt",
+    "epub",
+    "pdf",
+    "mobi",
+    "azw",
+    "azw3",
+    "fb2",
+    "cbz",
+    "rtf",
+    "docx",
+    "md",
+    "markdown"
+  ],
+  "unsupportedExamples": [
+    "chm",
+    "djvu",
+    "exe",
+    "mobi9"
+  ]
+}

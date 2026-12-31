@@ -1,5 +1,6 @@
 import { ChapterLink, RenderedBook } from './BookTypes';
 import { HtmlText } from './HtmlText';
+import { HtmlSanitizer } from './HtmlSanitizer';
 import { TextCodec } from './Bytes';
 
 /**
@@ -125,7 +126,7 @@ class RtfParser {
     this.finishParagraph();
     this.flushChapterText();
 
-    book.html = this.html;
+    book.html = HtmlSanitizer.sanitizeBody(this.html);
     book.chapters = this.chapterLinks;
     book.textModel = HtmlText.buildTextModel(this.chapterTexts);
     for (let i = 0; i < this.chapterLinks.length; i++) {

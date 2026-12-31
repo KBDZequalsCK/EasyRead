@@ -1,4 +1,5 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 
 export class HashService {
@@ -22,6 +23,27 @@ export class HashService {
 
   static async sha256Text(text: string): Promise<string> {
     return HashService.sha256(new util.TextEncoder().encodeInto(text));
+  }
+
+  /** Fallback when taskpool is unavailable: still streams bounded chunks, never whole files. */
+  static async sha256FileLocal(path: string): Promise<string> {
+    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    try {
+      const md = cryptoFramework.createMd('SHA256');
+      const buffer = new ArrayBuffer(1024 * 1024);
+      while (true) {
+        const read = fs.readSync(file.fd, buffer);
+        if (read <= 0) {
+          break;
+        }
+        const blob: cryptoFramework.DataBlob = { data: new Uint8Array(buffer, 0, read) };
+        await md.update(blob);
+      }
+      const digest = await md.digest();
+      return HashService.toHex(digest.data);
+    } finally {
+      fs.closeSync(file.fd);
+    }
   }
 
   static toHex(bytes: Uint8Array): string {

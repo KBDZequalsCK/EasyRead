@@ -5,8 +5,10 @@ import { picker } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { pdfService, pdfViewManager, PdfView } from '@kit.PDFKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { JsonCodec, JsonNode, TextModel, ZenTextLocator } from 'easyread_core';
+import { JsonCodec, JsonNode, TextModel } from 'easyread_core';
 import { LibraryBook, BookmarkItem, ReaderChapter, ReaderSettings, ReaderProgress } from '../model/LibraryModels';
+import { cloudPageIndex, cloudPercentToCharacterProgress, characterProgressToCloudPercent, shouldApplyCloudPosition } from '../model/SyncProgressRules';
+import { ArrayListDataSource } from '../model/ListDataSource';
 import { BookSource, SyncProvider, SyncNamespace } from '../model/LibraryModels';
 import { LibraryStore } from '../service/LibraryStore';
 import { FolderService } from '../service/FolderService';
@@ -146,9 +148,7 @@ struct Index {
   private zenModel: TextModel | null = null;
   private comicIndex: number = 0;
   private comicPageCount: number = 0;
-  private lastProgressWrite: number = 0;
   private autoSyncTimer: number = -1;
-  private suppressFlushOnce: boolean = false;
   private lastRecordedProgress: number = -1;
   private pdfListenersRegistered: boolean = false;
   private openGuardTimer: number = -1;
@@ -159,6 +159,20 @@ struct Index {
   private windowStartOffset: number = 0;
   private windowEndOffset: number = 0;
   private windowBusy: boolean = false;
+  private shelfDataSource: ArrayListDataSource<LibraryBook> = new ArrayListDataSource<LibraryBook>();
+  private tocDataSource: ArrayListDataSource<TocRow> = new ArrayListDataSource<TocRow>();
+  private bookmarkDataSource: ArrayListDataSource<BookmarkItem> = new ArrayListDataSource<BookmarkItem>();
+  private noteDataSource: ArrayListDataSource<BookmarkItem> = new ArrayListDataSource<BookmarkItem>();
+  private visibleCache: LibraryBook[] = [];
+  private zenModelResolved: boolean = false;
+  private cloudJumpInFlight: boolean = false;
+  private cloudJumpPosition: number = -1;
+  private cloudJumpPageIndex: number = -1;
+  private cloudJumpStartedAt: number = 0;
+  private cloudJumpTimer: number = -1;
+  private pendingCloudProgress: number = -1;
+  private pendingCloudLocator: string = '';
+  private syncCancelRequested: boolean = false;
   /**
    * Which book the mounted HTML reader currently holds. Returning to the
    * shelf leaves that page alive behind it; reopening the same book reuses
@@ -193,6 +207,7 @@ struct Index {
     }
     this.initialized = true;
     LibraryStore.shared().load();
+    const libraryWarning = LibraryStore.shared().loadWarning;
     SettingsStore.shared().load();
     BookmarkStore.shared().load();
     this.activeSource = LibraryStore.shared().activeSource;
@@ -226,6 +241,11 @@ struct Index {
     this.registerPdfListeners();
     this.applySystemBars();
     this.refreshBooks();
+    if (libraryWarning.length > 0) {
+      setTimeout((): void => {
+        promptAction.showToast({ message: libraryWarning });
+      }, 300);
+    }
     this.prepareResumeCover();
     this.restoreLastBook();
     this.maybeAutoSync();
@@ -246,6 +266,7 @@ struct Index {
       clearTimeout(this.resumeTimer);
       this.resumeTimer = -1;
     }
+    this.clearCloudJumpTracking();
     this.flushPosition();
   }
 
@@ -495,7 +516,12 @@ struct Index {
       this.currentPage = page;
       this.totalPages = Math.max(this.pdfCount, this.totalPages);
       const progress = this.pdfCount > 1 ? index / (this.pdfCount - 1) : 0;
-      this.recordPosition(progress, page, this.pdfCount, '第 ' + page + ' 页');
+      let fromCloud = false;
+      if (this.cloudJumpInFlight) {
+        fromCloud = this.cloudJumpPageIndex < 0 || index === this.cloudJumpPageIndex;
+        this.clearCloudJumpTracking();
+      }
+      this.recordPosition(progress, page, this.pdfCount, '第 ' + page + ' 页', fromCloud);
     });
   }
 
@@ -563,6 +589,7 @@ struct Index {
       return a.title < b.title ? -1 : 1;
     });
     this.books = list;
+    this.refreshVisibleBooks();
     this.localBookCount = this.sourceCount(BookSource.LOCAL);
     this.cloudBookCount = this.sourceCount(BookSource.WEBDAV);
     this.refreshBookmarks();
@@ -616,9 +643,14 @@ struct Index {
    * past the edge of the current window and when a TOC/bookmark target lives
    * outside it. The WebView reloads a small document instead of the whole book.
    */
-  private loadWindow(progress: number, direction: string, locator: string): void {
+  private loadWindow(progress: number, direction: string, locator: string,
+    fromCloud: boolean = false): void {
     if (this.currentBook === null || this.readerKind !== 'html' || this.windowBusy) {
       return;
+    }
+    if (!fromCloud) {
+      this.clearPendingCloudJump();
+      this.clearCloudJumpTracking();
     }
     this.windowBusy = true;
     this.loading = true;
@@ -642,7 +674,11 @@ struct Index {
     this.webUrl = doc.url;
     // A mounted Web component ignores changes to `src` on this device build,
     // so navigate explicitly while it stays alive behind the loading veil.
-    this.adoptWindowPosition(doc.targetProgress);
+    if (fromCloud) {
+      this.adoptCloudUiPosition(doc.targetProgress, locator, false);
+    } else {
+      this.adoptWindowPosition(doc.targetProgress);
+    }
     this.webController.loadUrl(doc.url);
     this.armOpenGuard(this.currentBook.id);
   }
@@ -656,6 +692,8 @@ struct Index {
     if (this.currentBook === null || this.readerKind !== 'html' || this.windowBusy) {
       return;
     }
+    this.clearPendingCloudJump();
+    this.clearCloudJumpTracking();
     this.windowBusy = true;
     this.loading = true;
     const started = Date.now();
@@ -707,6 +745,119 @@ struct Index {
     LibraryStore.shared().flush();
   }
 
+  /** Updates screen state for an engine-applied cloud position without changing progressUpdatedAt. */
+  private adoptCloudUiPosition(target: number, locator: string, updateBridge: boolean = true): void {
+    const book = this.currentBook;
+    if (book === null) {
+      return;
+    }
+    const clamped = Math.min(Math.max(target, 0), 1);
+    this.progress = clamped;
+    this.lastRecordedProgress = clamped;
+    this.currentSnippet = locator;
+    book.progress = clamped;
+    book.textProgress = clamped;
+    this.shownProgress = book.source === BookSource.WEBDAV && book.zenProgress >= 0
+      ? book.zenProgress : this.canonicalPercent(clamped, locator);
+    if (updateBridge) {
+      this.refreshBridgeConfig();
+    }
+    this.notifyShelfBook(book);
+  }
+
+  private markCloudJump(target: number): void {
+    this.clearCloudJumpTracking();
+    this.cloudJumpInFlight = true;
+    this.cloudJumpPosition = target;
+    this.cloudJumpStartedAt = Date.now();
+    this.cloudJumpTimer = setTimeout((): void => {
+      this.cloudJumpTimer = -1;
+      this.clearPendingCloudJump();
+      this.clearCloudJumpTracking();
+    }, 8000);
+  }
+
+  private clearCloudJumpTracking(): void {
+    this.cloudJumpInFlight = false;
+    this.cloudJumpPosition = -1;
+    this.cloudJumpPageIndex = -1;
+    if (this.cloudJumpTimer >= 0) {
+      clearTimeout(this.cloudJumpTimer);
+      this.cloudJumpTimer = -1;
+    }
+  }
+
+  private clearPendingCloudJump(): void {
+    this.pendingCloudProgress = -1;
+    this.pendingCloudLocator = '';
+  }
+
+  private applyCloudPositionToOpenReader(target: number, locator: string): void {
+    const book = this.currentBook;
+    if (book === null) {
+      return;
+    }
+    const clamped = Math.min(Math.max(target, 0), 1);
+    this.clearPendingCloudJump();
+    if (this.readerKind === 'html') {
+      this.markCloudJump(clamped);
+      this.adoptCloudUiPosition(clamped, locator, true);
+      if (this.windowBusy || this.loading) {
+        this.pendingCloudProgress = clamped;
+        this.pendingCloudLocator = locator;
+        return;
+      }
+      this.runHtmlCloudJumpNow(clamped, locator);
+    } else if (this.readerKind === 'pdf') {
+      this.markCloudJump(clamped);
+      const pages = this.pdfCount > 0 ? this.pdfCount : this.totalPages;
+      if (pages > 0) {
+        const pageIndex = cloudPageIndex(clamped, pages);
+        this.cloudJumpPageIndex = pageIndex;
+        if (this.pdfLoaded && this.pdfReady) {
+          this.pdfController.goToPage(pageIndex);
+        }
+        this.currentPage = pageIndex + 1;
+        this.totalPages = pages;
+      }
+      this.adoptCloudUiPosition(clamped, '', true);
+    } else if (this.readerKind === 'comic') {
+      const pages = this.comicPageCount > 0 ? this.comicPageCount : book.pageCount;
+      if (pages > 0) {
+        this.comicPageCount = pages;
+        this.showComicPage(cloudPageIndex(clamped, pages), true);
+      }
+      this.adoptCloudUiPosition(clamped, locator, true);
+    }
+  }
+
+  private runHtmlCloudJumpNow(target: number, locator: string): void {
+    if (this.jumpInsideWindow(target)) {
+      if (locator.length > 0) {
+        this.runJs('window.easyreadPager && window.easyreadPager.goToAnchor(\'\',' +
+          JSON.stringify(locator) + ',' + target + ')');
+      } else {
+        this.runJs('window.easyreadPager && window.easyreadPager.goToProgress(' + target + ')');
+      }
+    } else {
+      this.loadWindow(target, 'start', locator, true);
+    }
+  }
+
+  private runPendingCloudJump(): void {
+    if (this.pendingCloudProgress < 0 || this.currentBook === null || this.readerKind !== 'html') {
+      return;
+    }
+    const target = this.pendingCloudProgress;
+    const locator = this.pendingCloudLocator;
+    this.clearPendingCloudJump();
+    if (this.cloudJumpPosition >= 0) {
+      this.markCloudJump(target);
+    }
+    this.adoptCloudUiPosition(target, locator, true);
+    this.runHtmlCloudJumpNow(target, locator);
+  }
+
   private jumpInsideWindow(progress: number): boolean {
     return progress >= this.windowBase - 0.000001 &&
       progress <= this.windowBase + this.windowSpan + 0.000001;
@@ -738,22 +889,69 @@ struct Index {
     } else {
       this.bookmarks = [];
     }
+    this.bookmarkDataSource.setItems(this.bookmarks);
+    const notes: BookmarkItem[] = [];
+    for (let i = 0; i < this.bookmarks.length; i++) {
+      if (this.bookmarks[i].note.length > 0) {
+        notes.push(this.bookmarks[i]);
+      }
+    }
+    this.noteDataSource.setItems(notes);
   }
 
-  private visibleBooks(): LibraryBook[] {
+  private refreshVisibleBooks(): void {
     const query = this.shelfQuery.trim().toLowerCase();
-    if (query.length === 0) {
-      return this.books;
-    }
     const result: LibraryBook[] = [];
     for (let i = 0; i < this.books.length; i++) {
       const book = this.books[i];
-      if (book.title.toLowerCase().indexOf(query) >= 0 ||
+      if (query.length === 0 || book.title.toLowerCase().indexOf(query) >= 0 ||
         book.author.toLowerCase().indexOf(query) >= 0) {
         result.push(book);
       }
     }
-    return result;
+    this.visibleCache = result;
+    const rows: LibraryBook[] = [];
+    for (let i = 0; i < result.length; i++) {
+      rows.push(this.bookSnapshot(result[i]));
+    }
+    this.shelfDataSource.setItems(rows);
+  }
+
+  private bookSnapshot(book: LibraryBook): LibraryBook {
+    const copy = new LibraryBook();
+    copy.id = book.id;
+    copy.title = book.title;
+    copy.author = book.author;
+    copy.format = book.format;
+    copy.path = book.path;
+    copy.size = book.size;
+    copy.source = book.source;
+    copy.addedAt = book.addedAt;
+    copy.progress = book.progress;
+    copy.textProgress = book.textProgress;
+    copy.progressUpdatedAt = book.progressUpdatedAt;
+    copy.locatorText = book.locatorText;
+    copy.locatorProgress = book.locatorProgress;
+    copy.coverPath = book.coverPath;
+    copy.pageCount = book.pageCount;
+    copy.objectID = book.objectID;
+    copy.metadataEdited = book.metadataEdited;
+    copy.zenProgress = book.zenProgress;
+    return copy;
+  }
+
+  private notifyShelfBook(book: LibraryBook): void {
+    for (let i = 0; i < this.shelfDataSource.totalCount(); i++) {
+      const row = this.shelfDataSource.getData(i);
+      if (row !== undefined && row.id === book.id) {
+        this.shelfDataSource.updateAt(i, this.bookSnapshot(book));
+        return;
+      }
+    }
+  }
+
+  private visibleBooks(): LibraryBook[] {
+    return this.visibleCache;
   }
 
   private sourceCount(source: string): number {
@@ -830,6 +1028,9 @@ struct Index {
     this.pdfOutlineBookId = '';
     this.pdfOutlineRequested = false;
     this.zenModel = null;
+    this.zenModelResolved = false;
+    this.clearPendingCloudJump();
+    this.clearCloudJumpTracking();
     if (this.readerKind === 'pdf' && this.pdfLoaded) {
       this.pdfController.releaseDocument();
       this.pdfLoaded = false;
@@ -855,7 +1056,7 @@ struct Index {
       this.currentPage = 1;
       this.totalPages = 0;
     }
-    this.bookmarks = BookmarkStore.shared().forBook(book.id);
+    this.refreshBookmarks();
     this.searchOpen = false;
     this.searchCount = 0;
     this.searchQuery = '';
@@ -876,9 +1077,10 @@ struct Index {
       // and goToProgress asks the host for a new window when that happens.
       if (book.source === BookSource.WEBDAV) {
         this.zenModel = BookService.shared().peekTextModel(book);
+        this.zenModelResolved = this.zenModel !== null;
       }
       const warmLocator = book.locatorText;
-      this.books = this.books.slice();
+      this.notifyShelfBook(book);
       setTimeout((): void => {
         if (this.currentBookId !== book.id) {
           return;
@@ -914,8 +1116,12 @@ struct Index {
       this.readerKind = prepared.kind;
       if (book.source === BookSource.WEBDAV && prepared.kind === 'html') {
         this.zenModel = BookService.shared().peekTextModel(book);
+        this.zenModelResolved = this.zenModel !== null;
       }
-      this.books = this.books.slice();
+      this.notifyShelfBook(book);
+      if (prepared.encodingWarning.length > 0) {
+        promptAction.showToast({ message: prepared.encodingWarning });
+      }
       if (prepared.kind === 'html') {
         this.webBookId = book.id;
         this.windowBase = prepared.windowBase;
@@ -1142,7 +1348,7 @@ struct Index {
     this.showComicPage(index);
   }
 
-  private showComicPage(index: number): void {
+  private showComicPage(index: number, fromCloud: boolean = false): void {
     if (this.currentBook === null || this.comicPageCount <= 0) {
       return;
     }
@@ -1180,10 +1386,11 @@ struct Index {
       this.comicLabel = '' + (start + 1) + ' / ' + this.comicPageCount;
     }
     const progress = this.comicPageCount > 1 ? start / (this.comicPageCount - 1) : 1;
-    this.recordPosition(progress, start + 1, this.comicPageCount, this.comicLabel);
+    this.recordPosition(progress, start + 1, this.comicPageCount, this.comicLabel, fromCloud);
   }
 
   private comicNext(): void {
+    this.clearCloudJumpTracking();
     const step = this.comicTwoPage ? 2 : 1;
     if (this.comicIndex + step < this.comicPageCount) {
       this.showComicPage(this.comicIndex + step);
@@ -1191,6 +1398,7 @@ struct Index {
   }
 
   private comicPrevious(): void {
+    this.clearCloudJumpTracking();
     const step = this.comicTwoPage ? 2 : 1;
     if (this.comicIndex - step >= 0) {
       this.showComicPage(this.comicIndex - step);
@@ -1198,6 +1406,7 @@ struct Index {
   }
 
   private toggleComicSpread(): void {
+    this.clearCloudJumpTracking();
     this.comicTwoPage = !this.comicTwoPage;
     this.showComicPage(this.comicIndex);
   }
@@ -1214,6 +1423,9 @@ struct Index {
     this.pdfOutlineBookId = '';
     this.pdfOutlineRequested = false;
     this.zenModel = null;
+    this.zenModelResolved = false;
+    this.clearPendingCloudJump();
+    this.clearCloudJumpTracking();
     this.flushPosition();
     if (this.readerKind === 'pdf' && this.pdfLoaded) {
       this.pdfController.releaseDocument();
@@ -1245,11 +1457,6 @@ struct Index {
   }
 
   private flushPosition(): void {
-    if (this.suppressFlushOnce) {
-      this.suppressFlushOnce = false;
-      LibraryStore.shared().flush();
-      return;
-    }
     if (this.currentBook !== null) {
       const anchor = this.readerKind === 'html' ? this.currentSnippet : '';
       const changed = Math.abs(this.progress - this.currentBook.syncedPosition()) > 0.0001 ||
@@ -1284,31 +1491,32 @@ struct Index {
     return this.zenPercentAt(clamped, locator);
   }
 
-  /**
-   * Same conversion the Mac uses (ZenTextLocator): chapter index plus the
-   * offset inside that chapter, over the extracted text model. The locator
-   * snippet wins when it can be found, so both devices agree exactly for the
-   * same passage instead of merely landing in the same chapter.
-   */
+  private ensureZenModel(): TextModel | null {
+    if (this.zenModel !== null) {
+      return this.zenModel;
+    }
+    const book = this.currentBook;
+    if (book === null || book.source !== BookSource.WEBDAV ||
+      this.readerKind !== 'html' || this.zenModelResolved) {
+      return this.zenModel;
+    }
+    this.zenModel = BookService.shared().textModel(book);
+    this.zenModelResolved = true;
+    return this.zenModel;
+  }
+
+  /** Cloud percent conversion always goes through core ZenTextLocator when a model exists. */
   private zenPercentAt(characterProgress: number, locator: string): number {
     const clamped = Math.min(Math.max(characterProgress, 0), 1);
-    const model = this.zenModel;
-    if (model !== null) {
-      if (locator.length > 0) {
-        const anchored = ZenTextLocator.locateByText(locator, clamped, model);
-        if (anchored !== null) {
-          return Math.min(Math.max(anchored.percent / 100, 0), 1);
-        }
-      }
-      const payload = ZenTextLocator.locate(clamped, model);
-      if (payload !== null) {
-        return Math.min(Math.max(payload.percent / 100, 0), 1);
-      }
+    const converted = characterProgressToCloudPercent(clamped, locator, this.ensureZenModel());
+    if (converted !== null) {
+      return converted;
     }
     return ReaderProgress.percent(clamped, this.chapters);
   }
 
-  private recordPosition(progress: number, page: number, pages: number, locator: string): void {
+  private recordPosition(progress: number, page: number, pages: number,
+    locator: string, fromCloud: boolean = false): void {
     if (this.currentBook === null) {
       return;
     }
@@ -1321,9 +1529,47 @@ struct Index {
     if (locator.length > 0 && this.currentSnippet.length === 0) {
       this.currentSnippet = locator;
     }
+    const book = this.currentBook;
+    const hadCloudGuard = fromCloud || this.cloudJumpInFlight;
+    let cloudEcho = fromCloud;
+    if (!cloudEcho && this.cloudJumpInFlight) {
+      if (this.readerKind === 'html') {
+        const pageStep = this.windowSpan > 0 && pages > 0
+          ? this.windowSpan / pages : 0.005;
+        cloudEcho = Date.now() - this.cloudJumpStartedAt <= 2000 &&
+          Math.abs(clamped - this.cloudJumpPosition) <= Math.max(0.002, pageStep * 1.1);
+      } else if (this.readerKind === 'pdf') {
+        cloudEcho = this.cloudJumpPageIndex < 0 || page - 1 === this.cloudJumpPageIndex;
+      } else {
+        cloudEcho = Date.now() - this.cloudJumpStartedAt <= 2000;
+      }
+    }
+    if (hadCloudGuard) {
+      this.clearCloudJumpTracking();
+    }
+    if (cloudEcho) {
+      // The cloud position is already persisted. Mirror the page actually on
+      // screen in memory but keep progressUpdatedAt from the cloud snapshot.
+      book.progress = clamped;
+      book.textProgress = clamped;
+      if (this.currentSnippet.length > 0) {
+        book.locatorText = this.currentSnippet;
+        book.locatorProgress = clamped;
+      }
+      this.shownProgress = book.source === BookSource.WEBDAV && book.zenProgress >= 0
+        ? book.zenProgress
+        : (this.readerKind === 'pdf' && this.pdfCount > 0 ? this.currentPage / this.pdfCount : clamped);
+      if (book.source === BookSource.WEBDAV && book.zenProgress < 0) {
+        book.zenProgress = this.shownProgress;
+      }
+      this.lastRecordedProgress = clamped;
+      this.refreshBridgeConfig();
+      LibraryStore.shared().scheduleSave();
+      this.notifyShelfBook(book);
+      return;
+    }
     const shown = this.canonicalPercent(clamped, locator);
     this.shownProgress = shown;
-    const book = this.currentBook;
     let zenChanged = false;
     if (book.source === BookSource.WEBDAV && Math.abs(book.zenProgress - shown) > 0.0000001) {
       book.zenProgress = shown;
@@ -1341,7 +1587,6 @@ struct Index {
       }
       return;
     }
-    this.suppressFlushOnce = false;
     book.progress = clamped;
     book.textProgress = clamped;
     const anchor = this.readerKind === 'html' ? locator : '';
@@ -1351,11 +1596,7 @@ struct Index {
     }
     const zen = book.source === BookSource.WEBDAV ? shown : -1;
     LibraryStore.shared().updateProgress(book.id, clamped, clamped, anchor, clamped, true, zen);
-    const now = Date.now();
-    if (now - this.lastProgressWrite > 5000) {
-      this.lastProgressWrite = now;
-      this.books = this.books.slice();
-    }
+    this.notifyShelfBook(book);
   }
 
   private handleReaderMessage(raw: string): void {
@@ -1374,6 +1615,7 @@ struct Index {
       if (this.readerKind === 'html' && this.currentBookId.length > 0) {
         this.loading = false;
         this.hideResumeCover();
+        this.runPendingCloudJump();
       }
     } else if (type === 'window') {
       const progressNode = node.get('progress');
@@ -1398,6 +1640,8 @@ struct Index {
     } else if (type === 'error') {
       const messageNode = node.get('message');
       console.error('[ER] reader error ' + (messageNode !== null ? messageNode.asString() : ''));
+      this.clearPendingCloudJump();
+      this.clearCloudJumpTracking();
       this.windowBusy = false;
       this.loading = false;
       this.hideResumeCover();
@@ -1528,6 +1772,7 @@ struct Index {
     if (count === 0) {
       this.tocActiveIndex = -1;
       this.tocRows = [];
+      this.tocDataSource.setItems(this.tocRows);
       return;
     }
 
@@ -1607,6 +1852,7 @@ struct Index {
       }
     }
     this.tocRows = rows;
+    this.tocDataSource.setItems(this.tocRows);
   }
 
   private tocPercent(chapter: ReaderChapter): string {
@@ -1676,6 +1922,8 @@ struct Index {
   }
 
   private jumpToChapter(chapter: ReaderChapter): void {
+    this.clearPendingCloudJump();
+    this.clearCloudJumpTracking();
     if (this.readerKind === 'html') {
       if (this.jumpInsideWindow(chapter.progress)) {
         this.runJs('window.easyreadPager && window.easyreadPager.goToAnchor(' +
@@ -1696,6 +1944,8 @@ struct Index {
   }
 
   private jumpToBookmark(item: BookmarkItem): void {
+    this.clearPendingCloudJump();
+    this.clearCloudJumpTracking();
     if (this.readerKind === 'html') {
       if (this.jumpInsideWindow(item.progress)) {
         this.runJs('window.easyreadPager && window.easyreadPager.goToAnchor(\'\',' + 
@@ -2079,21 +2329,18 @@ struct Index {
     if (!this.privacyAccepted || this.syncBusy) {
       return;
     }
+    // Sync strictly uses persisted SettingsStore credentials. Unsaved panel
+    // drafts are only used by explicit "保存配置" or "测试连接".
     const config = SettingsStore.shared().sync;
-    config.provider = this.syncProvider;
-    config.server = this.syncServer;
-    config.username = this.syncUser;
-    config.password = this.syncPassword;
-    config.autoSync = this.syncAuto;
-    config.remoteFolder = this.syncNamespace;
-    SettingsStore.shared().saveSync();
     if (config.username.trim().length === 0 || config.password.length === 0) {
-      promptAction.showToast({ message: '请先填写 WebDAV 账号和应用密码' });
+      promptAction.showToast({ message: '请先填写并保存 WebDAV 账号和应用密码' });
       return;
     }
+    this.syncCancelRequested = false;
     this.syncBusy = true;
     this.syncStatus = '准备同步…';
     const openBookId = this.currentBookId;
+    const openBookRef = this.currentBook;
     const openProgress = this.progress;
     try {
       const result = await ZenSyncService.shared().sync(
@@ -2103,6 +2350,11 @@ struct Index {
         }
       );
       this.refreshBooks();
+      if (this.syncCancelRequested) {
+        this.syncStatus = '已取消同步';
+        promptAction.showToast({ message: this.syncStatus });
+        return;
+      }
       if (this.currentBookId.length > 0 && LibraryStore.shared().find(this.currentBookId) === null) {
         this.closeReader();
       } else if (this.currentBookId.length === 0 && this.webBookId.length > 0 &&
@@ -2112,15 +2364,13 @@ struct Index {
         this.webUrl = '';
         this.readerKind = 'none';
         this.chapters = [];
-      } else if (openBookId.length > 0 && openBookId === this.currentBookId &&
-        this.currentBook !== null) {
+      } else if (this.currentBook !== null) {
+        const sameBookStillOpen = openBookRef !== null && this.currentBook === openBookRef &&
+          openBookId.length > 0 && openBookId === this.currentBookId;
         const cloudPosition = this.currentBook.syncedPosition();
-        if (Math.abs(cloudPosition - openProgress) > 0.001 &&
-          Math.abs(this.progress - openProgress) < 0.001) {
-          // The cloud moved this book while it was open and the reader has not
-          // turned a page since. Do not write the stale on-screen position
-          // back over the newer cloud one when the reader closes.
-          this.suppressFlushOnce = true;
+        if (shouldApplyCloudPosition(cloudPosition, openProgress, this.progress,
+          sameBookStillOpen, false)) {
+          this.applyCloudPositionToOpenReader(cloudPosition, this.currentBook.locatorText);
         }
       }
       const parts: string[] = [];
@@ -2143,7 +2393,9 @@ struct Index {
         parts.push(result.failures.length + ' 本失败');
       }
       this.syncStatus = parts.length > 0 ? '同步完成 · ' + parts.join('，') : '书籍与进度已是最新';
-      this.lastSyncText = '上次同步 ' + this.timeText(Date.now());
+      const savedLastSync = SettingsStore.shared().sync.lastSyncAt;
+      this.lastSyncText = savedLastSync > 0
+        ? '上次同步 ' + this.timeText(savedLastSync) : '尚未同步';
       if (result.manifestWarning.length > 0) {
         this.syncStatus += '（' + result.manifestWarning + '）';
       }
@@ -2152,11 +2404,24 @@ struct Index {
       }
       promptAction.showToast({ message: this.syncStatus });
     } catch (error) {
-      this.syncStatus = '同步失败：' + this.errorText(error);
+      if (this.syncCancelRequested) {
+        this.syncStatus = '已取消同步';
+      } else {
+        this.syncStatus = '同步失败：' + this.errorText(error);
+      }
       promptAction.showToast({ message: this.syncStatus });
     } finally {
       this.syncBusy = false;
     }
+  }
+
+  private cancelSync(): void {
+    if (!this.syncBusy) {
+      return;
+    }
+    this.syncCancelRequested = true;
+    this.syncStatus = '正在取消同步…';
+    ZenSyncService.shared().cancelSync();
   }
 
   private async testSyncConnection(): Promise<void> {
@@ -2221,9 +2486,9 @@ struct Index {
 
   private providerPasswordHint(): string {
     if (this.syncProvider === SyncProvider.JIANGUOYUN) {
-      return '请在坚果云「账户信息 → 安全选项」中生成「第三方应用密码」，不要使用登录密码。密码只保存在应用私有目录中。';
+      return '请在坚果云「账户信息 → 安全选项」中生成「第三方应用密码」，不要使用登录密码。密码优先保存在系统安全存储中。';
     }
-    return '填写 WebDAV 的应用密码或访问令牌，不要使用账户主密码。密码只保存在应用私有目录中。';
+    return '填写 WebDAV 的应用密码或访问令牌，不要使用账户主密码。密码优先保存在系统安全存储中。';
   }
 
   private selectSyncProvider(provider: string): void {
@@ -2258,6 +2523,7 @@ struct Index {
       config.password = '';
       config.lastSyncAt = 0;
       config.remoteFolder = SyncNamespace.EASYREAD;
+      SettingsStore.shared().clearSyncPassword();
       SettingsStore.shared().saveSync();
       this.syncProvider = config.provider;
       this.syncServer = config.server;
@@ -2541,6 +2807,7 @@ struct Index {
           .layoutWeight(1)
           .onChange((value: string): void => {
             this.shelfQuery = value;
+            this.refreshVisibleBooks();
           })
       }
       .width('100%')
@@ -2613,7 +2880,7 @@ struct Index {
             ? '下拉同步云端进度' : '下拉刷新书架'
         }) {
           List({ space: 8 }) {
-            ForEach(this.visibleBooks(), (book: LibraryBook): void => {
+            LazyForEach(this.shelfDataSource, (book: LibraryBook): void => {
               ListItem() {
                 BookRow({
                   book: book,
@@ -2626,9 +2893,7 @@ struct Index {
                   }
                 })
               }
-            }, (book: LibraryBook): string => book.id + ':' +
-              Math.round(book.displayProgress() * 100) + ':' + book.progressUpdatedAt +
-              ':' + book.title + ':' + book.author)
+            }, (book: LibraryBook): string => book.id)
           }
           .width('100%')
           .height('100%')
@@ -2647,7 +2912,7 @@ struct Index {
             ? '下拉同步云端进度' : '下拉刷新书架'
         }) {
           Grid() {
-            ForEach(this.visibleBooks(), (book: LibraryBook): void => {
+            LazyForEach(this.shelfDataSource, (book: LibraryBook): void => {
               GridItem() {
                 BookCover({
                   book: book,
@@ -2660,9 +2925,7 @@ struct Index {
                   }
                 })
               }
-            }, (book: LibraryBook): string => book.id + ':' +
-              Math.round(book.displayProgress() * 100) + ':' +
-              (book.coverPath.length > 0 ? 'c' : '') + ':' + book.title + ':' + book.author)
+            }, (book: LibraryBook): string => book.id)
           }
           .columnsTemplate(this.isWide ? '1fr 1fr' : '1fr 1fr 1fr')
           .columnsGap(14)
@@ -3083,12 +3346,14 @@ struct Index {
               // Its value is the ZenReader percentage shown in the label, so
               // convert it back to the local character fraction for the page.
               const percent = Math.min(Math.max(value / 1000, 0), 1);
+              this.clearPendingCloudJump();
+              this.clearCloudJumpTracking();
               let target = percent;
               if (this.currentBook !== null && this.currentBook.source === BookSource.WEBDAV) {
-                const model = this.zenModel;
-                const converted = model !== null
-                  ? ZenTextLocator.progressFromPercent(percent * 100, '', false, model)
-                  : null;
+                const model = this.ensureZenModel();
+                const format = this.currentBook.format;
+                const neighbor = format === 'MOBI' || format === 'AZW' || format === 'AZW3';
+                const converted = cloudPercentToCharacterProgress(percent * 100, '', neighbor, model);
                 if (converted !== null) {
                   target = converted;
                 } else if (this.chapters.length > 0) {
@@ -3264,7 +3529,7 @@ struct Index {
           .justifyContent(FlexAlign.Center)
         } else {
           List({ space: 2, scroller: this.tocScroller }) {
-            ForEach(this.tocRows, (row: TocRow): void => {
+            LazyForEach(this.tocDataSource, (row: TocRow): void => {
               ListItem() {
                 Row({ space: 2 }) {
                   if (row.hasChildren) {
@@ -3320,8 +3585,7 @@ struct Index {
                 .backgroundColor(row.active ? Theme.accentSoft(this.themeName) : '#00000000')
                 .borderRadius(8)
               }
-            }, (row: TocRow): string => row.chapterIndex + ':' +
-              (row.expanded ? '1' : '0') + ':' + (row.active ? '1' : '0'))
+            }, (row: TocRow): string => 'toc-' + row.chapterIndex)
           }
           .layoutWeight(1)
           .scrollBar(BarState.Off)
@@ -3332,7 +3596,7 @@ struct Index {
       } else if (this.panelTab === 'marks') {
         Column() {
           List({ space: 6 }) {
-            ForEach(this.bookmarks, (item: BookmarkItem): void => {
+            LazyForEach(this.bookmarkDataSource, (item: BookmarkItem): void => {
               ListItem() {
                 Column({ space: 6 }) {
                   Row() {
@@ -3455,7 +3719,7 @@ struct Index {
             .padding(12)
           }
           List({ space: 6 }) {
-            ForEach(this.notesOnly(), (item: BookmarkItem): void => {
+            LazyForEach(this.noteDataSource, (item: BookmarkItem): void => {
               ListItem() {
                 Column({ space: 6 }) {
                   Row() {
@@ -3540,16 +3804,6 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.surface(this.themeName))
-  }
-
-  private notesOnly(): BookmarkItem[] {
-    const result: BookmarkItem[] = [];
-    for (let i = 0; i < this.bookmarks.length; i++) {
-      if (this.bookmarks[i].note.length > 0) {
-        result.push(this.bookmarks[i]);
-      }
-    }
-    return result;
   }
 
   private bookmarkLocation(item: BookmarkItem): string {
@@ -4289,6 +4543,18 @@ struct Index {
                   .layoutWeight(1)
               }
               .width('100%')
+            }
+            if (this.syncBusy) {
+              Button('取消同步')
+                .fontSize(12)
+                .fontColor('#B04A3A')
+                .backgroundColor(Theme.surface(this.themeName))
+                .borderRadius(12)
+                .height(36)
+                .width('100%')
+                .onClick((): void => {
+                  this.cancelSync();
+                })
             }
           }
           .width('100%')

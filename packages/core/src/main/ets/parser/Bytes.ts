@@ -79,61 +79,122 @@ export class Bytes {
   }
 }
 
+export class TextDecodeResult {
+  text: string = '';
+  encoding: string = '';
+  usedFallback: boolean = false;
+}
+
 /**
  * A small, dependency-free UTF-8 / UTF-16 decoder. ArkTS does provide
  * util.TextDecoder, but keeping the fallback here means the parsers stay
  * testable in Node and never depend on platform text APIs for the common case.
  */
 export class TextCodec {
+  private static readonly CHUNK_SIZE: number = 8192;
   static externalDecoder: ((bytes: Uint8Array, encoding: string) => string) | null = null;
 
+  /**
+   * Strict WHATWG UTF-8 decoding: overlong forms, UTF-16 surrogates and code
+   * points above U+10FFFF are rejected, and U+FFFD grouping (reprocessing the
+   * offending byte as a new sequence start, one replacement at EOF for an
+   * incomplete sequence) matches new TextDecoder('utf-8').decode(bytes).
+   */
   static decodeUtf8(data: Uint8Array): string {
-    const result: string[] = [];
+    const chunks: string[] = [];
+    let piece: string[] = [];
+    const length = data.length;
     let i = 0;
-    while (i < data.length) {
-      const b0 = data[i];
-      if (b0 < 0x80) {
-        result.push(String.fromCharCode(b0));
+    let bytesNeeded = 0;
+    let bytesSeen = 0;
+    let codePoint = 0;
+    let lowerBoundary = 0x80;
+    let upperBoundary = 0xBF;
+
+    while (i < length) {
+      const byte = data[i];
+      if (bytesNeeded === 0) {
+        if (byte <= 0x7F) {
+          piece.push(String.fromCharCode(byte));
+          i += 1;
+        } else if (byte >= 0xC2 && byte <= 0xDF) {
+          bytesNeeded = 1;
+          codePoint = byte & 0x1F;
+          i += 1;
+        } else if (byte >= 0xE0 && byte <= 0xEF) {
+          if (byte === 0xE0) {
+            lowerBoundary = 0xA0;
+          } else if (byte === 0xED) {
+            upperBoundary = 0x9F;
+          }
+          bytesNeeded = 2;
+          codePoint = byte & 0x0F;
+          i += 1;
+        } else if (byte >= 0xF0 && byte <= 0xF4) {
+          if (byte === 0xF0) {
+            lowerBoundary = 0x90;
+          } else if (byte === 0xF4) {
+            upperBoundary = 0x8F;
+          }
+          bytesNeeded = 3;
+          codePoint = byte & 0x07;
+          i += 1;
+        } else {
+          piece.push('\uFFFD');
+          i += 1;
+        }
+      } else if (byte < lowerBoundary || byte > upperBoundary) {
+        bytesNeeded = 0;
+        bytesSeen = 0;
+        codePoint = 0;
+        lowerBoundary = 0x80;
+        upperBoundary = 0xBF;
+        piece.push('\uFFFD');
+        // Reprocess `byte` as the start of a new sequence (do not advance i).
+      } else {
+        lowerBoundary = 0x80;
+        upperBoundary = 0xBF;
+        codePoint = (codePoint << 6) | (byte & 0x3F);
+        bytesSeen += 1;
         i += 1;
-        continue;
-      }
-      let code = 0xFFFD;
-      let step = 1;
-      if ((b0 & 0xE0) === 0xC0) {
-        if (i + 1 < data.length) {
-          code = ((b0 & 0x1F) << 6) | (data[i + 1] & 0x3F);
-          step = 2;
-        }
-      } else if ((b0 & 0xF0) === 0xE0) {
-        if (i + 2 < data.length) {
-          code = ((b0 & 0x0F) << 12) | ((data[i + 1] & 0x3F) << 6) | (data[i + 2] & 0x3F);
-          step = 3;
-        }
-      } else if ((b0 & 0xF8) === 0xF0) {
-        if (i + 3 < data.length) {
-          code = ((b0 & 0x07) << 18) | ((data[i + 1] & 0x3F) << 12) |
-            ((data[i + 2] & 0x3F) << 6) | (data[i + 3] & 0x3F);
-          step = 4;
+        if (bytesSeen === bytesNeeded) {
+          piece.push(codePoint <= 0xFFFF ? String.fromCharCode(codePoint) : String.fromCodePoint(codePoint));
+          codePoint = 0;
+          bytesNeeded = 0;
+          bytesSeen = 0;
         }
       }
-      if (code > 0x10FFFF) {
-        code = 0xFFFD;
+      if (piece.length >= TextCodec.CHUNK_SIZE) {
+        chunks.push(piece.join(''));
+        piece = [];
       }
-      result.push(String.fromCodePoint(code));
-      i += step;
     }
-    return result.join('');
+    if (bytesNeeded !== 0) {
+      piece.push('\uFFFD');
+    }
+    if (piece.length > 0) {
+      chunks.push(piece.join(''));
+    }
+    return chunks.join('');
   }
 
   static decodeUtf16(data: Uint8Array, littleEndian: boolean): string {
-    const result: string[] = [];
+    const chunks: string[] = [];
+    let piece: string[] = [];
     for (let i = 0; i + 1 < data.length; i += 2) {
       const value = littleEndian
         ? (data[i] | (data[i + 1] << 8))
         : ((data[i] << 8) | data[i + 1]);
-      result.push(String.fromCharCode(value));
+      piece.push(String.fromCharCode(value));
+      if (piece.length >= TextCodec.CHUNK_SIZE) {
+        chunks.push(piece.join(''));
+        piece = [];
+      }
     }
-    return result.join('');
+    if (piece.length > 0) {
+      chunks.push(piece.join(''));
+    }
+    return chunks.join('');
   }
 
   static decodeLatin1(data: Uint8Array): string {
@@ -152,35 +213,68 @@ export class TextCodec {
 
   /**
    * Decodes text with BOM detection. `encodingHint` is only consulted when the
-   * bytes carry no BOM. GBK/GB18030 goes through the injected platform decoder.
+   * bytes carry no BOM. Non-UTF-8 legacy encodings (GBK/GB18030/Big5 etc.) go
+   * through the injected platform decoder and report usedFallback when that
+   * decoder is missing, throws, or returns empty text for non-empty input.
    */
-  static decode(data: Uint8Array, encodingHint: string = ''): string {
+  static decodeWithInfo(data: Uint8Array, encodingHint: string = ''): TextDecodeResult {
+    const result = new TextDecodeResult();
     if (data.length >= 3 && data[0] === 0xEF && data[1] === 0xBB && data[2] === 0xBF) {
-      return TextCodec.decodeUtf8(data.subarray(3));
+      result.text = TextCodec.decodeUtf8(data.subarray(3));
+      result.encoding = 'utf-8';
+      return result;
     }
     if (data.length >= 2 && data[0] === 0xFF && data[1] === 0xFE) {
-      return TextCodec.decodeUtf16(data.subarray(2), true);
+      result.text = TextCodec.decodeUtf16(data.subarray(2), true);
+      result.encoding = 'utf-16le';
+      return result;
     }
     if (data.length >= 2 && data[0] === 0xFE && data[1] === 0xFF) {
-      return TextCodec.decodeUtf16(data.subarray(2), false);
+      result.text = TextCodec.decodeUtf16(data.subarray(2), false);
+      result.encoding = 'utf-16be';
+      return result;
     }
     const normalized = encodingHint.trim().toLowerCase();
     if (normalized === 'utf-16le') {
-      return TextCodec.decodeUtf16(data, true);
+      result.text = TextCodec.decodeUtf16(data, true);
+      result.encoding = 'utf-16le';
+      return result;
     }
     if (normalized === 'utf-16be') {
-      return TextCodec.decodeUtf16(data, false);
-    }
-    if (normalized === 'gbk' || normalized === 'gb18030' || normalized === 'gb2312') {
-      if (TextCodec.externalDecoder !== null) {
-        return TextCodec.externalDecoder(data, normalized);
-      }
-      return TextCodec.decodeUtf8(data);
+      result.text = TextCodec.decodeUtf16(data, false);
+      result.encoding = 'utf-16be';
+      return result;
     }
     if (normalized === 'iso-8859-1' || normalized === 'latin1' || normalized === 'windows-1252') {
-      return TextCodec.decodeLatin1(data);
+      result.text = TextCodec.decodeLatin1(data);
+      result.encoding = normalized;
+      return result;
     }
-    return TextCodec.decodeUtf8(data);
+    if (normalized === '' || normalized === 'utf-8' || normalized === 'utf8') {
+      result.text = TextCodec.decodeUtf8(data);
+      result.encoding = 'utf-8';
+      return result;
+    }
+    if (TextCodec.externalDecoder !== null) {
+      try {
+        const decoded = TextCodec.externalDecoder(data, normalized);
+        if (decoded.length > 0 || data.length === 0) {
+          result.text = decoded;
+          result.encoding = normalized;
+          return result;
+        }
+      } catch (error) {
+        // Fall back to UTF-8 below and surface the fallback to the caller.
+      }
+    }
+    result.text = TextCodec.decodeUtf8(data);
+    result.encoding = 'utf-8';
+    result.usedFallback = true;
+    return result;
+  }
+
+  static decode(data: Uint8Array, encodingHint: string = ''): string {
+    return TextCodec.decodeWithInfo(data, encodingHint).text;
   }
 
   /** A generous UTF-8 validity probe used to choose a fallback for TXT files. */
@@ -224,19 +318,31 @@ export class TextCodec {
 export class ByteBuffer {
   private data: Uint8Array;
   private length: number = 0;
+  private maxBytes: number = 0;
 
-  constructor(capacity: number = 65536) {
-    this.data = new Uint8Array(Math.max(16, capacity));
+  constructor(capacity: number = 65536, maxBytes: number = 2147483647) {
+    if (!isFinite(capacity) || capacity < 0 || !isFinite(maxBytes) || maxBytes < 0) {
+      throw new Error('ByteBuffer: invalid capacity');
+    }
+    this.maxBytes = Math.min(Math.floor(maxBytes), 2147483647);
+    const initial = Math.min(this.maxBytes, Math.max(16, Math.floor(capacity)));
+    this.data = new Uint8Array(initial);
   }
 
   private ensure(extra: number): void {
+    if (!isFinite(extra) || extra < 0 || Math.floor(extra) !== extra) {
+      throw new Error('ByteBuffer: invalid size increment');
+    }
     const needed = this.length + extra;
+    if (needed > this.maxBytes) {
+      throw new Error('ByteBuffer: capacity exceeds limit of ' + this.maxBytes);
+    }
     if (needed <= this.data.length) {
       return;
     }
-    let capacity = this.data.length;
+    let capacity = Math.max(this.data.length, 16);
     while (capacity < needed) {
-      capacity *= 2;
+      capacity = Math.min(capacity * 2, this.maxBytes);
     }
     const next = new Uint8Array(capacity);
     next.set(this.data.subarray(0, this.length));

@@ -79,7 +79,19 @@ enum ReaderPagerScript {
       }
     };
     walk(root);
-    readerTextIndex = { entries: entries, starts: starts, length: length };
+    readerTextIndex = {
+      entries: entries,
+      starts: starts,
+      length: length,
+      text: parts.join(''),
+      normText: null,
+      wsNormPos: null,
+      wsRawStart: null,
+      wsLen: null,
+      wsExtraPrefix: null,
+      totalExtra: 0,
+      trimStart: 0
+    };
     return readerTextIndex;
   };
 
@@ -243,97 +255,194 @@ enum ReaderPagerScript {
     return Math.min(1, Math.max(0, (start + rawIndex) / index.length));
   };
 
+  var ensureNormalizedTextIndex = function (index) {
+    if (index.normText !== null) { return; }
+    var raw = index.text || '';
+    var norm = raw.replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+    var wsNormPos = [];
+    var wsRawStart = [];
+    var wsLen = [];
+    var wsExtraPrefix = [];
+    var trimStart = 0;
+    while (trimStart < raw.length && /\s/.test(raw.charAt(trimStart))) { trimStart++; }
+    var re = /\s+/g;
+    re.lastIndex = trimStart;
+    var m;
+    var extraSoFar = 0;
+    while ((m = re.exec(raw)) !== null) {
+      var mStart = m.index;
+      var len = m[0].length;
+      // Ignore trailing whitespace stripped from the normalized string.
+      if (mStart + len >= raw.length || mStart < trimStart) { continue; }
+      wsRawStart.push(mStart);
+      wsLen.push(len);
+      wsNormPos.push(mStart - trimStart - extraSoFar);
+      wsExtraPrefix.push(extraSoFar);
+      extraSoFar += (len - 1);
+    }
+    index.normText = norm;
+    index.wsNormPos = wsNormPos;
+    index.wsRawStart = wsRawStart;
+    index.wsLen = wsLen;
+    index.wsExtraPrefix = wsExtraPrefix;
+    index.totalExtra = extraSoFar;
+    index.trimStart = trimStart;
+  };
+
+  var normToRawOffset = function (index, normOffset) {
+    var wsNormPos = index.wsNormPos || [];
+    var lo = 0;
+    var hi = wsNormPos.length - 1;
+    var best = -1;
+    while (lo <= hi) {
+      var mid = Math.floor((lo + hi) / 2);
+      if (wsNormPos[mid] <= normOffset) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (best >= 0 && wsNormPos[best] === normOffset) {
+      return index.wsRawStart[best];
+    }
+    if (best >= 0) {
+      var extraAfter = index.wsExtraPrefix[best] + index.wsLen[best] - 1;
+      return normOffset + (index.trimStart || 0) + extraAfter;
+    }
+    return normOffset + (index.trimStart || 0);
+  };
+
+  var entryForOffset = function (entries, charOffset) {
+    if (!entries.length) { return null; }
+    var lo = 0;
+    var hi = entries.length - 1;
+    var best = entries.length - 1;
+    while (lo <= hi) {
+      var mid = Math.floor((lo + hi) / 2);
+      if (entries[mid].start <= charOffset) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    // Offsets landing on a synthetic block separator map to the next text
+    // node; the scan is bounded so lookup stays O(log N).
+    var steps = 0;
+    while (best < entries.length - 1 && steps < 8) {
+      var len = (entries[best].node.nodeValue || '').length;
+      if (charOffset < entries[best].start + len) { break; }
+      best += 1;
+      steps += 1;
+    }
+    return entries[best];
+  };
+
+  var rectForRawSpan = function (index, rawStart, rawLength) {
+    var rawEnd = Math.min(index.length, rawStart + Math.max(1, rawLength));
+    var startEntry = entryForOffset(index.entries, rawStart);
+    var endEntry = entryForOffset(index.entries, Math.max(rawStart, rawEnd - 1));
+    if (!startEntry || !endEntry) { return null; }
+    var startNode = startEntry.node;
+    var endNode = endEntry.node;
+    var startNodeLength = (startNode.nodeValue || '').length;
+    var endNodeLength = (endNode.nodeValue || '').length;
+    var startOffset = Math.min(Math.max(rawStart - startEntry.start, 0), Math.max(0, startNodeLength - 1));
+    var endOffset = Math.min(Math.max(rawEnd - endEntry.start, 0), endNodeLength);
+    if (startNode === endNode && endOffset <= startOffset) {
+      endOffset = Math.min(startNodeLength, startOffset + 1);
+    }
+    try {
+      var range = document.createRange();
+      range.setStart(startNode, startOffset);
+      range.setEnd(endNode, endOffset);
+      var rect = range.getBoundingClientRect();
+      if (rect) { return rect; }
+    } catch (e) {}
+    var parent = startNode.parentElement;
+    if (parent) {
+      var fallback = parent.getBoundingClientRect();
+      if (fallback) {
+        return {
+          top: fallback.top,
+          left: fallback.left,
+          width: fallback.width,
+          height: Math.max(1, fallback.height || 1)
+        };
+      }
+    }
+    return null;
+  };
+
+  // Locates `needle` through the shared character index instead of forcing
+  // layout text on thousands of block elements. Exact matches run straight on
+  // the cached raw string via native indexOf; only when whitespace differs do
+  // we fall back to a lazily built normalized string with compact run tables.
+  // Candidate ranking is arithmetic and only the winner touches a Range rect.
   var anchorRect = function (needle, expected) {
     var target = normalize(needle);
     if (!target) { return null; }
-    var nodes = document.querySelectorAll(
-      'article,main,p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,td,section,div'
-    );
-    var currentMax = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    var columnPaged = readerPager && readerPager.isColumnPaged();
-    var best = null;
-    var bestText = '';
-    var bestIndex = -1;
+    var index = buildReaderTextIndex();
+    if (index.length <= 0 || !index.entries.length) { return null; }
+
+    var raw = index.text || '';
+    var rawStart = -1;
     var bestDistance = Infinity;
-    for (var i = 0; i < nodes.length; i++) {
-      var element = nodes[i];
-      var text = normalize(element.innerText || element.textContent || '');
-      var index = text.indexOf(target);
-      if (index < 0) { continue; }
-      var fraction = null;
-      if (columnPaged) {
-        fraction = elementTextFraction(element, index);
+    if (needle && needle.length > 0 && raw.indexOf(needle) >= 0) {
+      var from = 0;
+      while (from <= raw.length - needle.length) {
+        var at = raw.indexOf(needle, from);
+        if (at < 0) { break; }
+        var dist = Math.abs(at / index.length - expected);
+        if (dist < bestDistance) {
+          bestDistance = dist;
+          rawStart = at;
+          if (dist === 0) { break; }
+        }
+        from = at + Math.max(1, needle.length);
       }
-      if (fraction === null) {
-        var rect = element.getBoundingClientRect();
-        var top = rect.top + window.scrollY;
-        var ratio = text.length > 0 ? Math.min(1, index / text.length) : 0;
-        var spot = top + rect.height * ratio;
-        fraction = Math.min(1, Math.max(0, spot / currentMax));
+      if (rawStart >= 0) {
+        return rectForRawSpan(index, rawStart, needle.length);
       }
-      var distance = Math.abs(fraction - expected);
+    }
+
+    ensureNormalizedTextIndex(index);
+    var normText = index.normText || '';
+    if (!normText.length || target.length > normText.length) { return null; }
+
+    rawStart = -1;
+    bestDistance = Infinity;
+    var searchFrom = 0;
+    while (searchFrom <= normText.length - target.length) {
+      var found = normText.indexOf(target, searchFrom);
+      if (found < 0) { break; }
+      var rawPos = normToRawOffset(index, found);
+      var estFraction = rawPos / index.length;
+      var distance = Math.abs(estFraction - expected);
       if (distance < bestDistance) {
         bestDistance = distance;
-        best = element;
-        bestText = text;
-        bestIndex = index;
+        rawStart = rawPos;
+        if (distance === 0) { break; }
       }
+      searchFrom = found + Math.max(1, target.length);
     }
-    if (!best) { return null; }
-    var raw = best.innerText || best.textContent || '';
-    var rawIndex = raw.indexOf(needle);
-    if (rawIndex < 0) {
-      // Whitespace between the phone text, the extracted text and the
-      // rendered HTML can differ. Compare with collapsed whitespace
-      // and keep a map back to the raw text offset.
-      var collapsedText = '';
-      var collapsedMap = [];
-      var pendingSpace = false;
-      for (var c = 0; c < raw.length; c++) {
-        var character = raw.charAt(c);
-        if (/\s/.test(character)) {
-          if (collapsedText.length > 0) { pendingSpace = true; }
-          continue;
-        }
-        if (pendingSpace) {
-          collapsedText += ' ';
-          collapsedMap.push(Math.max(c - 1, 0));
-          pendingSpace = false;
-        }
-        collapsedText += character;
-        collapsedMap.push(c);
+    if (rawStart < 0 || rawStart >= index.length) { return null; }
+
+    var rawLength = 0;
+    var counted = 0;
+    var previousSpace = false;
+    while (rawStart + rawLength < raw.length && counted < target.length) {
+      var current = raw.charAt(rawStart + rawLength);
+      if (/\s/.test(current)) {
+        if (!previousSpace) { counted++; previousSpace = true; }
+      } else {
+        counted++;
+        previousSpace = false;
       }
-      var collapsedIndex = collapsedText.indexOf(target);
-      if (collapsedIndex >= 0) {
-        rawIndex = collapsedMap[collapsedIndex];
-      }
+      rawLength++;
     }
-    if (rawIndex >= 0) {
-      var rawLength = 0;
-      var counted = 0;
-      var previousSpace = false;
-      while (rawIndex + rawLength < raw.length && counted < target.length) {
-        var current = raw.charAt(rawIndex + rawLength);
-        if (/\s/.test(current)) {
-          if (!previousSpace) { counted++; previousSpace = true; }
-        } else {
-          counted++;
-          previousSpace = false;
-        }
-        rawLength++;
-      }
-      var precise = textRect(best, rawIndex, Math.max(1, rawLength));
-      if (precise !== null) { return precise; }
-    }
-    var rectFallback = best.getBoundingClientRect();
-    var textLength = Math.max(1, bestText.length);
-    var fallbackRatio = Math.min(1, Math.max(0, bestIndex / textLength));
-    return {
-      top: rectFallback.top + rectFallback.height * fallbackRatio,
-      left: rectFallback.left,
-      width: rectFallback.width,
-      height: 1
-    };
+    return rectForRawSpan(index, rawStart, rawLength);
   };
 
   // MARK: Pager

@@ -195,7 +195,7 @@ function withShownPercent(shownPercent, payload) {
 }
 
 export function positionPayload(input, model) {
-  if (input.format === 'PDF') {
+  if (input.format === 'PDF' || input.format === 'CBZ') {
     let count = input.pageCount;
     if (count <= 1) count = 0;
     if (count <= 1) return null;
@@ -218,7 +218,7 @@ export function positionPayload(input, model) {
 }
 
 export function remotePosition(format, pageCount, entry, percent, model) {
-  if (format === 'PDF') {
+  if (format === 'PDF' || format === 'CBZ') {
     const page = intField(entry, 'readPage', -1);
     if (page >= 0 && pageCount > 1) {
       return clamp(page / (pageCount - 1), 0, 1);

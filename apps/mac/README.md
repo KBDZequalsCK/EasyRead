@@ -13,7 +13,8 @@ The macOS sources live in the merged [EasyRead](https://github.com/KBDZequalsCK/
 - Building from source needs the Xcode command line tools (Swift 5.8 or later). Nothing else — every book format is decoded inside the app.
 
 ```sh
-ARCH=universal ./build.sh   # one app that runs natively on both chip families
+./build.sh                  # ARCH defaults to universal
+ARCH=universal ./build.sh   # explicit universal build
 ```
 
 Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~/Library/Application Support/IntelReader/`. That folder name and the bundle identifier `local.codex.intelreader` are the app's original internal names and are deliberately left alone: renaming them would orphan every existing library, reading position, and preference. They say nothing about which CPUs are supported.
@@ -38,7 +39,7 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 - Since 0.4.11 the rendered page of every opened book is cached under `~/Library/Application Support/IntelReader/BookCache`. EPUBs are unzipped and MOBI/AZW/AZW3 files are decoded only on the first open; later opens reuse the cache and start in about a second. The cache key covers the source path, size, and modification date, so replaced books are rebuilt automatically, and old entries are pruned
 - Since 0.4.13 the **actual reading position** matches the phone, not just the shelf percentage. Each book stores two separate metrics: `progress` (how far the WebView has scrolled) and `textProgress` (character fraction of the extracted book text, the metric ZenReader converts to and from the phone's chapter-weighted percent). Opening a book seeks by the phone's sentence anchor when one is synced, then by `textProgress`; scrolling reports both values. The text model no longer counts `<head>` text, removing a ~1% offset in EPUBs, and PDF pages use rounded `(page + 1) / pageCount`
 - Since 0.4.14 Markdown files (`.md` / `.markdown`) open as formatted pages through `MarkdownRenderer.swift`: headings, nested lists, task lists, quotes, code blocks, tables, links, strikethrough, and images relative to the file (embedded as data URLs up to 10 MB each). Raw HTML is shown as text, and rendered pages reuse the same BookCache, font-size, and light/dark controls. The same Finder open arriving twice is now de-duplicated, so a book opened from Finder stays open instead of being closed by the first shelf refresh
-- Since 0.4.15 EasyRead is intentionally built unsigned. macOS gives every ad-hoc-signed build a new `cdhash:<hash>` keychain partition, so the saved password became unreadable after each rebuild and had to be typed again. Unsigned code gets the stable `unsigned:` partition instead. The password now lives in a new `EasyRead.ZenReaderWebDAV.v4` item created by the unsigned build; enter it one last time after upgrading, and later rebuilds read it silently without a dialog
+- Since 0.4.15 (historical; superseded by ad-hoc local builds and optional Developer ID signing — see **Build**) EasyRead was built unsigned. macOS gives every ad-hoc-signed build a new `cdhash:<hash>` keychain partition, so the saved password became unreadable after each rebuild and had to be typed again. Unsigned code gets the stable `unsigned:` partition instead. The password now lives in a new `EasyRead.ZenReaderWebDAV.v4` item created by the unsigned build; enter it one last time after upgrading, and later rebuilds read it silently without a dialog
 - Since 0.4.16 Jianguoyun transfers are faster: up to three books upload/download in parallel, book files stream between disk and network with `uploadTask`/`downloadTask` instead of being held whole in memory, and each sync lists `objects/books` once instead of probing every object. Extracted chapter models are cached on disk in `~/Library/Application Support/IntelReader/TextModelCache` (keyed by path, size, and modification date, up to 24 books), so launches and syncs no longer re-parse every TXT/EPUB or re-decode MOBI books. A silently dropped keep-alive connection is retried once. On a localhost mock (0.2 s latency, nine ~630 KB books) the first download took 3.1 s instead of the serial 8.2 s, and a warm-cache launch took 0.1 s instead of 3.1 s. The real-network floor is still Jianguoyun's own per-account throughput and latency
 - Since 0.4.17 the Jianguoyun library bar and sync settings show the live sync state instead of a generic “syncing” label: an animated spinner plus phase text such as “Downloading 2/5…”, “Preparing reading positions…”, and “Writing cloud snapshot…”. Upload/download buttons are disabled while a sync runs, a finished sync stays visible as “Sync complete · …”, and an idle but previously synced library shows “Last sync 14:32” rather than only “Ready”. Both the light and dark themes use the same status row
 - Since 0.4.18 snapshots uploaded by the Mac are accepted by ZenReader again. ZenReader validates a snapshot's `dataSize`/`dataSha256` over a canonical payload, not the raw `readerzen.json` bytes: the object with its top-level `createdAt` removed, re-serialized compact with sorted keys and Foundation's default escaping. Earlier builds hashed the file they uploaded, which made every Mac snapshot fail the phone's check with “WebDAV数据校验失败”. The publisher now writes the canonical digest; the scheme was verified by recomputing size and SHA-256 for five existing phone-created snapshots with exact matches. The post-upload echo also no longer pretends the push came from the cloud (it used to overwrite `textProgress` with the scroll fraction and clear sentence anchors), and a book with no real local position can no longer overwrite a real position from the phone. Older Mac snapshots keep their raw-byte manifests and stay rejected; one new upload from 0.4.18 repairs the root manifest
@@ -79,7 +80,22 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 
 ## Project Layout
 
-- `Sources/EasyRead/main.swift`: application source
+`build.sh` compiles every `Sources/EasyRead/*.swift` file automatically (sorted glob), so new files never need manual list edits.
+
+- `Sources/EasyRead/main.swift`: application bootstrap, `MainViewController`, and `AppDelegate`
+- `Sources/EasyRead/LibraryModels.swift`: localization helper, `BookSource`, `LibraryShelf`, `LibraryBook` (with persisted `zenObjectID`), `ReaderChapter`, `ZenBookCache` and orphan-cache cleanup
+- `Sources/EasyRead/LibraryFileStore.swift`: Foundation-only `LibraryFileStore` (atomic writes, `.bak` rotation, `.corrupt-<timestamp>` preservation, recovery and auto-save suppression) plus `LibraryStore`
+- `Sources/EasyRead/CanonicalJSON.swift`: canonical JSON serializer (`%.17g` numbers, `-0` to `0`, escaped `/`, UTF-8 byte-sorted keys) and `dataSha256`/`dataSize` verification
+- `Sources/EasyRead/ZenSnapshotRules.swift`: UTC snapshot naming (`yyyyMMdd-HHmmss-SSS-<6hex>`), snapshot date parsing, manifest builder and 7-day GC rules
+- `Sources/EasyRead/ZenSyncPolicy.swift`: pure progress conflict decisions, tombstone shelf/download/upload rules, anchor-guarded vanished sweep and 3-way `rebaseFiles`
+- `Sources/EasyRead/DeletionRule.swift` and `Sources/EasyRead/ZenPositionRules.swift`: shared deletion/tombstone rules and position conversion rules (with optional `localTextAnchor` parameter used by production)
+- `Sources/EasyRead/ZenReaderSync.swift`: WebDAV sync orchestration (`ZenReaderSync`), ETag conditional publish + 412 rebase + history GC, text models and background `zenProgress` computation with LRU cache
+- `Sources/EasyRead/WebDAVClient.swift`: `ZenReaderWebDAVClient` (conditional GET/PUT, ETag retrieval, `deleteSnapshotFolder`, `objects/` delete whitelist), server/layout/provider settings and `ZenReaderSyncError`
+- `Sources/EasyRead/KeychainStore.swift`: silent Keychain read/write; restricted self-only ACL on Developer ID / non-ad-hoc builds, open ACL only on ad-hoc/unsigned dev builds
+- `Sources/EasyRead/ReaderHtmlSanitizer.swift`: linear-time whitelist HTML sanitizer, strict CSP and `wrapDocument` used by all HTML book builders
+- `Sources/EasyRead/BookImporter.swift`: book import and HTML document builders (EPUB, MOBI, plain text, Markdown), backed by the EPUB XML parsers in the same file
+- `Sources/EasyRead/FolderLibrary.swift`: `CloudFolderSync`, `FolderBookScanner`, `FolderLibraryStore`
+- `Sources/EasyRead/ReaderViewController.swift`, `SidebarViewController.swift`, `ZenSyncSettingsWindowController.swift`, `ShelfButtons.swift`: AppKit reader, sidebar, sync settings window and shelf controls
 - `Sources/EasyRead/MarkdownRenderer.swift`: dependency-free Markdown-to-HTML renderer used by the reader
 - `Sources/EasyRead/MOBIParser.swift`: dependency-free MOBI/AZW/AZW3 decoder (PalmDOC, HUFF/CDIC, KF8 reconstruction, images)
 - `Sources/EasyRead/ZipArchive.swift`: in-process ZIP reader for EPUB, using the macOS system zlib
@@ -90,9 +106,9 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 - `Sources/EasyRead/DOCXRenderer.swift`: DOCX (WordprocessingML) renderer
 - `Sources/EasyRead/ChapterHeading.swift`: shared chapter-heading heuristic
 - `Sources/EasyRead/BookmarkStore.swift`: bookmark/note persistence (`bookmarks.json`)
-- `Info.plist`: app metadata and document type declarations
-- `build.sh`: build script for `x86_64`, `arm64`, or universal builds (defaults to Intel `x86_64`)
-- `package-dmg.sh`: creates a distributable DMG named for the app architecture, with an installation guide
+- `Info.plist`: app metadata, all 12 supported filename extensions and matching UTIs (`CFBundleDocumentTypes` plus `UTImportedTypeDeclarations`)
+- `build.sh`: builds `universal` (default), `arm64`, or `x86_64`; local builds ad-hoc sign the whole bundle for all architectures, `CODESIGN_IDENTITY` enables Developer ID + hardened runtime
+- `package-dmg.sh`: creates a distributable DMG named for the app architecture, with optional version suffix, Developer ID DMG signing and optional `notarytool` notarization + stapling
 - `DMG_README.txt`: bilingual guide included in the DMG
 - `outputs/EasyRead.app`: latest built app bundle
 - `NEXT_CHAT_PROMPT.md`: context for continuing development in a new conversation
@@ -100,30 +116,39 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 
 ## Build
 
-Requires macOS 12 or later and Swift 5.8 or later. No other software is required: MOBI/AZW reading is built in.
+Requires macOS 12 or later and the Xcode command line tools (`swiftc`, `lipo`, `codesign`). No other software is required: MOBI/AZW reading is built in.
 
 ```sh
-./build.sh
+./build.sh                  # defaults to ARCH=universal, ad-hoc signed
 open "outputs/EasyRead.app"
 ```
 
-By default the build script produces an unsigned Intel `x86_64` executable, which runs on Apple Silicon through Rosetta 2. To build natively for Apple Silicon or for both architectures:
+`ARCH` accepts `universal` (default), `arm64`, or `x86_64`:
 
 ```sh
 ARCH=arm64 ./build.sh
-ARCH=universal ./build.sh
+ARCH=x86_64 ./build.sh
 ```
 
-arm64 and universal builds are ad-hoc signed as a whole app bundle, because Apple Silicon requires signed code. Only the `x86_64` build is intentionally unsigned: an unsigned process gets the stable `unsigned:` keychain partition, so saved WebDAV passwords keep working across rebuilds. On first launch, use Finder's Open command (or System Settings → Privacy & Security → Open Anyway on newer macOS) if macOS blocks the unsigned app.
+Local development builds ad-hoc sign the whole bundle (`codesign --force --sign - --timestamp=none`) for every architecture, including `x86_64` so Intel slices run under Rosetta 2 on Apple Silicon (an unsigned `x86_64` executable is not produced anymore). Because ad-hoc cdhash changes on each rebuild, local dev builds use the open Keychain ACL for the saved WebDAV password and a rebuild can prompt once if the Keychain partition changed. Local dev builds are not signed by an Apple Developer ID certificate: on first launch use Finder's right-click **Open** or System Settings → Privacy & Security → Open Anyway.
+
+For formal signing with a **Developer ID Application** identity (hardened runtime + secure timestamp, verified with `codesign --verify --strict`):
+
+```sh
+CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh
+codesign --verify --strict --verbose=2 outputs/EasyRead.app
+```
+
+Keychain ACLs follow signature stability (`KeychainStore` checks `SecCodeCopySelf` + `SecCodeCopySigningInformation` for `kSecCodeSignatureAdhoc` / missing CodeDirectory flags): non-ad-hoc (Developer ID) builds write a **restricted self-only ACL** (other apps need user authorization, never "any app can read") with `requirePassphase` cleared so reads stay silent; ad-hoc/unsigned local dev builds use the open ACL so cdhash partition changes don't lock users out. Both modes verify the stored ACL and read the value back after saving.
 
 To create the distributable DMG (after building the app):
 
 ```sh
-./package-dmg.sh
-open "outputs/EasyRead-Mac-Intel.dmg"
+./package-dmg.sh                  # outputs/EasyRead-Mac-Universal.dmg for universal build
+./package-dmg.sh 0.9.6            # optional version: EasyRead-Mac-0.9.6-Universal.dmg
 ```
 
-The DMG is named after the built architecture (`EasyRead-Mac-Intel.dmg`, `EasyRead-Mac-ARM64.dmg`, or `EasyRead-Mac-Universal.dmg`). It contains the app, an Applications shortcut, and a bilingual installation guide. Ordinary users should download the DMG from the repository's [Releases](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) page instead of downloading the source ZIP.
+The DMG contains the app, an Applications shortcut, and a bilingual installation guide. Set `CODESIGN_IDENTITY` when running `package-dmg.sh` to sign both the app (if not already signed) and the DMG with that identity. Notarization runs automatically when `CODESIGN_IDENTITY` is set and either `NOTARYTOOL_KEYCHAIN_PROFILE` or all three of `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD` are set: it runs `xcrun notarytool submit --wait` and `xcrun stapler staple` on the DMG. Without those credentials it skips notarization and still produces the DMG without failing. Ordinary users should download signed releases from the repository's [Releases](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) page.
 
 MOBI, AZW, and AZW3 books are decoded by the built-in parser in a background thread; images are written only to a temporary directory. No external converter is launched. DRM-protected Kindle books cannot be decoded and show an explicit message instead.
 
@@ -162,7 +187,7 @@ Choose where the data lives:
 
 The choice is remembered and applies to later syncs only. EasyRead never moves or deletes the other folder, so switching back and forth cannot lose data.
 
-EasyRead reads the newest `readerzen.json` snapshot and stores books downloaded from the cloud in `~/Library/Application Support/IntelReader/ZenReaderBooks`; the downloaded cache is separate from the folder library. Book files live under `objects/books/` with the SHA-256 of the content as the file name (plus extension); each snapshot entry points to its object through `extraJSON.webdav.path`, and `fileSize` is stored as a raw byte count. Every new snapshot also gets a `manifest.json` (books index, exact `readerzen.json` SHA-256/size, snapshot history), and a root `manifest.json` is refreshed to point at the newest snapshot; only that shared pointer is overwritten, never an older snapshot.
+EasyRead reads the newest `readerzen.json` snapshot and stores books downloaded from the cloud in `~/Library/Application Support/IntelReader/ZenReaderBooks`; the downloaded cache is separate from the folder library. Book files live under `objects/books/` with the SHA-256 of the content as the file name (plus extension); each snapshot entry points to its object through `extraJSON.webdav.path`, and `fileSize` is stored as a raw byte count. Every new snapshot gets a `manifest.json` (books index, canonical payload `dataSha256`/`dataSize` per PROTOCOL.md §3, snapshot history capped at 20), and root `manifest.json` is committed with conditional WebDAV `PUT` (`If-Match` on ETag, `If-None-Match: *` when root manifest is 404). On HTTP 412 conflict the client re-reads root manifest, 3-way rebases `files` with `rebaseFiles` and merges `tombstones` with `mergeTombstones`, writes a fresh snapshot directory, and retries up to 4 times (backoff 0.3/0.8/1.5 s). Servers that omit ETag on GET fall back to merge-then-immediate PUT. New snapshot folders are named in UTC `yyyyMMdd-HHmmss-SSS-<6 lowercase hex>`, and `latestSnapshotIfExists` prefers root `manifest.json` `dataPath`, verifying `dataSha256`/`dataSize` when present (a mismatch aborts sync rather than treating it as empty), falling back to `createdAt`-newest snapshot body when root `dataPath` is absent. After root `manifest.json` commits, snapshot folders not protected by history and older than 7 days are pruned best-effort.
 
 Setup:
 
@@ -175,23 +200,36 @@ What the two direction actions do:
 
 - **上传 (Upload)** pushes Mac books missing from the cloud and this Mac's real reading positions to the selected WebDAV folder. A confirmation lists the books, total size, and how many matched books will receive positions.
 - **下载 (Download)** reads the newest snapshot, downloads missing cloud books, and restores their reading positions in the same pass. It is additive and asks for no confirmation.
-- Both actions write one **new** timestamped snapshot and never overwrite or delete older snapshots or existing cloud books.
+- Both actions write a **new** UTC + random-suffix snapshot folder and never overwrite another device's snapshot directory. History snapshot GC only removes unprotected folders at least 7 days old (folders in the latest `snapshots` history array are always kept).
 - Automatic sync (enabled in settings) downloads new cloud books, uploads local books missing from the server, and exchanges reading positions, at most every five minutes; the two buttons below provide an immediate manual sync.
 
 Deleting a book:
 
 - Right-click a WebDAV shelf book and choose **Delete from WebDAV & Remove**. EasyRead writes a new snapshot with `isRemove = 1`, `deleteDate`, and a matching `file` tombstone, then removes this Mac's shelf record and downloaded cache copy.
-- When a book is deleted on the phone or another device, the next sync on this Mac also removes its shelf record and downloaded cache copy; files that were not downloaded by EasyRead are never deleted.
-- Older snapshots and the book object already stored on the server are not touched, so the data can still be recovered from snapshot history. Other devices hide the book after their next sync.
+- When a book is deleted on the phone or another device, the next sync on this Mac removes its WebDAV shelf record and downloaded cache copy via `isRemove` or top-level `tombstones`. Unexplained "vanished" cleanup only removes `ZenBookCache` mirror files and only when the non-empty snapshot still anchors at least one local cloud book; foreign/empty snapshots never wipe the shelf. Folder-imported books (`.local` / `.iCloud`) are never removed by cloud tombstones.
+- Cloud deletion follows PROTOCOL.md §4.4: first write a tombstone snapshot and commit root `manifest.json` (`If-Match`/`If-None-Match`), then `DELETE` only `objects/` paths that no other live entry in the committed snapshot references (`DeletionRule.resolveDeletions`). Old snapshot folders are not edited, but a deleted `objects/` blob can no longer be fetched from them.
 
 Limits:
 
 - An empty EasyRead folder is initialized on the first sync. With the ZenReader compatibility folder, the phone's existing data is read if present; the first Mac sync creates an empty compatible snapshot when no snapshot exists yet.
-- Books are matched by format, title/author, and file size. Unmatched books are left untouched.
+- Books are matched by `objectID` (`zenObjectID` persisted on `LibraryBook`, learned from matched entries or after upload) or by format, title/author, and file size. Books with an `objectID` hit by top-level `tombstones` are never re-uploaded or re-downloaded. Progress conflicts: explicit upload pushes local progress (including 0% when a local progress timestamp exists); bidirectional mode compares timestamps with a ±1 s tolerance window (newer local pushes even a rewind to 0%; within ±1 s numeric comparison decides); untimestamped local records stay monotonic.
 - Another device must run its own sync to pick up a snapshot created on this Mac.
-- The WebDAV password is stored only in the macOS Keychain; HTTPS is required except for localhost testing. Since 0.4.9 all reads are silent. Since 0.4.15 EasyRead is built unsigned so its keychain partition is the stable `unsigned:` value, which is what keeps the saved password readable across rebuilds; the item also keeps an “allow all applications” ACL so no authorization dialog appears.
+- The WebDAV password is stored only in the macOS Keychain; HTTPS is required except for localhost testing. All reads are silent (`SecKeychainSetUserInteractionAllowed(false)`). On Developer ID / non-ad-hoc signed builds the keychain item has a restricted ACL trusting this app only; on ad-hoc/unsigned local dev builds it has an open ACL so rebuilds with changing cdhashes can still read it silently.
 - PDF positions are synced by page. TXT and EPUB positions are synced by chapter plus character offset. MOBI/AZW/AZW3 positions are approximate because the built-in parser may split chapters differently from the phone app.
 - Markdown, FB2, CBZ, RTF, and DOCX are Mac-side reading formats. WebDAV upload skips `.md` / `.markdown` / `.fb2` / `.cbz` / `.rtf` / `.docx` files because the ZenReader-compatible clients have no renderer for them, so they stay on this Mac's shelf and are never written into a cloud snapshot.
+
+## Reader Security, Storage and Performance Safety
+
+- **HTML whitelist + CSP**: `ReaderHtmlSanitizer` scans HTML linearly (no backtracking regex on book markup). `script`, `iframe`, `object`, `embed`, `form`, `link`, `meta`, `base`, `style`, `svg`, `math`, `template`, `noscript`, `input` and related elements are removed with their contents (void elements dropped alone); unknown tags are unwrapped keeping text. All `on*` and `srcdoc` attributes are stripped; `href` allows only relative/`#`/`http`/`https`/`mailto`/`tel`; `img src` allows relative workspace paths, `file:`, `easyread-comic:` and safe raster `data:image/...`; inline `style` rejects `expression(`, `javascript:`, `@import` and remote `url(...)`. All rendered formats (EPUB, MOBI, FB2, RTF, DOCX, Markdown, CBZ scroll, TXT) pass through `wrapDocument` with `default-src 'none'`, nonce-only `script-src`, locked-down `connect-src`/`object-src`/`frame-src`/`base-uri`/`form-action`, and local `img-src`/`font-src`. The render cache version was bumped so pre-CSP cached HTML is never reused. `WKWebView` uses public `underPageBackgroundColor`, disables automatic `javaScriptCanOpenWindowsAutomatically`, blocks subframe/remote navigation in the reader and opens clicked external links in `NSWorkspace`.
+- **ZIP decompression budgets**: `ZipArchive` enforces a 256 MB single-entry uncompressed limit (before allocation), a 1.5 GB cumulative session budget (`maxEntrySize`/`maxSessionSize` configurable, `resetSessionBudget()`), a 200x compression-ratio guard above 32 MB, and strict `produced == expectedSize` verification.
+- **Shelf file safety**: `library.json` remains a top-level array. Saves rotate existing non-empty main file to `library.json.bak` before atomic replacement. If main decoding fails, original bytes are preserved as `library.json.corrupt-<timestamp>` and the library recovers from `.bak`; if backup also fails the shelf stays empty, shows a startup alert with `loadErrorMessage`, and suppresses background overwrites until a real user change. `ZenBookCache` removes only orphan files not referenced by any `books` path, leaving referenced mirror files for offline reading.
+- **Reader performance**: `ReaderPagerScript` `anchorRect` locates needles through the shared text index (`indexOf` on cached strings plus `O(log N)` binary search on text nodes) with no `innerText` layout scans; shelf `zenProgress` chapter lookups run on a background serial queue with a 256-entry LRU cache and apply results only if the book is still open and its anchor has not moved.
+
+## Tests and CI
+
+`./tests/run-protocol-vectors.sh` compiles and runs the shared spec vectors plus standalone suites for canonical serialization/verification (`canonical-payload*.json`), sync policy/tombstones/anchor guard/rebase/UTC snapshot naming/GC/manifest fixture shape, `LibraryFileStore` backup/corruption recovery & cache orphans, ZIP bomb limits, HTML sanitizer + CSP, and a Node (`node:vm`) test of the real extracted `ReaderPagerScript` JS (`tests/reader-script-test.mjs`) asserting zero `innerText` reads and O(log N) anchor lookup.
+
+GitHub Actions `macos.yml` has top-level `contents: read` permissions, runs the full vector script on `macos-latest`, builds `ARCH=universal` and packages a DMG uploaded as a 30-day build artifact, and on `macos-v*` tags runs a `release` job (`contents: write`) that uploads the DMG with `gh release`.
 
 ---
 
@@ -208,7 +246,8 @@ GitHub 公开仓库：<https://github.com/KBDZequalsCK/EasyRead>（macOS 版源�
 - 从源码构建只需要 Xcode 命令行工具（Swift 5.8 或更新），不需要安装其他软件，所有书籍格式都由 App 自己解码。
 
 ```sh
-ARCH=universal ./build.sh   # 一次构建，两种芯片都原生运行
+./build.sh                  # 默认就是 universal 双架构构建
+ARCH=universal ./build.sh   # 显式指定 universal，两种芯片都原生运行
 ```
 
 书架、书签、缓存和 WebDAV 下载的书籍都放在 `~/Library/Application Support/IntelReader/`。这个目录名和 Bundle Identifier `local.codex.intelreader` 是项目最早期的内部命名，**故意保留不改**：改了会让老用户的书架、阅读进度和偏好全部变成孤儿数据。它们与支持的 CPU 架构没有任何关系。
@@ -231,7 +270,7 @@ ARCH=universal ./build.sh   # 一次构建，两种芯片都原生运行
 - 0.4.11 起每本书渲染好的阅读页会缓存在 `~/Library/Application Support/IntelReader/BookCache`：EPUB 只在首次打开时解压，MOBI/AZW/AZW3 只在首次打开时解码，之后重复打开直接读取缓存，约 1 秒内显示。缓存按“文件路径 + 大小 + 修改时间”失效，换了新文件会自动重建，旧缓存自动清理
 - 0.4.13 起**真实阅读位置**与手机对齐，而不只是书架上的百分比。每本书分别保存两个指标：`progress` 是 WebView 的滚动比例，`textProgress` 是全书提取文本的字符比例（极简阅读换算手机章节百分比所用的同一指标）。打开书时优先跳到同步来的手机句子锚点，没有锚点则按 `textProgress` 定位；滚动时同时回报两个值。文本模型不再把 `<head>` 计入正文，消除了 EPUB 约 1% 的偏移；PDF 页码改为四舍五入的 `(页 + 1) / 总页数`。这样《心理罪》在手机上 30% 的位置，Mac 会从同一段开始，而不是按滚动高度提前很多
 - 0.4.14 起支持 Markdown（`.md` / `.markdown`）阅读：由 `MarkdownRenderer.swift` 渲染标题、嵌套列表、任务列表、引用、代码块、表格、链接、删除线，以及相对文件路径的本地图片（以 data URL 内嵌，单张最多 10 MB）；原始 HTML 按文本显示。渲染结果沿用 BookCache、字号和日夜主题，重复打开直接读缓存。同时修复访达打开同一文件会收到两次打开事件、导致书被首次书架刷新关掉的问题，现在会按路径去重并保持打开
-- 0.4.15 起 EasyRead 按未签名（unsigned）构建。macOS 会把 ad-hoc 签名的钥匙串条目锁定到当次构建的 `cdhash:<哈希>` 分区，而哈希每次重建都会变，所以以前每改一次代码就要重输一次坚果云应用密码。未签名代码得到的是稳定的 `unsigned:` 分区。应用密码改存到新的 `EasyRead.ZenReaderWebDAV.v4` 条目，由未签名构建创建；升级后在设置里最后输入一次，之后重建都能静默读取，不再弹窗
+- 0.4.15（历史记录；当前已被本地 ad-hoc 构建与可选 Developer ID 签名取代，见下方“构建”说明）起 EasyRead 曾按未签名构建。macOS 会把 ad-hoc 签名的钥匙串条目锁定到当次构建的 `cdhash:<哈希>` 分区，而哈希每次重建都会变，所以以前每改一次代码就要重输一次坚果云应用密码。未签名代码得到的是稳定的 `unsigned:` 分区。应用密码改存到新的 `EasyRead.ZenReaderWebDAV.v4` 条目，由未签名构建创建；升级后在设置里最后输入一次，之后重建都能静默读取，不再弹窗
 - 0.4.16 起坚果云传输明显加快：书籍上传/下载最多 3 本并发，用 `uploadTask`/`downloadTask` 在磁盘与网络之间流式传输，不再把整本书读进内存；每次同步只列一次 `objects/books`，不再逐个对象探测。提取出的章节模型新增磁盘缓存 `~/Library/Application Support/IntelReader/TextModelCache`（按路径、大小、修改时间失效，最多 24 本），启动和同步不再重复解析每本 TXT/EPUB，也不会重复解码 MOBI。连接被服务器悄悄关闭时会自动重试一次。localhost mock（0.2 秒延迟、9 本约 630 KB）实测首次下载 3.1 秒，串行基线 8.2 秒；热缓存启动 0.1 秒。真实网络的下限仍取决于坚果云账号自身的带宽与延迟
 - 0.4.17 起坚果云书库栏和同步设置窗口都会显示实时同步状态，而不再只有笼统的“正在同步”：转动的进度指示器，加上“正在下载 2/5…”“正在整理阅读进度…”“正在写入云端快照…”等阶段文字。同步期间“上传 / 下载”按钮会禁用；完成后状态保留为“同步完成 · …”；空闲时若以前同步过，会显示“上次同步 14:32”，而不是只显示“准备同步”。日间和夜间主题使用同一套状态行
 - 0.4.18 起 Mac 上传的快照终于能被极简阅读校验通过。极简阅读并不是对 `readerzen.json` 的原始字节算 `dataSize`/`dataSha256`，而是先去掉顶层 `createdAt`，再用 Foundation 默认转义、排序键、紧凑 JSON 重新序列化后计算；旧版对上传字节做哈希，于是 Mac 新建的每个快照都被手机判为“WebDAV数据校验失败”。新版本按该规范写入摘要，并用五份手机已有快照重算大小与 SHA-256 逐一精确命中验证。同时修复上传后回写：推送结果不再伪装成云端更新（旧逻辑会把 `textProgress` 覆盖成滚动比例并清掉句子锚点），本机没有真实位置的书也不再覆盖手机已有的位置。旧的 Mac 快照仍是原始字节摘要，无法通过校验；需要从 0.4.18 再上传一次来更新根清单
@@ -280,7 +319,21 @@ ARCH=universal ./build.sh   # 一次构建，两种芯片都原生运行
 
 ## 项目目录说明
 
-- `Sources/EasyRead/main.swift`：主程序源码
+`build.sh` 会自动按字典序编译 `Sources/EasyRead/*.swift` 全部文件，新增或拆分文件无需手改源文件数组。
+
+- `Sources/EasyRead/main.swift`：程序入口、`MainViewController` 与 `AppDelegate`（约 2,000 行，其余模块拆到下列独立文件）
+- `Sources/EasyRead/LibraryModels.swift`：本地化 `L`、`BookSource`、`LibraryShelf`、`LibraryBook`（新增持久化 `zenObjectID`）、`ReaderChapter`、`ZenBookCache` 与孤儿缓存清理
+- `Sources/EasyRead/LibraryFileStore.swift`：纯 Foundation 的 `LibraryFileStore`（原子写、`.bak` 备份轮换、`.corrupt-<时间戳>` 保留损坏原件、失败恢复与禁止自动覆盖保护）与 `LibraryStore`
+- `Sources/EasyRead/CanonicalJSON.swift`：规范 JSON 序列化（`%.17g` 数字、`-0` 归一为零、`/` 转义、按 UTF-8 字节序排键）与 `dataSha256`/`dataSize` 校验
+- `Sources/EasyRead/ZenSnapshotRules.swift`：UTC 快照命名 `yyyyMMdd-HHmmss-SSS-<6hex>`、快照时间解析、`manifest` 构建与 7 天 GC 纯规则
+- `Sources/EasyRead/ZenSyncPolicy.swift`：纯进度冲突决策（含回退 0% 上传）、墓碑下载/上传/书架移除规则、锚定护栏与三方合并 `rebaseFiles`
+- `Sources/EasyRead/ZenReaderSync.swift`：同步主流程、ETag 条件发布 + 412 rebase + 历史快照 GC、文本模型与后台 `zenProgress` 计算缓存
+- `Sources/EasyRead/WebDAVClient.swift`：`ZenReaderWebDAVClient`（条件 PUT、ETag 读取、`deleteSnapshotFolder`、保留 `objects/` 删除白名单）、远端目录/服务商配置与错误类型
+- `Sources/EasyRead/KeychainStore.swift`：静默钥匙串读写；正式非 ad-hoc 签名用仅信任自身的受限 ACL，仅 ad-hoc/未签名本地开发构建用开放 ACL
+- `Sources/EasyRead/ReaderHtmlSanitizer.swift`：线性扫描白名单 HTML 清洗、严格 CSP 与文档包装 `wrapDocument`
+- `Sources/EasyRead/BookImporter.swift`：书籍导入与 HTML 文档构建（EPUB、MOBI、TXT、Markdown）及同文件内 EPUB XML 解析器
+- `Sources/EasyRead/FolderLibrary.swift`：`CloudFolderSync`、`FolderBookScanner`、`FolderLibraryStore`
+- `Sources/EasyRead/ReaderViewController.swift`、`SidebarViewController.swift`、`ZenSyncSettingsWindowController.swift`、`ShelfButtons.swift`：阅读器、侧栏、同步设置窗口与书架控件
 - `Sources/EasyRead/MarkdownRenderer.swift`：阅读器使用的轻量 Markdown → HTML 渲染器，不依赖第三方库
 - `Sources/EasyRead/MOBIParser.swift`：内置的 MOBI/AZW/AZW3 解码器（PalmDOC、HUFF/CDIC、KF8 重组、图片），不依赖第三方库
 - `Sources/EasyRead/ZipArchive.swift`：内置的 EPUB ZIP 读取器，使用 macOS 系统 zlib，不依赖第三方库
@@ -291,9 +344,9 @@ ARCH=universal ./build.sh   # 一次构建，两种芯片都原生运行
 - `Sources/EasyRead/DOCXRenderer.swift`：DOCX（WordprocessingML）渲染器
 - `Sources/EasyRead/ChapterHeading.swift`：共用的章节标题判断
 - `Sources/EasyRead/BookmarkStore.swift`：书签/笔记持久化（`bookmarks.json`）
-- `Info.plist`：App 元数据与文档类型声明
-- `build.sh`：构建 `x86_64`、`arm64` 或 Universal 版 App 的脚本（默认 Intel `x86_64`）
-- `package-dmg.sh`：按 App 架构生成带安装说明的 DMG
+- `Info.plist`：App 元数据与全部 12 种扩展名的文档类型及 UTI 声明（`CFBundleDocumentTypes` + `UTImportedTypeDeclarations`）
+- `build.sh`：构建 `universal`（默认）、`arm64` 或 `x86_64` 的脚本；本地默认整包 ad-hoc 签名，设置 `CODESIGN_IDENTITY` 时使用 Developer ID + hardened runtime 签名
+- `package-dmg.sh`：生成带安装说明的 DMG，支持版本号后缀、Developer ID 签名 DMG 及可选 `notarytool` 公证与 stapler 票据
 - `DMG_README.txt`：会放入 DMG 的中英双语安装说明
 - `outputs/EasyRead.app`：当前最新构建产物
 - `NEXT_CHAT_PROMPT.md`：给新对话继续协作用的开场提示
@@ -308,23 +361,34 @@ ARCH=universal ./build.sh   # 一次构建，两种芯片都原生运行
 open "outputs/EasyRead.app"
 ```
 
-默认构建生成未签名的 Intel `x86_64` 可执行文件，在 M 芯片 Mac 上通过 Rosetta 2 运行。需要原生 Apple Silicon 版或双架构版时：
+默认 `./build.sh` 生成 **Universal（`x86_64` + `arm64`）** 并对整个 App bundle 做 **ad-hoc 签名**（`codesign --force --sign - --timestamp=none`），Intel 和 Apple Silicon 都能原生运行；单独 `ARCH=x86_64` 构建同样做 ad-hoc 签名，因此可在 Apple Silicon 上通过 Rosetta 2 运行（不再生成未签名可执行文件）。ad-hoc `cdhash` 每次重建都会变化，本地开发构建因此使用开放钥匙串 ACL，重建后个别情况下可能弹一次钥匙串确认。本地开发包没有 Apple 证书签名，首次打开可在 Finder 右键选“打开”或在“系统设置 → 隐私与安全性”点“仍要打开”。
+
+正式发布用 Developer ID 签名（hardened runtime + 安全时间戳，自动执行 `codesign --verify --strict`）：
 
 ```sh
 ARCH=arm64 ./build.sh
-ARCH=universal ./build.sh
+CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./build.sh
 ```
 
-arm64 和 universal 构建会对整个 App bundle 做 ad-hoc 签名，因为 Apple Silicon 要求代码至少有签名。只有 `x86_64` 构建有意保持未签名（unsigned）：未签名进程在钥匙串中的分区固定为 `unsigned:`，重建后仍能读取已保存的 WebDAV 密码；ad-hoc 签名则会随构建改变 `cdhash` 分区。首次打开时可以在 Finder 中右键选择“打开”，或在新版 macOS 的“系统设置 → 隐私与安全性”中点“仍要打开”。
+钥匙串 ACL 按签名稳定性自动选择（检测 `kSecCodeSignatureAdhoc` 标志位）：正式非 ad-hoc 签名（Developer ID）写入**仅信任本应用的受限 ACL**，其他应用读取需用户授权，不再“任何应用可读”；仅本地 ad-hoc/未签名开发构建使用开放 ACL 以避免每次重建分区变化导致无法读取。两种模式写入后都会校验 ACL 类型并实际静默读回密码。
 
 生成可直接分发的 DMG：
 
 ```sh
-./package-dmg.sh
-open "outputs/EasyRead-Mac-Intel.dmg"
+./package-dmg.sh                  # 生成 outputs/EasyRead-Mac-Universal.dmg
+./package-dmg.sh 0.9.6            # 可传版本号，生成带版本号的文件名
 ```
 
-DMG 按构建架构命名（`EasyRead-Mac-Intel.dmg`、`EasyRead-Mac-ARM64.dmg` 或 `EasyRead-Mac-Universal.dmg`），内含 App、“应用程序”文件夹快捷方式和双语安装说明。普通用户应从仓库的 [Releases](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) 页面下载 DMG，不必下载源码 ZIP。
+DMG 内含 App、“应用程序”文件夹快捷方式和双语安装说明。打包时若设置 `CODESIGN_IDENTITY` 会同时用该证书给 App 和 DMG 签名；若还配置了 `NOTARYTOOL_KEYCHAIN_PROFILE` 或齐全的 `APPLE_ID` / `APPLE_TEAM_ID` / `APPLE_APP_SPECIFIC_PASSWORD`，会自动执行 `xcrun notarytool submit --wait` 与 `xcrun stapler staple` 完成公证和票据附加；无这些凭据时自动跳过公证，正常产出 ad-hoc DMG 不报错。普通用户应从仓库的 [Releases](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) 页面下载正式 DMG，不必下载源码 ZIP。
+
+### 同步协议、安全与数据保护要点（当前版本）
+
+- **快照命名与选最新**：新快照目录名为 UTC `yyyyMMdd-HHmmss-SSS-<6位小写hex>`（避免两台设备同毫秒撞目录），解析兼容旧 `yyyyMMdd-HHmmss-SSS` 与 `-<hex>` 后缀；`latestSnapshotIfExists` 优先按根 `manifest.json` 的 `dataPath` 读取，并在 manifest 带 `dataSha256`/`dataSize` 时按规范载荷（去掉顶层 `createdAt`）重算校验——校验不符直接报错停止同步，绝不当成“空快照”回退覆盖；仅根 manifest/`dataPath` 缺失（404）或所指正文 404 时回退列目录，按正文 `createdAt` 最大选最新且同样校验候选 manifest 摘要。
+- **ETag 条件发布与并发合并**：写新快照目录与目录内 `manifest.json` 后，用 `If-Match`（有 ETag）或 `If-None-Match: *`（根 manifest 404）条件 PUT 根 `manifest.json`；收到 HTTP 412 最多重试 4 次，每轮重新 GET 根 manifest 与最新快照正文（先校验摘要）后用 `rebaseFiles` + `mergeTombstones` 三方合并（远端删除墓碑不被本机进度编辑顶活）并退避 0.3/0.8/1.5 秒。服务器 GET 200 不返回 ETag 时退化为重读后立即合并 PUT。云端删书同样走这条安全发布路径，且**先提交墓碑快照与根 manifest 成功，再删除 `objects/` 中无其他存活条目引用的文件**（`deleteObject` 仍严格限制 `objects/` 路径）。
+- **墓碑与防清架护栏**：同步在下载前先收集 `tombstones`，下载候选、书架移除、上传候选过滤与上传预览使用同一套 `isRemove`/`isTombstoned` 规则（本机 `LibraryBook.zenObjectID` 持久化保存，匹配到 entry 或上传成功后自动回写）。无理由“消失清理”（vanished sweep）只清 `ZenBookCache` 镜像，且要求快照非空并满足锚定护栏（至少一个本机云端书架身份仍在快照中出现）；空快照或外来布局快照绝不清空书架。显式 `isRemove` 与 `tombstones` 精确删除不受锚定限制。进度冲突统一走 `ZenSyncPolicy.progressDecision`（与 core 一致，本机较新的时间戳即使回退到 0% 也允许 push）。
+- **历史快照与本地书架安全**：根 manifest 提交成功后仅 best-effort 清理不在最新历史保护集合中、且时间戳距今满 7 天的合法快照目录（复用 `deleteSnapshotFolder` 严格校验名称，单个失败忽略）。`library.json` 保持顶层数组格式，覆盖前把旧文件轮换成 `library.json.bak`；主文件损坏时保留 `library.json.corrupt-<时间戳>` 原件并从 `.bak` 恢复，双坏时保留原件、弹窗提示用户，并在用户做出真实更改前禁止后台用空书架覆盖。`ZenBookCache` 只清理没有任何书架 `path` 引用的孤儿文件，不动离线仍需阅读的被引用缓存。
+- **渲染与解压安全**：所有 HTML 渲染路径统一过 `ReaderHtmlSanitizer` 白名单清洗并带每次文档随机 nonce 的 CSP（书内 `<script>` 无执行机会，阅读器脚本由 `evaluateJavaScript` 注入可在此 CSP 下正常执行）；本地相对图片、`file:`、`data:image/...`、`easyread-comic:` 正常显示，远程图片被 CSP 拦截；阅读器已改用公开 `underPageBackgroundColor` 替代私有 KVC。`ZipArchive` 限制单条目解压上限默认 256MB、单次解压会话累计预算默认 1.5GB 和超大压缩比炸弹，解压前检查不盲目预分配。
+- **性能**：翻页脚本 `anchorRect` 改为在共享文本索引上用原生 `indexOf` + 二分查找文本节点定位（O(log N)，不再遍历全部块元素读 `innerText` 触发强制 reflow）；书架 `zenProgress` 文本定位放到后台串行队列并加 256 条 LRU 缓存，回主线程写回前校验该书仍在打开且锚点未过期。
 
 MOBI、AZW、AZW3 文件由内置解析器在后台线程解码，图片只写入临时目录，不再启动任何外部转换程序。带 DRM 的 Kindle 电子书无法解码，会显示明确提示。
 
@@ -384,14 +448,14 @@ EasyRead 读取最新的 `readerzen.json` 快照，下载的书籍保存在 `~/L
 
 - **上传**：把所选云端目录缺少的本机书籍，以及这台 Mac 上真正读过的阅读进度推送上去；写入新快照前会列出书名、总大小和会更新进度的匹配书籍数量，供你确认。
 - **下载**：读取最新快照，下载本机缺少的云端书籍，并在同一次操作里恢复它们的阅读进度；只做增量补充，不需要确认。
-- 两者都会新建一份带时间戳的快照，绝不覆盖或删除旧快照和云端已有书籍。
+- 两者都会新建一份带时间戳和随机后缀的快照目录，绝不覆盖其他设备的快照目录；根 `manifest.json` 用条件 PUT 提交，历史快照只清理未被最新历史保护且满 7 天的目录。
 - 设置里的“自动同步”会在打开 App 或切回前台时自动下载云端新书、上传本机缺少的书籍并交换阅读进度（至少间隔 5 分钟）；下方的“上传到云端 / 从云端下载”用于立即手动同步。
 
 删除 WebDAV 书籍：
 
 - 在 WebDAV 书库右键书籍，选择 **从 WebDAV 删除并移出书架**。App 会写入新快照，将条目设为 `isRemove = 1`、写入 `deleteDate`，并追加一条 `file` 墓碑，然后移除本机书架记录和下载缓存。
-- 在手机或其他设备上删除一本书后，这台 Mac 下次同步时会自动移除对应的书架记录和下载缓存；不是 EasyRead 下载的本机文件不会被删除。
-- 旧快照和服务器上已有的书籍对象不会被动，数据仍可从历史快照找回；其他设备下一次同步后书架里也不再显示这本书。
+- 在手机或其他设备上删除一本书后，这台 Mac 下次同步时会按 `isRemove` 或 `tombstones` 自动移除对应的 WebDAV 书架记录和下载缓存；满足非空与锚定护栏时才清理已消失的缓存镜像。从本机文件夹导入的书（`.local` / `.iCloud`）不会被云端墓碑删掉。
+- 云端删书遵守 PROTOCOL.md §4.4：先写入墓碑快照并用条件 PUT 提交根 `manifest.json`，成功后再删除 `objects/` 下没有其他存活条目引用的文件；墓碑提交失败不会删云端文件。其他设备下一次同步后书架里也不再显示这本书。
 
 前提与限制：
 

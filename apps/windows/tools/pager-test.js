@@ -18,6 +18,7 @@ const http = require('http');
 const { dumpDom } = require('./chromium');
 
 const ROOT = path.join(__dirname, '..');
+process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-pager-appdata-'));
 const books = require(path.join(ROOT, 'electron', 'books.js'));
 
 const MIME = {

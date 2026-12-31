@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveDeletions } from './deletion-rule.mjs';
 import { evaluatePositionCase } from './position-rule.mjs';
 import { evaluateTombstoneCase } from './tombstone-rule.mjs';
+import { isValidSnapshotName, parseSnapshotTimestampMs } from './snapshot-name-rule.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixtures = join(here, 'fixtures');
@@ -303,6 +304,22 @@ check('the manifest format version is 3', manifestStructure.formatVersion, 3);
 check('the manifest app identifier is readerZen', manifestStructure.app, 'readerZen');
 check('the manifest checksum describes the canonical payload',
   manifestStructure.checksumRelationship.canonicalPayloadRules.length, 4);
+
+// 9. Snapshot name validation and UTC timestamp parsing.
+for (const vector of load('snapshot-names.json').cases) {
+  check('snapshot name validity: ' + JSON.stringify(vector.name),
+    isValidSnapshotName(vector.name), vector.valid);
+  check('snapshot timestamp parse: ' + JSON.stringify(vector.name),
+    parseSnapshotTimestampMs(vector.name), vector.epochMs);
+}
+
+// 10. Sync format matrix contract.
+const syncFormats = load('sync-formats.json');
+check('sync format matrix matches the agreed 12 extensions',
+  syncFormats.extensions.slice().sort(),
+  ['azw', 'azw3', 'cbz', 'docx', 'epub', 'fb2', 'markdown', 'md', 'mobi', 'pdf', 'rtf', 'txt'].sort());
+check('sync format list has no duplicates',
+  new Set(syncFormats.extensions).size, syncFormats.extensions.length);
 
 // ----------------------------------------------------------------- report
 

@@ -1,3 +1,5 @@
+import { TextCodec } from '../parser/Bytes';
+
 /**
  * Small encoding helpers for the WebDAV client.
  *
@@ -38,56 +40,7 @@ export function utf8Encode(text: string): Uint8Array {
 }
 
 export function utf8Decode(bytes: Uint8Array): string {
-  let result = '';
-  let i = 0;
-  while (i < bytes.length) {
-    const first = bytes[i];
-    let code = 0;
-    let extra = 0;
-    if (first < 0x80) {
-      code = first;
-      extra = 0;
-    } else if ((first & 0xE0) === 0xC0) {
-      code = first & 0x1F;
-      extra = 1;
-    } else if ((first & 0xF0) === 0xE0) {
-      code = first & 0x0F;
-      extra = 2;
-    } else if ((first & 0xF8) === 0xF0) {
-      code = first & 0x07;
-      extra = 3;
-    } else {
-      result += '\uFFFD';
-      i += 1;
-      continue;
-    }
-    if (i + extra >= bytes.length) {
-      result += '\uFFFD';
-      break;
-    }
-    let valid = true;
-    for (let j = 1; j <= extra; j++) {
-      const byte = bytes[i + j];
-      if (byte === undefined || (byte & 0xC0) !== 0x80) {
-        valid = false;
-        break;
-      }
-      code = (code << 6) | (byte & 0x3F);
-    }
-    if (!valid) {
-      result += '\uFFFD';
-      i += 1;
-      continue;
-    }
-    i += extra + 1;
-    if (code > 0xFFFF) {
-      code -= 0x10000;
-      result += String.fromCharCode(0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF));
-    } else {
-      result += String.fromCharCode(code);
-    }
-  }
-  return result;
+  return TextCodec.decodeUtf8(bytes);
 }
 
 const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

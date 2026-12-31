@@ -1,5 +1,7 @@
 import { SyncBook, SyncHost, WebDavTransport, TextModel } from 'easyread_core';
+import { taskpool } from '@kit.ArkTS';
 import { LibraryBook } from '../model/LibraryModels';
+import { SimpleLruCache } from '../model/SimpleLruCache';
 import { LibraryStore } from './LibraryStore';
 import { SettingsStore } from './SettingsStore';
 import { BookmarkStore } from './BookmarkStore';
@@ -7,6 +9,7 @@ import { BookService } from './BookService';
 import { AppPaths, FileService } from './FileService';
 import { HashService } from './HashService';
 import { HarmonyWebDavTransport } from './WebDavClient';
+import { hashFileTask } from './HashTask';
 
 /**
  * HarmonyOS bindings for the shared sync engine.
@@ -16,8 +19,24 @@ import { HarmonyWebDavTransport } from './WebDavClient';
  * what happens to a book are in ZenSyncEngine.
  */
 export class HarmonySyncHost implements SyncHost {
+  private fileHashCache: SimpleLruCache<string, string> = new SimpleLruCache<string, string>(512);
+  private activeTransports: HarmonyWebDavTransport[] = [];
+
   transport(): WebDavTransport {
-    return new HarmonyWebDavTransport();
+    const transport = new HarmonyWebDavTransport();
+    this.activeTransports.push(transport);
+    return transport;
+  }
+
+  resetTransports(): void {
+    this.activeTransports = [];
+  }
+
+  cancelTransports(): void {
+    const copy = this.activeTransports.slice();
+    for (let i = 0; i < copy.length; i++) {
+      copy[i].cancel();
+    }
   }
 
   namespace(): string {
@@ -110,8 +129,13 @@ export class HarmonySyncHost implements SyncHost {
     (book as LibraryBook).zenProgress = value;
   }
 
+  /** Page count for PDF and CBZ page-based progress rules. */
   pdfPageCountOf(book: SyncBook): number {
-    return BookService.shared().pdfPageCount(book.id);
+    const local = book as LibraryBook;
+    if (local.format.toUpperCase() === 'CBZ') {
+      return BookService.shared().comicPageCountForSync(local);
+    }
+    return BookService.shared().pdfPageCount(local.id);
   }
 
   textModelOf(book: SyncBook): TextModel | null {
@@ -131,10 +155,25 @@ export class HarmonySyncHost implements SyncHost {
   }
 
   async sha256File(path: string): Promise<string> {
-    return HashService.sha256(FileService.readBytes(path));
+    const key = path + '|' + FileService.size(path) + '|' + FileService.mtimeMs(path);
+    const cached = this.fileHashCache.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+    let hex: string;
+    try {
+      const value = await taskpool.execute(hashFileTask, path);
+      hex = value as string;
+    } catch (error) {
+      hex = await HashService.sha256FileLocal(path);
+    }
+    this.fileHashCache.set(key, hex);
+    return hex;
   }
 
   yieldUi(): Promise<void> {
-    return Promise.resolve();
+    return new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, 0);
+    });
   }
 }

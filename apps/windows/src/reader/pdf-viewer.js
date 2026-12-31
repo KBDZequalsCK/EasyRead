@@ -60,7 +60,14 @@ function post(type, payload) {
   } catch {
     /* location.search is always available in the reader shell */
   }
-  host.postMessage(message, '*');
+  let targetOrigin = 'easyread://local';
+  try {
+    const refOrigin = new URL(document.referrer).origin;
+    if (refOrigin && refOrigin !== 'null') targetOrigin = refOrigin;
+  } catch {
+    /* keep the canonical host origin */
+  }
+  host.postMessage(message, targetOrigin);
 }
 
 function notify() {

@@ -26,6 +26,7 @@ public class ComicService {
 
     private final MainActivity activity;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private volatile boolean shutdown = false;
     private final Map<String, Listing> listings = new LinkedHashMap<String, Listing>(4, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, Listing> eldest) {
@@ -44,7 +45,13 @@ public class ComicService {
     }
 
     public void info(String id, String path) {
+        if (shutdown) {
+            return;
+        }
         executor.execute(() -> {
+            if (shutdown) {
+                return;
+            }
             JSONObject result = new JSONObject();
             try {
                 File file = AppPaths.check(activity, path);
@@ -60,12 +67,55 @@ public class ComicService {
                 } catch (Exception ignored) {
                 }
             }
-            callback("onComicInfo", result);
+            if (!shutdown) {
+                callback("onComicInfo", result);
+            }
         });
     }
 
+    public void clear(String path) {
+        if (shutdown) {
+            return;
+        }
+        try {
+            executor.execute(() -> {
+                try {
+                    File file = AppPaths.check(activity, path);
+                    synchronized (listings) {
+                        listings.remove(file.getAbsolutePath());
+                    }
+                    deleteRecursive(new File(AppPaths.cache(activity, "Comic"),
+                            AppPaths.hashName(file.getAbsolutePath())));
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void deleteRecursive(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursive(child);
+                }
+            }
+        }
+        file.delete();
+    }
+
     public void page(String id, String path, int index) {
+        if (shutdown) {
+            return;
+        }
         executor.execute(() -> {
+            if (shutdown) {
+                return;
+            }
             JSONObject result = new JSONObject();
             try {
                 File file = AppPaths.check(activity, path);
@@ -120,15 +170,19 @@ public class ComicService {
                 } catch (Exception ignored) {
                 }
             }
-            callback("onComicPage", result);
+            if (!shutdown) {
+                callback("onComicPage", result);
+            }
         });
     }
 
     private Listing listingFor(File file) throws Exception {
         String key = file.getAbsolutePath();
-        Listing cached = listings.get(key);
-        if (cached != null && cached.size == file.length() && cached.modified == file.lastModified()) {
-            return cached;
+        synchronized (listings) {
+            Listing cached = listings.get(key);
+            if (cached != null && cached.size == file.length() && cached.modified == file.lastModified()) {
+                return cached;
+            }
         }
         Listing listing = new Listing();
         listing.size = file.length();
@@ -143,7 +197,9 @@ public class ComicService {
             }
         }
         Collections.sort(listing.entries, ComicService::naturalCompare);
-        listings.put(key, listing);
+        synchronized (listings) {
+            listings.put(key, listing);
+        }
         return listing;
     }
 
@@ -229,6 +285,10 @@ public class ComicService {
     }
 
     public void shutdown() {
+        shutdown = true;
         executor.shutdownNow();
+        synchronized (listings) {
+            listings.clear();
+        }
     }
 }

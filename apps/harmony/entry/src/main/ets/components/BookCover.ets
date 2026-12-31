@@ -1,13 +1,36 @@
 import { LibraryBook } from '../model/LibraryModels';
 import { Theme } from './Theme';
+import { coverThumbnailPath, CoverThumbnailService } from '../service/CoverThumbnail';
 
 @Component
 export struct BookCover {
   @Prop book: LibraryBook = new LibraryBook();
   @Prop themeName: string = 'paper';
   @Prop showAuthor: boolean = true;
+  @State private failedCoverPath: string = '';
   onOpen: (book: LibraryBook) => void = (book: LibraryBook): void => {};
   onMenu: (book: LibraryBook) => void = (book: LibraryBook): void => {};
+
+  private coverSource(): string {
+    const cover = this.book.coverPath;
+    if (cover.length === 0) {
+      return '';
+    }
+    return 'file://' + (this.failedCoverPath === cover ? cover : coverThumbnailPath(cover));
+  }
+
+  private coverImageFailed(): void {
+    const cover = this.book.coverPath;
+    if (cover.length === 0 || this.failedCoverPath === cover) {
+      return;
+    }
+    this.failedCoverPath = cover;
+    CoverThumbnailService.ensure(cover).then((ready: boolean): void => {
+      if (ready && this.book.coverPath === cover && this.failedCoverPath === cover) {
+        this.failedCoverPath = '';
+      }
+    });
+  }
 
   private percent(): number {
     const value = this.book.displayProgress();
@@ -25,11 +48,14 @@ export struct BookCover {
     Column({ space: 8 }) {
       Stack({ alignContent: Alignment.TopStart }) {
         if (this.book.coverPath.length > 0) {
-          Image('file://' + this.book.coverPath)
+          Image(this.coverSource())
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
             .alt($r('app.media.app_icon'))
+            .onError((): void => {
+              this.coverImageFailed();
+            })
         } else {
           Column() {
             Blank()
@@ -133,8 +159,30 @@ export struct BookCover {
 export struct BookRow {
   @Prop book: LibraryBook = new LibraryBook();
   @Prop themeName: string = 'paper';
+  @State private failedCoverPath: string = '';
   onOpen: (book: LibraryBook) => void = (book: LibraryBook): void => {};
   onMenu: (book: LibraryBook) => void = (book: LibraryBook): void => {};
+
+  private coverSource(): string {
+    const cover = this.book.coverPath;
+    if (cover.length === 0) {
+      return '';
+    }
+    return 'file://' + (this.failedCoverPath === cover ? cover : coverThumbnailPath(cover));
+  }
+
+  private coverImageFailed(): void {
+    const cover = this.book.coverPath;
+    if (cover.length === 0 || this.failedCoverPath === cover) {
+      return;
+    }
+    this.failedCoverPath = cover;
+    CoverThumbnailService.ensure(cover).then((ready: boolean): void => {
+      if (ready && this.book.coverPath === cover && this.failedCoverPath === cover) {
+        this.failedCoverPath = '';
+      }
+    });
+  }
 
   private percent(): number {
     const value = this.book.displayProgress();
@@ -162,11 +210,14 @@ export struct BookRow {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
         if (this.book.coverPath.length > 0) {
-          Image('file://' + this.book.coverPath)
+          Image(this.coverSource())
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Cover)
             .alt($r('app.media.app_icon'))
+            .onError((): void => {
+              this.coverImageFailed();
+            })
         } else {
           Column() {
             Text(this.book.format)

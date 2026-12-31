@@ -2,6 +2,10 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+// Book pages run in isolated easyread-book:// frames and talk to the host via
+// session-scoped postMessage RPC; never expose the privileged IPC bridge there.
+if (location.protocol === 'easyread-book:') return;
+
 contextBridge.exposeInMainWorld('easyread', {
   bootstrap: () => ipcRenderer.invoke('app:bootstrap'),
 
@@ -64,6 +68,7 @@ contextBridge.exposeInMainWorld('easyread', {
       'menu:publisher-styles',
       'menu:language',
       'menu:about',
+      'menu:privacy',
       'app:open-paths',
       'webdav:update',
     ];

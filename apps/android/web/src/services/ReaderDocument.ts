@@ -2,9 +2,46 @@ import { LibraryBook, ReaderSettings } from '../model/LibraryModels';
 import { JsonCodec, JsonNode } from 'easyread_core';
 import { READER_SCRIPT } from '../reader/ReaderScript';
 
+export const READER_DOCUMENT_VERSION: string = '2';
+
+/** Generates a fresh alphanumeric nonce (>= 16 chars) for each reader document. */
+export function generateNonce(): string {
+  let hexPart = '';
+  try {
+    const cryptoObj = (globalThis as any).crypto;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(bytes);
+      for (let i = 0; i < bytes.length; i++) {
+        hexPart += bytes[i].toString(16);
+        if (hexPart.length >= 24) {
+          break;
+        }
+      }
+    }
+  } catch (error) {
+    hexPart = '';
+  }
+  let combined = hexPart + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  combined = combined.replace(/[^0-9a-z]/g, '7');
+  while (combined.length < 32) {
+    combined += Math.floor(Math.random() * 36).toString(36);
+  }
+  return combined.slice(0, 32);
+}
+
+export function buildReaderCsp(nonce: string): string {
+  return "default-src 'none'; script-src 'nonce-" + nonce + "'; " +
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+    "font-src 'self' data:; media-src 'self'; connect-src 'none'; " +
+    "frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+}
+
 export class ReaderDocument {
   static build(book: LibraryBook, bodyHtml: string, publisherCss: string,
     settings: ReaderSettings): string {
+    const nonce = generateNonce();
+    const csp = buildReaderCsp(nonce);
     const config = JsonNode.object();
     config.set('mode', JsonNode.string(settings.pageMode === 'scroll' ? 'scroll' : 'paged'));
     config.set('columns', JsonNode.string(settings.columns));
@@ -20,10 +57,11 @@ export class ReaderDocument {
     // locator snippet containing "</script>" must not break out of it.
     const configJson = JsonCodec.stringify(config, false, false, false).split('<').join('\\u003c');
 
-    const safePublisherCss = publisherCss.split('</style').join('<\\/style');
+    const safePublisherCss = publisherCss.replace(/<\/style/gi, '<\\/style');
     const fontDeclaration = ReaderDocument.fontDeclaration(settings.fontFamily);
     return '<!DOCTYPE html>\n<html lang="zh" data-theme="' + settings.theme +
       '" data-font="' + settings.fontFamily + '">\n<head>\n' +
+      '<meta http-equiv="Content-Security-Policy" content="' + csp + '"/>\n' +
       '<meta charset="utf-8"/>\n' +
       '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>\n' +
       '<title>' + ReaderDocument.escapeTitle(book.title) + '</title>\n' +
@@ -32,11 +70,11 @@ export class ReaderDocument {
       '</head>\n<body>\n' +
       '<div id="er-frame"><div id="er-viewport"><div id="er-paged" class="er-content">' +
       bodyHtml + '</div></div></div>\n' +
-      '<script>window.easyread = { postMessage: function (value) {' +
+      '<script nonce="' + nonce + '">window.easyread = { postMessage: function (value) {' +
       '  try { parent.postMessage(value, "*"); } catch (error) { }' +
       '} };</script>\n' +
-      '<script>window.__EASYREAD__ = ' + configJson + ';</script>\n' +
-      '<script>' + READER_SCRIPT + '</script>\n' +
+      '<script nonce="' + nonce + '">window.__EASYREAD__ = ' + configJson + ';</script>\n' +
+      '<script nonce="' + nonce + '">' + READER_SCRIPT + '</script>\n' +
       '</body>\n</html>';
   }
 

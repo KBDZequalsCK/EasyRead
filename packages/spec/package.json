@@ -8,7 +8,8 @@
     "./fixtures/*": "./fixtures/*"
   },
   "scripts": {
-    "test": "node run-vectors.mjs"
+    "test": "node run-vectors.mjs",
+    "build": "node build-vectors.mjs && node build-contract-vectors.mjs"
   },
   "license": "MIT"
 }

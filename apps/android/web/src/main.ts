@@ -7,6 +7,8 @@ import { BookService, PreparedBook } from './services/BookService';
 import { ZenSyncService } from './services/ZenSyncService';
 import { TextSupport } from './services/TextSupport';
 import { FileService } from './services/FileService';
+import { renderPrivacyPolicyHtml } from './services/PrivacyPolicyFormat';
+import { PRIVACY_POLICY_MARKDOWN } from './services/PrivacyPolicyData.generated';
 import { BookSource, BookmarkItem, LibraryBook, ReaderChapter, SyncResult } from './model/LibraryModels';
 
 type ReaderKind = 'none' | 'html' | 'pdf' | 'comic';
@@ -70,6 +72,14 @@ let searchCount: number = 0;
 let searchIndex: number = 0;
 let searchQuery: string = '';
 let syncRunning: boolean = false;
+let syncRunToken: number = 0;
+let syncWatchdogTimer: number = 0;
+let syncCancelRequested: boolean = false;
+let openingInProgress: boolean = false;
+const encodingWarnedBookIds: Set<string> = new Set<string>();
+const SYNC_WATCHDOG_MS: number = 15 * 60 * 1000;
+const coverFailureCache: Map<string, number> = new Map<string, number>();
+const COVER_RETRY_TTL_MS: number = 30000;
 let statusOverride: string = '';
 let importSource: string = BookSource.LOCAL;
 let toastTimer: number = 0;
@@ -197,14 +207,39 @@ function placeholderLetter(book: LibraryBook): string {
 }
 
 function coverHtml(book: LibraryBook): string {
+  // No synchronous JNI exists() per cover per render. The placeholder span
+  // always renders underneath the image; failed loads are recorded in memory
+  // (short TTL) and hidden by the delegated capture-phase error handler.
   const placeholder = '<span class="placeholder">' + esc(placeholderLetter(book)) + '</span>';
-  if (book.coverPath.length > 0 && FileService.exists(book.coverPath)) {
-    const src = Native.fileUrl(book.coverPath);
-    return '<div class="cover">' + placeholder +
-      '<img src="' + esc(src) + '" alt="" loading="lazy" style="position:absolute;left:0;top:0;object-position:top" ' +
-      'onerror="this.remove()"/></div>';
+  if (book.coverPath.length > 0) {
+    const failedAt = coverFailureCache.get(book.coverPath) || 0;
+    if (failedAt === 0 || Date.now() - failedAt >= COVER_RETRY_TTL_MS) {
+      const src = Native.fileUrl(book.coverPath);
+      return '<div class="cover">' + placeholder +
+        '<img src="' + esc(src) + '" alt="" loading="lazy" data-cover-path="' + esc(book.coverPath) + '" ' +
+        'style="position:absolute;left:0;top:0;object-position:top"/></div>';
+    }
   }
   return '<div class="cover">' + placeholder + '</div>';
+}
+
+function recordCoverLoadFailure(target: EventTarget | null): void {
+  if (!target || !(target instanceof HTMLImageElement)) {
+    return;
+  }
+  const coverPath = target.dataset.coverPath || '';
+  if (coverPath.length > 0) {
+    coverFailureCache.set(coverPath, Date.now());
+    while (coverFailureCache.size > 500) {
+      const oldest = coverFailureCache.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      coverFailureCache.delete(oldest.value);
+    }
+  }
+  // Placeholder underneath remains visible; remove broken image element.
+  target.remove();
 }
 
 function renderShelf(): void {
@@ -500,7 +535,7 @@ function showSyncSheet(): void {
     '<input id="sync-user" type="email" autocomplete="off" spellcheck="false" value="' + esc(config.username) + '"/></div>' +
     '<div class="field"><label>应用密码</label>' +
     '<input id="sync-password" type="password" autocomplete="off" spellcheck="false" value="' + esc(config.password) + '"/>' +
-    '<div class="note">在坚果云网页版「安全选项」中生成应用密码。密码只保存在本机 App 目录里。</div></div>' +
+    '<div class="note">在坚果云网页版「安全选项」中生成应用密码。密码使用本机 Keystore 密钥加密保存，不落明文配置。</div></div>' +
     '<div class="row-between" style="margin-top:14px"><span class="label">自动同步' +
     '<span class="hint">启动后每 5 分钟检查一次云端。</span></span>' +
     '<button class="switch' + (config.autoSync ? ' on' : '') + '" id="sync-auto"></button></div>' +
@@ -809,6 +844,7 @@ async function openBook(selected: LibraryBook): Promise<void> {
     return;
   }
   let prepared: PreparedBook;
+  openingInProgress = true;
   try {
     prepared = await bookService.prepare(book, settingsStore.reader);
   } catch (error) {
@@ -817,6 +853,8 @@ async function openBook(selected: LibraryBook): Promise<void> {
       showOverlay('打开失败：' + errText(error), true, true);
     }
     return;
+  } finally {
+    openingInProgress = false;
   }
   if (token !== openToken) {
     return;
@@ -828,6 +866,10 @@ async function openBook(selected: LibraryBook): Promise<void> {
     return;
   }
   preparedBook = prepared;
+  if (prepared.encodingWarning && !encodingWarnedBookIds.has(book.id)) {
+    encodingWarnedBookIds.add(book.id);
+    showToast(prepared.encodingWarning, 4200);
+  }
   chapters = prepared.chapters;
   totalPages = prepared.pageCount;
   if (prepared.kind === 'html') {
@@ -1497,9 +1539,40 @@ async function deleteFromCloud(book: LibraryBook): Promise<void> {
 
 /* ------------------------------ sync ------------------------------ */
 
+function cancelRunningSync(fromWatchdog: boolean): void {
+  if (!syncRunning) {
+    return;
+  }
+  syncCancelRequested = true;
+  try {
+    syncService.cancelSync();
+  } catch (error) {
+  }
+  if (fromWatchdog) {
+    // Hard reset so a wedged engine cannot lock the shelf forever. Bump the
+    // generation token so the old run's finally block cannot clobber new runs.
+    syncRunToken += 1;
+    if (syncWatchdogTimer) {
+      clearTimeout(syncWatchdogTimer);
+      syncWatchdogTimer = 0;
+    }
+    syncRunning = false;
+    syncCancelRequested = false;
+    statusOverride = '';
+    el<HTMLButtonElement>('btn-sync').classList.remove('syncing');
+    el<HTMLButtonElement>('btn-sync').title = '坚果云同步';
+    renderShelf();
+    showToast('同步超时，已自动取消，请稍后重试', 5000);
+  } else {
+    statusOverride = '正在取消同步…';
+    updateFooter();
+    showToast('正在取消同步…');
+  }
+}
+
 async function runSync(mode: string): Promise<void> {
   if (syncRunning) {
-    showToast('同步正在进行，请稍候');
+    showToast('同步正在进行，可点击左上角同步按钮取消');
     return;
   }
   const config = settingsStore.sync;
@@ -1509,16 +1582,36 @@ async function runSync(mode: string): Promise<void> {
     return;
   }
   syncRunning = true;
-  updateFooter();
+  syncCancelRequested = false;
+  const runToken = ++syncRunToken;
+  el<HTMLButtonElement>('btn-sync').classList.add('syncing');
+  el<HTMLButtonElement>('btn-sync').title = '正在同步，点击取消';
+  if (syncWatchdogTimer) {
+    clearTimeout(syncWatchdogTimer);
+  }
+  syncWatchdogTimer = window.setTimeout((): void => {
+    if (syncRunning && syncRunToken === runToken) {
+      cancelRunningSync(true);
+    }
+  }, SYNC_WATCHDOG_MS);
   statusOverride = '正在同步…';
   updateFooter();
   try {
     const result: SyncResult = await syncService.sync(
       store.bySource(BookSource.JIANGUOYUN), mode,
       (stage: string, done: number, total: number): void => {
+        if (runToken !== syncRunToken) {
+          return;
+        }
         statusOverride = stage + (total > 0 ? ' ' + done + ' / ' + total : '');
         updateFooter();
       });
+    if (runToken !== syncRunToken || syncCancelRequested) {
+      if (runToken === syncRunToken) {
+        showToast('已取消同步');
+      }
+      return;
+    }
     const parts: string[] = [];
     if (result.uploadedSnapshot.length > 0) {
       parts.push('新快照 ' + result.uploadedSnapshot);
@@ -1549,13 +1642,24 @@ async function runSync(mode: string): Promise<void> {
       closeReader();
     }
   } catch (error) {
-    showToast('同步失败：' + errText(error), 5200);
+    if (runToken === syncRunToken) {
+      showToast(syncCancelRequested ? '已取消同步' : '同步失败：' + errText(error), syncCancelRequested ? 2600 : 5200);
+    }
   } finally {
-    syncRunning = false;
-    statusOverride = '';
-    renderShelf();
-    if (currentBook !== null) {
-      updateHeading();
+    if (runToken === syncRunToken) {
+      if (syncWatchdogTimer) {
+        clearTimeout(syncWatchdogTimer);
+        syncWatchdogTimer = 0;
+      }
+      syncRunning = false;
+      syncCancelRequested = false;
+      statusOverride = '';
+      el<HTMLButtonElement>('btn-sync').classList.remove('syncing');
+      el<HTMLButtonElement>('btn-sync').title = '坚果云同步';
+      renderShelf();
+      if (currentBook !== null) {
+        updateHeading();
+      }
     }
   }
 }
@@ -1606,6 +1710,11 @@ function installMessageListener(): void {
 }
 
 function handleReaderMessage(payload: any): void {
+  // Strict whitelist of reader events; never eval or execute payload fields.
+  if (payload.type !== 'ready' && payload.type !== 'position' &&
+    payload.type !== 'layout' && payload.type !== 'search' && payload.type !== 'mode') {
+    return;
+  }
   if (payload.type === 'ready') {
     if (readyTimer) {
       clearTimeout(readyTimer);
@@ -1722,14 +1831,24 @@ function bindStatic(): void {
   el<HTMLButtonElement>('btn-import').addEventListener('click', (): void => {
     showImportSheet();
   });
+  el<HTMLButtonElement>('empty-import').addEventListener('click', (): void => {
+    showImportSheet();
+  });
   el<HTMLButtonElement>('btn-sync').addEventListener('click', (): void => {
-    showSyncSheet();
+    if (syncRunning) {
+      cancelRunningSync(false);
+    } else {
+      showSyncSheet();
+    }
   });
   el<HTMLButtonElement>('btn-sync-settings').addEventListener('click', (): void => {
     showSyncSheet();
   });
   el<HTMLButtonElement>('btn-settings').addEventListener('click', (): void => {
     showTypographySheet();
+  });
+  el<HTMLButtonElement>('btn-privacy').addEventListener('click', (): void => {
+    openSheet('隐私政策', renderPrivacyPolicyHtml(PRIVACY_POLICY_MARKDOWN));
   });
 
   const search = el<HTMLInputElement>('shelf-search');
@@ -1747,6 +1866,11 @@ function bindStatic(): void {
     activeSource = tab.dataset.source || BookSource.LOCAL;
     renderShelf();
   });
+
+  // Resource load errors do not bubble; capture phase catches cover failures.
+  el<HTMLDivElement>('book-list').addEventListener('error', (event: Event): void => {
+    recordCoverLoadFailure(event.target);
+  }, true);
 
   el<HTMLDivElement>('book-list').addEventListener('click', (event: MouseEvent): void => {
     const target = event.target as HTMLElement;
@@ -2096,6 +2220,7 @@ function boot(): void {
   installMessageListener();
   installNativeListeners();
   installGlobalHooks();
+  bookService.setPreheatGate((): boolean => openingInProgress || readerKind !== 'none');
   updateTabs();
   renderShelf();
   setBarVisibility('none');

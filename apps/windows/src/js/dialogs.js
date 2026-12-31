@@ -530,6 +530,53 @@
     dialog.showModal();
   }
 
+  // ------------------------------------------------------------- privacy
+
+  function refreshPrivacyMeta() {
+    var meta = el('privacyMeta');
+    if (!meta) return;
+    var policy = window.EASYREAD_PRIVACY || {};
+    var version = String(policy.version || '');
+    var effective = String(policy.effectiveDate || '');
+    meta.textContent =
+      I18n.getLanguage() === 'zh'
+        ? '生效日期：' + effective + ' · 版本 ' + version
+        : 'Effective: ' + effective + ' · Version ' + version;
+  }
+
+  function openPrivacy() {
+    var dialog = el('privacyDialog');
+    if (!dialog) return;
+    var policy = window.EASYREAD_PRIVACY || {};
+    var body = el('privacyBody');
+    body.innerHTML = typeof policy.html === 'string' ? policy.html : '';
+    body.scrollTop = 0;
+    refreshPrivacyMeta();
+    dialog.returnValue = '';
+    if (!dialog.open) dialog.showModal();
+
+    bind('privacyClose', 'click', function () {
+      dialog.close('cancel');
+    });
+    bind('privacyOk', 'click', function () {
+      dialog.close('ok');
+    });
+    body.onclick = function (event) {
+      var node = event.target;
+      while (node && node !== body && node.tagName !== 'A') node = node.parentNode;
+      if (!node || node.tagName !== 'A') return;
+      event.preventDefault();
+      var href = node.getAttribute('href') || '';
+      if (/^https?:/i.test(href) && window.easyread && typeof window.easyread.openExternal === 'function') {
+        window.easyread.openExternal(href);
+      }
+    };
+    dialog.focus();
+  }
+
+  bind('privacyBtn', 'click', openPrivacy);
+  bind('aboutPrivacyBtn', 'click', openPrivacy);
+
   window.Dialogs = {
     showToc: showToc,
     showBookmarks: showBookmarks,
@@ -537,6 +584,8 @@
     openMetaDialog: openMetaDialog,
     openWebdavDialog: openWebdavDialog,
     openAbout: openAbout,
+    openPrivacy: openPrivacy,
+    refreshPrivacyMeta: refreshPrivacyMeta,
     refreshBookmarks: refreshBookmarks,
   };
 })();

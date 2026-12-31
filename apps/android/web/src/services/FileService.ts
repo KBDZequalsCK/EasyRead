@@ -7,7 +7,7 @@ export class FileService {
     const dirs = [
       paths.files, paths.books, paths.cloudBooks,
       paths.cache, AppPaths.readerCache(), AppPaths.coverCache(),
-      AppPaths.comicCache(), AppPaths.pdfCache()
+      AppPaths.comicCache(), AppPaths.pdfCache(), AppPaths.modelsCache()
     ];
     for (let i = 0; i < dirs.length; i++) {
       FileService.ensureDir(dirs[i]);
@@ -49,12 +49,17 @@ export class FileService {
   }
 
   static writeTextAtomic(path: string, text: string): void {
+    // Never unlink the old file first: native rename uses POSIX rename(2),
+    // which atomically replaces the destination and keeps the old file intact
+    // if the temporary write fails.
     const temporary = path + '.tmp';
-    Native.writeText(temporary, text);
-    if (Native.exists(path)) {
-      Native.removeFile(path);
+    if (!Native.writeText(temporary, text)) {
+      Native.removeFile(temporary);
+      return;
     }
-    Native.rename(temporary, path);
+    if (!Native.rename(temporary, path)) {
+      Native.removeFile(temporary);
+    }
   }
 
   static delete(path: string): void {
@@ -89,5 +94,9 @@ export class FileService {
 
   static sha256File(path: string): string {
     return Native.sha256File(path);
+  }
+
+  static sha256FileAsync(path: string, timeoutMs?: number): Promise<string> {
+    return Native.sha256FileAsync(path, timeoutMs);
   }
 }

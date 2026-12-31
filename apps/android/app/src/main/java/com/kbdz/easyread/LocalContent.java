@@ -5,10 +5,13 @@ import android.webkit.MimeTypeMap;
 import android.webkit.WebResourceResponse;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -21,9 +24,14 @@ import java.util.Map;
  */
 public class LocalContent {
     private final MainActivity activity;
+    private volatile String bridgeToken = "";
 
     public LocalContent(MainActivity activity) {
         this.activity = activity;
+    }
+
+    void setBridgeToken(String token) {
+        this.bridgeToken = token == null ? "" : token;
     }
 
     public WebResourceResponse respond(Uri uri) {
@@ -46,7 +54,7 @@ public class LocalContent {
                 if (target == null || target.length() == 0) {
                     return notFound();
                 }
-                return serveFile(new File(target));
+                return serveFile(new File(target), "no-cache");
             }
             if (path.equals("/") || path.equals("/index.html")) {
                 return serveAsset("index.html");
@@ -64,6 +72,12 @@ public class LocalContent {
         }
         try {
             InputStream input = activity.getAssets().open("app/" + clean);
+            if ("index.html".equals(clean)) {
+                byte[] raw = readBounded(input, 8 * 1024 * 1024);
+                String html = new String(raw, StandardCharsets.UTF_8);
+                byte[] injected = injectBridgeToken(html, bridgeToken).getBytes(StandardCharsets.UTF_8);
+                return response(new ByteArrayInputStream(injected), "text/html", "OK", "no-cache");
+            }
             return response(input, mimeFor(clean), "OK", "no-cache");
         } catch (IOException error) {
             return notFound();
@@ -82,10 +96,10 @@ public class LocalContent {
         File root = AppPaths.cache(activity, "Reader");
         File bookDir = new File(root, sanitizeSegment(parts[0]));
         File target = new File(bookDir, parts[1]);
-        return serveFile(target);
+        return serveFile(target, cacheControlForBookPath(parts[1]));
     }
 
-    private WebResourceResponse serveFile(File target) {
+    private WebResourceResponse serveFile(File target, String cacheHeader) {
         try {
             File file = target.getCanonicalFile();
             if (!isInside(file, activity.getFilesDir()) && !isInside(file, activity.getCacheDir())) {
@@ -94,9 +108,28 @@ public class LocalContent {
             if (!file.isFile()) {
                 return notFound();
             }
-            return response(new FileInputStream(file), mimeFor(file.getName()), "OK", "no-cache");
+            return response(new FileInputStream(file), mimeFor(file.getName()), "OK", cacheHeader);
         } catch (Exception error) {
             return notFound();
+        }
+    }
+
+    private static byte[] readBounded(InputStream input, int maxBytes) throws IOException {
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            int total = 0;
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("资源过大");
+                }
+                output.write(buffer, 0, read);
+            }
+            return output.toByteArray();
+        } finally {
+            input.close();
         }
     }
 
@@ -106,15 +139,107 @@ public class LocalContent {
         return target.equals(base) || target.startsWith(base + File.separator);
     }
 
-    private static String sanitize(String value) {
+    static String sanitize(String value) {
+        if (value == null) {
+            return null;
+        }
         String clean = value.replace('\\', '/');
         while (clean.startsWith("/")) {
             clean = clean.substring(1);
         }
-        if (clean.length() == 0 || clean.contains("../") || clean.contains("/..") || clean.equals("..")) {
+        if (clean.length() == 0 || clean.contains("../") || clean.contains("/..") || clean.equals("..")
+                || clean.startsWith("..") || clean.contains("\0")) {
             return null;
         }
         return clean;
+    }
+
+    static String cacheControlForBookPath(String relative) {
+        if (relative == null) {
+            return "no-cache";
+        }
+        String lower = relative.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml")) {
+            return "no-cache";
+        }
+        return "private, max-age=3600";
+    }
+
+    /**
+     * Injects the per-process bridge token immediately before the main bundle
+     * script. Only hex tokens are accepted so the snippet cannot break out of
+     * the script or string literal. The on-disk index.html never has it.
+     */
+    static String injectBridgeToken(String html, String token) {
+        if (html == null) {
+            return "";
+        }
+        if (token == null || token.length() == 0) {
+            return html;
+        }
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            boolean hexChar = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hexChar) {
+                return html;
+            }
+        }
+        String snippet = "<script id=\"er-boot\" data-er-token=\"1\">window.__EASYREAD_BOOT_TOKEN__=\""
+                + token + "\";</script>\n";
+        int at = html.indexOf("<script");
+        if (at < 0) {
+            at = html.lastIndexOf("</body>");
+        }
+        if (at < 0) {
+            return html + snippet;
+        }
+        return html.substring(0, at) + snippet + html.substring(at);
+    }
+
+    /**
+     * Returns "allow", "external" or "block" for a WebView navigation.
+     * Pure java.net.URI logic so it can be unit-tested on the JVM.
+     */
+    static String navigationDecision(String url, boolean isMainFrame) {
+        if (url == null || url.length() == 0 || url.length() > 8192) {
+            return "block";
+        }
+        final URI uri;
+        try {
+            uri = new URI(url);
+        } catch (Exception error) {
+            return "block";
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null) {
+            return "block";
+        }
+        scheme = scheme.toLowerCase(Locale.ROOT);
+        String host = uri.getHost();
+        if ("https".equals(scheme) && host != null && "easyread.local".equalsIgnoreCase(host)
+                && uri.getUserInfo() == null) {
+            String path = uri.getPath();
+            if (path == null || path.indexOf("..") >= 0) {
+                return "block";
+            }
+            if (isMainFrame) {
+                if (path.equals("/") || path.equals("/index.html") || path.startsWith("/assets/")) {
+                    return "allow";
+                }
+                return "block";
+            }
+            if (path.startsWith("/book/")) {
+                return "allow";
+            }
+            return "block";
+        }
+        if ("http".equals(scheme) || "https".equals(scheme)) {
+            if (host == null || host.length() == 0) {
+                return "block";
+            }
+            return "external";
+        }
+        return "block";
     }
 
     private static String sanitizeSegment(String value) {
@@ -123,15 +248,15 @@ public class LocalContent {
 
     private WebResourceResponse response(InputStream stream, String mime, String status, String cache) {
         Map<String, String> headers = new HashMap<>();
-        headers.put("Access-Control-Allow-Origin", "*");
         headers.put("Cache-Control", cache);
-        WebResourceResponse result = new WebResourceResponse(mime, "UTF-8", 200, status, headers, stream);
-        return result;
+        headers.put("X-Content-Type-Options", "nosniff");
+        return new WebResourceResponse(mime, "UTF-8", 200, status, headers, stream);
     }
 
     private WebResourceResponse notFound() {
         Map<String, String> headers = new HashMap<>();
-        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", "no-cache");
+        headers.put("X-Content-Type-Options", "nosniff");
         return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", headers,
                 new ByteArrayInputStream(new byte[0]));
     }

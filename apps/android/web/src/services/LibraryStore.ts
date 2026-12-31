@@ -10,6 +10,7 @@ export class LibraryStore {
   activeSource: string = 'local';
   private loaded: boolean = false;
   private saveTimer: number = -1;
+  private progressTimer: number = -1;
 
   static shared(): LibraryStore {
     if (LibraryStore.instance === null) {
@@ -56,7 +57,7 @@ export class LibraryStore {
     }
   }
 
-  private static bookFromJson(node: any): LibraryBook | null {
+  static bookFromJson(node: any): LibraryBook | null {
     if (!node || typeof node.path !== 'string' || node.path.length === 0) {
       return null;
     }
@@ -83,6 +84,7 @@ export class LibraryStore {
     book.locatorProgress = LibraryStore.numberField(node, 'locatorProgress', -1);
     book.coverPath = LibraryStore.stringField(node, 'coverPath');
     book.pageCount = LibraryStore.numberField(node, 'pageCount', 0);
+    book.objectID = LibraryStore.stringField(node, 'objectID');
     if (book.title.length === 0) {
       const name = FileService.fileName(book.path);
       const dot = name.lastIndexOf('.');
@@ -103,28 +105,32 @@ export class LibraryStore {
     return 'b' + Date.now().toString(36) + Math.floor(Math.random() * 100000).toString(36);
   }
 
+  static bookToJson(book: LibraryBook): Record<string, unknown> {
+    return {
+      id: book.id,
+      title: book.title,
+      author: book.author,
+      format: book.format,
+      path: book.path,
+      size: book.size,
+      source: book.source,
+      addedAt: book.addedAt,
+      progress: book.progress,
+      textProgress: book.textProgress,
+      progressUpdatedAt: book.progressUpdatedAt,
+      zenPercent: book.zenPercent,
+      locatorText: book.locatorText,
+      locatorProgress: book.locatorProgress,
+      coverPath: book.coverPath,
+      pageCount: book.pageCount,
+      objectID: book.objectID
+    };
+  }
+
   private toJson(): string {
-    const list: any[] = [];
+    const list: Record<string, unknown>[] = [];
     for (let i = 0; i < this.books.length; i++) {
-      const book = this.books[i];
-      list.push({
-        id: book.id,
-        title: book.title,
-        author: book.author,
-        format: book.format,
-        path: book.path,
-        size: book.size,
-        source: book.source,
-        addedAt: book.addedAt,
-        progress: book.progress,
-        textProgress: book.textProgress,
-        progressUpdatedAt: book.progressUpdatedAt,
-        zenPercent: book.zenPercent,
-        locatorText: book.locatorText,
-        locatorProgress: book.locatorProgress,
-        coverPath: book.coverPath,
-        pageCount: book.pageCount
-      });
+      list.push(LibraryStore.bookToJson(this.books[i]));
     }
     return JSON.stringify({
       version: 1,
@@ -145,8 +151,14 @@ export class LibraryStore {
     if (!this.loaded) {
       return;
     }
+    // A full shelf write includes the latest progress too, so cancel any
+    // pending progress-only timer to avoid writing library.json twice.
+    if (this.progressTimer >= 0) {
+      window.clearTimeout(this.progressTimer);
+      this.progressTimer = -1;
+    }
     if (this.saveTimer >= 0) {
-      clearTimeout(this.saveTimer);
+      window.clearTimeout(this.saveTimer);
     }
     this.saveTimer = window.setTimeout((): void => {
       this.saveTimer = -1;
@@ -154,10 +166,34 @@ export class LibraryStore {
     }, 800);
   }
 
+  /**
+   * Debounced save for pure progress updates (page turns). Structural shelf
+   * changes still use scheduleSave(), and flush() writes immediately once.
+   */
+  scheduleProgressSave(): void {
+    if (!this.loaded) {
+      return;
+    }
+    if (this.saveTimer >= 0) {
+      return;
+    }
+    if (this.progressTimer >= 0) {
+      window.clearTimeout(this.progressTimer);
+    }
+    this.progressTimer = window.setTimeout((): void => {
+      this.progressTimer = -1;
+      this.saveNow();
+    }, 3000);
+  }
+
   flush(): void {
     if (this.saveTimer >= 0) {
-      clearTimeout(this.saveTimer);
+      window.clearTimeout(this.saveTimer);
       this.saveTimer = -1;
+    }
+    if (this.progressTimer >= 0) {
+      window.clearTimeout(this.progressTimer);
+      this.progressTimer = -1;
     }
     this.saveNow();
   }
@@ -231,7 +267,7 @@ export class LibraryStore {
     }
     book.progressUpdatedAt = Date.now();
     if (settled) {
-      this.scheduleSave();
+      this.scheduleProgressSave();
     }
   }
 

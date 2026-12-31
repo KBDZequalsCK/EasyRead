@@ -1,31 +1,47 @@
 /** Book format names and the position payload shared by the sync services. */
 
 export class BookFormats {
+  /** Single source of truth for formats synced and rendered by both clients. */
+  static readonly SYNCABLE_EXTENSIONS: string[] = [
+    'txt', 'epub', 'pdf', 'mobi', 'azw', 'azw3', 'fb2', 'cbz', 'rtf', 'docx', 'md', 'markdown'
+  ];
+
   static fromExtension(extension: string): string {
-    const lower = extension.toLowerCase();
-    if (lower === 'md' || lower === 'markdown') {
+    let lower = extension.toLowerCase().trim();
+    while (lower.startsWith('.')) {
+      lower = lower.substring(1);
+    }
+    if (BookFormats.SYNCABLE_EXTENSIONS.indexOf(lower) < 0) {
+      return '';
+    }
+    if (lower === 'markdown') {
       return 'MD';
     }
-    if (['txt', 'epub', 'pdf', 'mobi', 'azw', 'azw3', 'fb2', 'cbz', 'rtf', 'docx'].indexOf(lower) >= 0) {
-      return lower.toUpperCase();
-    }
-    return '';
+    return lower.toUpperCase();
   }
 
   static isSupported(extension: string): boolean {
     return BookFormats.fromExtension(extension).length > 0;
   }
 
+  static isSyncExtension(extension: string): boolean {
+    return BookFormats.isSupported(extension);
+  }
+
+  static isSyncable(format: string): boolean {
+    return BookFormats.fromExtension(format).length > 0;
+  }
+
   static isComic(format: string): boolean {
-    return format === 'CBZ';
+    return format.toUpperCase() === 'CBZ';
   }
 
   static isPdf(format: string): boolean {
-    return format === 'PDF';
+    return format.toUpperCase() === 'PDF';
   }
 
   static isPhoneSyncable(format: string): boolean {
-    return ['TXT', 'EPUB', 'PDF', 'MOBI', 'AZW', 'AZW3'].indexOf(format) >= 0;
+    return BookFormats.isSyncable(format);
   }
 }
 

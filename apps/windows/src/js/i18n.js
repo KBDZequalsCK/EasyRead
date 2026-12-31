@@ -55,6 +55,8 @@
     '保存': 'Save',
     '好': 'OK',
     '关闭': 'Close',
+    '隐私政策': 'Privacy Policy',
+    '查看隐私政策': 'Privacy Policy',
     '书中还没有书签或笔记': 'No bookmarks or notes yet',
     '未命名书签': 'Untitled bookmark',
     '进度': 'Progress',

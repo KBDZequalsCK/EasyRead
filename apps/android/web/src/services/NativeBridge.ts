@@ -2,6 +2,11 @@
  * Thin wrapper around the Android @JavascriptInterface. Everything that
  * cannot be done from a WebView (sandboxed file access, WebDAV, PDF and CBZ
  * extraction) is routed through here.
+ *
+ * Every native method takes the per-process boot token as its first argument.
+ * The token is read from window.__EASYREAD_BOOT_TOKEN__ (injected only into the
+ * served index.html), removed from window and the DOM immediately, and kept
+ * only in this module's closure.
  */
 
 export interface AppPathsInfo {
@@ -75,36 +80,105 @@ export interface ComicPageResult {
 }
 
 interface NativeApi {
-  version(): string;
-  paths(): string;
-  readText(path: string): string;
-  readBase64(path: string): string;
-  writeBase64(path: string, base64: string): boolean;
-  writeText(path: string, text: string): boolean;
-  exists(path: string): boolean;
-  fileSize(path: string): number;
-  mtime(path: string): number;
-  list(path: string): string;
-  delete(path: string): boolean;
-  mkdirs(path: string): boolean;
-  rename(from: string, to: string): boolean;
-  sha256(path: string): string;
-  importBooks(source: string): void;
-  httpRequest(id: string, method: string, url: string, headersJson: string,
+  version(token: string): string;
+  paths(token: string): string;
+  readText(token: string, path: string): string;
+  readBase64(token: string, path: string): string;
+  readChunkBase64(token: string, path: string, offset: number, length: number): string;
+  writeBase64(token: string, path: string, base64: string): boolean;
+  writeText(token: string, path: string, text: string): boolean;
+  exists(token: string, path: string): boolean;
+  fileSize(token: string, path: string): number;
+  mtime(token: string, path: string): number;
+  list(token: string, path: string): string;
+  delete(token: string, path: string): boolean;
+  mkdirs(token: string, path: string): boolean;
+  rename(token: string, from: string, to: string): boolean;
+  sha256(token: string, path: string): string;
+  sha256Async(token: string, id: string, path: string): void;
+  secretPut(token: string, key: string, plainValue: string): boolean;
+  secretGet(token: string, key: string): string;
+  secretDelete(token: string, key: string): boolean;
+  importBooks(token: string, source: string): void;
+  httpRequest(token: string, id: string, method: string, url: string, headersJson: string,
     bodyPath: string, bodyText: string, destPath: string, contentType: string): void;
-  pdfInfo(id: string, path: string): void;
-  pdfPage(id: string, path: string, index: number, width: number): void;
-  pdfClear(path: string): void;
-  comicInfo(id: string, path: string): void;
-  comicPage(id: string, path: string, index: number): void;
-  setTheme(bg: string, fg: string, lightBars: boolean): void;
-  setImmersive(immersive: boolean): void;
-  keepScreenOn(keep: boolean): void;
-  keyboardOverlay(overlay: boolean): void;
-  openExternal(url: string): void;
-  toast(text: string): void;
-  finishApp(): void;
-  tmpDir(): string;
+  httpCancel(token: string, id: string): void;
+  pdfInfo(token: string, id: string, path: string): void;
+  pdfPage(token: string, id: string, path: string, index: number, width: number): void;
+  pdfClear(token: string, path: string): void;
+  comicInfo(token: string, id: string, path: string): void;
+  comicPage(token: string, id: string, path: string, index: number): void;
+  comicClear(token: string, path: string): void;
+  setTheme(token: string, bg: string, fg: string, lightBars: boolean): void;
+  setImmersive(token: string, immersive: boolean): void;
+  keepScreenOn(token: string, keep: boolean): void;
+  keyboardOverlay(token: string, overlay: boolean): void;
+  openExternal(token: string, url: string): void;
+  toast(token: string, text: string): void;
+  finishApp(token: string): void;
+  tmpDir(token: string): string;
+}
+
+const MAX_READ_BYTES = 512 * 1024 * 1024;
+const READ_CHUNK_BYTES = 2 * 1024 * 1024;
+const HTTP_DEFAULT_TIMEOUT_MS = 75000;
+const HTTP_LARGE_TIMEOUT_MS = 180000;
+const PDF_COMIC_TIMEOUT_MS = 45000;
+const SHA_DEFAULT_TIMEOUT_MS = 120000;
+
+let cachedBootToken: string | null = null;
+
+export function consumeBootToken(winLike: any): string {
+  if (cachedBootToken !== null) {
+    return cachedBootToken;
+  }
+  let token = '';
+  try {
+    if (winLike && typeof winLike.__EASYREAD_BOOT_TOKEN__ === 'string') {
+      token = winLike.__EASYREAD_BOOT_TOKEN__;
+    }
+    if (winLike && '__EASYREAD_BOOT_TOKEN__' in winLike) {
+      try {
+        delete winLike.__EASYREAD_BOOT_TOKEN__;
+      } catch (deleteError) {
+        try {
+          winLike.__EASYREAD_BOOT_TOKEN__ = undefined;
+        } catch (assignError) {
+        }
+      }
+    }
+    const doc = winLike ? winLike.document : null;
+    if (doc && typeof doc.querySelectorAll === 'function') {
+      const scripts = doc.querySelectorAll('script[data-er-token], script#er-boot');
+      for (let i = 0; i < scripts.length; i++) {
+        const script = scripts[i];
+        if (script && typeof script.remove === 'function') {
+          script.remove();
+        }
+      }
+    }
+    if (doc && typeof doc.getElementById === 'function') {
+      const byId = doc.getElementById('er-boot');
+      if (byId && typeof byId.remove === 'function') {
+        byId.remove();
+      }
+    }
+  } catch (error) {
+    // Token string was already captured into the closure.
+  }
+  cachedBootToken = token;
+  return token;
+}
+
+export function __resetBridgeTokenForTests(): void {
+  cachedBootToken = null;
+}
+
+function bridgeToken(): string {
+  if (cachedBootToken === null && typeof window !== 'undefined') {
+    consumeBootToken(window);
+  }
+  return cachedBootToken !== null ? cachedBootToken : '';
 }
 
 function api(): NativeApi {
@@ -148,18 +222,53 @@ interface HttpWaiter {
   resolve: (value: NativeHttpResponse) => void;
   reject: (error: Error) => void;
   progress: ((bytes: number, total: number, direction: string) => void) | null;
+  timer: any;
+  onEnd: ((id: string) => void) | null;
+}
+
+interface ShaWaiter {
+  resolve: (value: string) => void;
+  reject: (error: Error) => void;
+  timer: any;
+}
+
+interface ResultWaiter<T> {
+  resolve: (value: T) => void;
+  timer: any;
+  failure: (message: string) => T;
 }
 
 const httpWaiters: Map<string, HttpWaiter> = new Map();
-const pdfInfoWaiters: Map<string, (value: PdfInfoResult) => void> = new Map();
-const pdfPageWaiters: Map<string, (value: PdfPageResult) => void> = new Map();
-const comicInfoWaiters: Map<string, (value: ComicInfoResult) => void> = new Map();
-const comicPageWaiters: Map<string, (value: ComicPageResult) => void> = new Map();
+const shaWaiters: Map<string, ShaWaiter> = new Map();
+const pdfInfoWaiters: Map<string, ResultWaiter<PdfInfoResult>> = new Map();
+const pdfPageWaiters: Map<string, ResultWaiter<PdfPageResult>> = new Map();
+const comicInfoWaiters: Map<string, ResultWaiter<ComicInfoResult>> = new Map();
+const comicPageWaiters: Map<string, ResultWaiter<ComicPageResult>> = new Map();
 let sequence = 0;
+
+function randomHex(bytesCount: number): string {
+  const out: string[] = [];
+  try {
+    const cryptoObj = (globalThis as any).crypto;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+      const bytes = new Uint8Array(bytesCount);
+      cryptoObj.getRandomValues(bytes);
+      for (let i = 0; i < bytes.length; i++) {
+        out.push((bytes[i] < 16 ? '0' : '') + bytes[i].toString(16));
+      }
+      return out.join('');
+    }
+  } catch (error) {
+  }
+  for (let i = 0; i < bytesCount * 2; i++) {
+    out.push(Math.floor(Math.random() * 16).toString(16));
+  }
+  return out.join('');
+}
 
 function nextId(prefix: string): string {
   sequence += 1;
-  return prefix + '-' + sequence + '-' + Date.now().toString(36);
+  return prefix + '-' + randomHex(16) + '-' + sequence.toString(36);
 }
 
 function parse(json: string): any {
@@ -170,6 +279,16 @@ function parse(json: string): any {
   }
 }
 
+function settleResult<T>(map: Map<string, ResultWaiter<T>>, data: { id: string } & T): void {
+  const waiter = map.get(data.id);
+  if (!waiter) {
+    return;
+  }
+  clearTimeout(waiter.timer);
+  map.delete(data.id);
+  waiter.resolve(data);
+}
+
 export function installNativeCallbacks(): void {
   (window as unknown as { NativeUI: unknown }).NativeUI = {
     onImportStarted: (json: string): void => emit('importStarted', parse(json)),
@@ -177,13 +296,18 @@ export function installNativeCallbacks(): void {
     onHttpResult: (json: string): void => {
       const data = parse(json) as NativeHttpResponse;
       const waiter = httpWaiters.get(data.id);
-      if (waiter) {
-        httpWaiters.delete(data.id);
-        if (data.ok || (data.status && data.status > 0)) {
-          waiter.resolve(data);
-        } else {
-          waiter.reject(new Error(data.error || '网络请求失败'));
-        }
+      if (!waiter) {
+        return;
+      }
+      clearTimeout(waiter.timer);
+      httpWaiters.delete(data.id);
+      if (waiter.onEnd) {
+        waiter.onEnd(data.id);
+      }
+      if (data.ok || (data.status && data.status > 0)) {
+        waiter.resolve(data);
+      } else {
+        waiter.reject(new Error(data.error || '网络请求失败'));
       }
     },
     onHttpProgress: (json: string): void => {
@@ -193,44 +317,31 @@ export function installNativeCallbacks(): void {
         waiter.progress(Number(data.bytes) || 0, Number(data.total) || 0, String(data.direction || ''));
       }
     },
-    onPdfInfo: (json: string): void => {
-      const data = parse(json) as PdfInfoResult;
-      const waiter = pdfInfoWaiters.get(data.id);
-      if (waiter) {
-        pdfInfoWaiters.delete(data.id);
-        waiter(data);
+    onSha256Result: (json: string): void => {
+      const data = parse(json);
+      const id = String(data.id || '');
+      const waiter = shaWaiters.get(id);
+      if (!waiter) {
+        return;
+      }
+      clearTimeout(waiter.timer);
+      shaWaiters.delete(id);
+      if (data.ok && typeof data.sha256 === 'string' && data.sha256.length > 0) {
+        waiter.resolve(data.sha256);
+      } else {
+        waiter.reject(new Error(data.error || '计算文件哈希失败'));
       }
     },
-    onPdfPage: (json: string): void => {
-      const data = parse(json) as PdfPageResult;
-      const waiter = pdfPageWaiters.get(data.id);
-      if (waiter) {
-        pdfPageWaiters.delete(data.id);
-        waiter(data);
-      }
-    },
-    onComicInfo: (json: string): void => {
-      const data = parse(json) as ComicInfoResult;
-      const waiter = comicInfoWaiters.get(data.id);
-      if (waiter) {
-        comicInfoWaiters.delete(data.id);
-        waiter(data);
-      }
-    },
-    onComicPage: (json: string): void => {
-      const data = parse(json) as ComicPageResult;
-      const waiter = comicPageWaiters.get(data.id);
-      if (waiter) {
-        comicPageWaiters.delete(data.id);
-        waiter(data);
-      }
-    }
+    onPdfInfo: (json: string): void => settleResult(pdfInfoWaiters, parse(json)),
+    onPdfPage: (json: string): void => settleResult(pdfPageWaiters, parse(json)),
+    onComicInfo: (json: string): void => settleResult(comicInfoWaiters, parse(json)),
+    onComicPage: (json: string): void => settleResult(comicPageWaiters, parse(json))
   };
 }
 
 export function version(): string {
   try {
-    return api().version();
+    return api().version(bridgeToken());
   } catch (error) {
     return 'web';
   }
@@ -238,7 +349,7 @@ export function version(): string {
 
 export function paths(): AppPathsInfo {
   try {
-    return parse(api().paths()) as AppPathsInfo;
+    return parse(api().paths(bridgeToken())) as AppPathsInfo;
   } catch (error) {
     return { files: '', cache: '', books: '', cloudBooks: '' };
   }
@@ -246,7 +357,7 @@ export function paths(): AppPathsInfo {
 
 export function readText(path: string): string {
   try {
-    return api().readText(path);
+    return api().readText(bridgeToken(), path);
   } catch (error) {
     return '';
   }
@@ -254,7 +365,7 @@ export function readText(path: string): string {
 
 export function readBase64(path: string): string {
   try {
-    return api().readBase64(path);
+    return api().readBase64(bridgeToken(), path);
   } catch (error) {
     return '';
   }
@@ -276,30 +387,109 @@ export function base64ToBytes(value: string): Uint8Array {
   }
 }
 
+/** Decodes one Base64 chunk straight into target at targetOffset (no extra array copy). */
+export function base64ToBytesInto(value: string, target: Uint8Array, targetOffset: number): number {
+  if (!value) {
+    return 0;
+  }
+  const binary = atob(value);
+  if (targetOffset < 0 || targetOffset + binary.length > target.length) {
+    throw new Error('读取分块超出目标缓冲区');
+  }
+  for (let i = 0; i < binary.length; i++) {
+    target[targetOffset + i] = binary.charCodeAt(i);
+  }
+  return binary.length;
+}
+
+/** Assembles offset-addressed chunks into one exact buffer; throws on gaps/overlaps/bad totals. */
+export function assembleChunks(
+  totalLength: number,
+  chunks: Array<{ offset: number; data: Uint8Array }>
+): Uint8Array {
+  if (!Number.isFinite(totalLength) || totalLength < 0 || Math.floor(totalLength) !== totalLength) {
+    throw new Error('非法的目标缓冲区长度');
+  }
+  const ordered = chunks.slice().sort((a, b) => a.offset - b.offset);
+  const result = new Uint8Array(totalLength);
+  let expectedOffset = 0;
+  for (let i = 0; i < ordered.length; i++) {
+    const chunk = ordered[i];
+    if (!chunk || !chunk.data || chunk.offset < 0) {
+      throw new Error('非法的分块数据');
+    }
+    if (chunk.offset !== expectedOffset) {
+      throw new Error('分块偏移存在空洞或重叠');
+    }
+    if (chunk.offset + chunk.data.length > totalLength) {
+      throw new Error('分块长度超出总字节数');
+    }
+    result.set(chunk.data, chunk.offset);
+    expectedOffset += chunk.data.length;
+  }
+  if (expectedOffset !== totalLength) {
+    throw new Error('分块总字节数与预期不符');
+  }
+  return result;
+}
+
 export function bytesToBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) {
+    return '';
+  }
   const parts: string[] = [];
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
     const slice = bytes.subarray(i, Math.min(bytes.length, i + chunk));
-    let text = '';
-    for (let j = 0; j < slice.length; j++) {
-      text += String.fromCharCode(slice[j]);
-    }
-    parts.push(text);
+    parts.push(String.fromCharCode.apply(null, slice as unknown as number[]));
   }
   return btoa(parts.join(''));
+}
+
+export function readChunkBase64(path: string, offset: number, length: number): string {
+  try {
+    return api().readChunkBase64(bridgeToken(), path, offset, length);
+  } catch (error) {
+    return '';
+  }
 }
 
 export function readBytes(path: string): Uint8Array {
   if (!exists(path)) {
     return new Uint8Array(0);
   }
-  return base64ToBytes(readBase64(path));
+  const total = fileSize(path);
+  if (total <= 0) {
+    return new Uint8Array(0);
+  }
+  if (total > MAX_READ_BYTES) {
+    throw new Error('文件过大（超过 512MB），无法一次读入');
+  }
+  const output = new Uint8Array(total);
+  let offset = 0;
+  while (offset < total) {
+    const expected = Math.min(READ_CHUNK_BYTES, total - offset);
+    let encoded = '';
+    try {
+      encoded = api().readChunkBase64(bridgeToken(), path, offset, expected);
+    } catch (error) {
+      throw new Error('读取文件分块失败：' + (error instanceof Error ? error.message : String(error)));
+    }
+    if (!encoded) {
+      throw new Error('读取文件分块失败（偏移 ' + offset + '）');
+    }
+    const written = base64ToBytesInto(encoded, output, offset);
+    if (written !== expected) {
+      throw new Error('文件分块长度不符（偏移 ' + offset + '）');
+    }
+    offset += expected;
+  }
+  return output;
 }
 
 export function writeText(path: string, text: string): boolean {
   try {
-    return api().writeText(path, text);
+    return api().writeText(bridgeToken(), path, text);
   } catch (error) {
     return false;
   }
@@ -307,7 +497,7 @@ export function writeText(path: string, text: string): boolean {
 
 export function writeBytes(path: string, bytes: Uint8Array): boolean {
   try {
-    return api().writeBase64(path, bytesToBase64(bytes));
+    return api().writeBase64(bridgeToken(), path, bytesToBase64(bytes));
   } catch (error) {
     return false;
   }
@@ -318,7 +508,7 @@ export function exists(path: string): boolean {
     return false;
   }
   try {
-    return api().exists(path);
+    return api().exists(bridgeToken(), path);
   } catch (error) {
     return false;
   }
@@ -326,7 +516,7 @@ export function exists(path: string): boolean {
 
 export function fileSize(path: string): number {
   try {
-    return api().fileSize(path);
+    return api().fileSize(bridgeToken(), path);
   } catch (error) {
     return 0;
   }
@@ -334,7 +524,7 @@ export function fileSize(path: string): number {
 
 export function mtime(path: string): number {
   try {
-    return api().mtime(path);
+    return api().mtime(bridgeToken(), path);
   } catch (error) {
     return 0;
   }
@@ -342,7 +532,7 @@ export function mtime(path: string): number {
 
 export function list(path: string): string[] {
   try {
-    const value = JSON.parse(api().list(path));
+    const value = JSON.parse(api().list(bridgeToken(), path));
     return Array.isArray(value) ? value as string[] : [];
   } catch (error) {
     return [];
@@ -354,7 +544,7 @@ export function removeFile(path: string): boolean {
     return false;
   }
   try {
-    return api().delete(path);
+    return api().delete(bridgeToken(), path);
   } catch (error) {
     return false;
   }
@@ -362,7 +552,7 @@ export function removeFile(path: string): boolean {
 
 export function mkdirs(path: string): boolean {
   try {
-    return api().mkdirs(path);
+    return api().mkdirs(bridgeToken(), path);
   } catch (error) {
     return false;
   }
@@ -370,7 +560,7 @@ export function mkdirs(path: string): boolean {
 
 export function rename(from: string, to: string): boolean {
   try {
-    return api().rename(from, to);
+    return api().rename(bridgeToken(), from, to);
   } catch (error) {
     return false;
   }
@@ -378,15 +568,58 @@ export function rename(from: string, to: string): boolean {
 
 export function sha256File(path: string): string {
   try {
-    return api().sha256(path);
+    return api().sha256(bridgeToken(), path);
   } catch (error) {
     return '';
   }
 }
 
+export function sha256FileAsync(path: string, timeoutMs: number = SHA_DEFAULT_TIMEOUT_MS): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const id = nextId('sha');
+    const waitMs = timeoutMs > 0 ? timeoutMs : SHA_DEFAULT_TIMEOUT_MS;
+    const timer = setTimeout((): void => {
+      shaWaiters.delete(id);
+      reject(new Error('计算文件哈希超时'));
+    }, waitMs);
+    shaWaiters.set(id, { resolve: resolve, reject: reject, timer: timer });
+    try {
+      api().sha256Async(bridgeToken(), id, path);
+    } catch (error) {
+      clearTimeout(timer);
+      shaWaiters.delete(id);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+export function secretPut(key: string, plainValue: string): boolean {
+  try {
+    return api().secretPut(bridgeToken(), key, plainValue);
+  } catch (error) {
+    return false;
+  }
+}
+
+export function secretGet(key: string): string {
+  try {
+    return api().secretGet(bridgeToken(), key);
+  } catch (error) {
+    return '';
+  }
+}
+
+export function secretDelete(key: string): boolean {
+  try {
+    return api().secretDelete(bridgeToken(), key);
+  } catch (error) {
+    return false;
+  }
+}
+
 export function importBooks(source: string): void {
   try {
-    api().importBooks(source);
+    api().importBooks(bridgeToken(), source);
   } catch (error) {
     emit('importDone', { ok: false, cancelled: true, files: [] });
   }
@@ -398,49 +631,49 @@ export function fileUrl(path: string): string {
 
 export function openExternal(url: string): void {
   try {
-    api().openExternal(url);
+    api().openExternal(bridgeToken(), url);
   } catch (error) {
   }
 }
 
 export function toast(text: string): void {
   try {
-    api().toast(text);
+    api().toast(bridgeToken(), text);
   } catch (error) {
   }
 }
 
 export function setTheme(bg: string, fg: string, lightBars: boolean): void {
   try {
-    api().setTheme(bg, fg, lightBars);
+    api().setTheme(bridgeToken(), bg, fg, lightBars);
   } catch (error) {
   }
 }
 
 export function setImmersive(value: boolean): void {
   try {
-    api().setImmersive(value);
+    api().setImmersive(bridgeToken(), value);
   } catch (error) {
   }
 }
 
 export function keepScreenOn(value: boolean): void {
   try {
-    api().keepScreenOn(value);
+    api().keepScreenOn(bridgeToken(), value);
   } catch (error) {
   }
 }
 
 export function keyboardOverlay(value: boolean): void {
   try {
-    api().keyboardOverlay(value);
+    api().keyboardOverlay(bridgeToken(), value);
   } catch (error) {
   }
 }
 
 export function finishApp(): void {
   try {
-    api().finishApp();
+    api().finishApp(bridgeToken());
   } catch (error) {
   }
 }
@@ -451,79 +684,181 @@ export interface HttpOptions {
   bodyPath?: string;
   destPath?: string;
   contentType?: string;
+  timeoutMs?: number;
   onProgress?: (bytes: number, total: number, direction: string) => void;
+  onRequestStart?: (id: string) => void;
+  onRequestEnd?: (id: string) => void;
+}
+
+export function httpCancel(id: string): void {
+  try {
+    api().httpCancel(bridgeToken(), id);
+  } catch (error) {
+  }
 }
 
 export function http(method: string, url: string, options: HttpOptions): Promise<NativeHttpResponse> {
   return new Promise<NativeHttpResponse>((resolve, reject) => {
     const id = nextId('http');
-    httpWaiters.set(id, { resolve: resolve, reject: reject, progress: options.onProgress || null });
+    const hasLargeBody = Boolean(options.bodyPath) || Boolean(options.bodyText && options.bodyText.length > 65536);
+    const timeoutMs = options.timeoutMs && options.timeoutMs > 0
+      ? options.timeoutMs
+      : (hasLargeBody ? HTTP_LARGE_TIMEOUT_MS : HTTP_DEFAULT_TIMEOUT_MS);
+    const onEnd = options.onRequestEnd || null;
+    const timer = setTimeout((): void => {
+      const waiter = httpWaiters.get(id);
+      if (!waiter) {
+        return;
+      }
+      httpWaiters.delete(id);
+      httpCancel(id);
+      if (waiter.onEnd) {
+        waiter.onEnd(id);
+      }
+      waiter.reject(new Error('请求超时'));
+    }, timeoutMs);
+    httpWaiters.set(id, {
+      resolve: resolve,
+      reject: reject,
+      progress: options.onProgress || null,
+      timer: timer,
+      onEnd: onEnd
+    });
     try {
-      api().httpRequest(id, method, url, JSON.stringify(options.headers || {}),
+      if (options.onRequestStart) {
+        options.onRequestStart(id);
+      }
+      api().httpRequest(bridgeToken(), id, method, url, JSON.stringify(options.headers || {}),
         options.bodyPath || '', options.bodyText || '', options.destPath || '',
         options.contentType || '');
     } catch (error) {
+      clearTimeout(timer);
       httpWaiters.delete(id);
+      if (onEnd) {
+        onEnd(id);
+      }
       reject(error instanceof Error ? error : new Error(String(error)));
     }
   });
 }
 
-export function pdfInfo(path: string): Promise<PdfInfoResult> {
-  return new Promise<PdfInfoResult>((resolve) => {
-    const id = nextId('pdfinfo');
-    pdfInfoWaiters.set(id, resolve);
+function resultPromise<T>(
+  map: Map<string, ResultWaiter<T>>,
+  prefix: string,
+  failure: (id: string, message: string) => T,
+  timeoutMs: number,
+  start: (id: string) => void
+): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const id = nextId(prefix);
+    const waiter: ResultWaiter<T> = {
+      resolve: resolve,
+      timer: null,
+      failure: (message: string): T => failure(id, message)
+    };
+    waiter.timer = setTimeout((): void => {
+      map.delete(id);
+      waiter.resolve(waiter.failure('请求超时'));
+    }, timeoutMs > 0 ? timeoutMs : PDF_COMIC_TIMEOUT_MS);
+    map.set(id, waiter);
     try {
-      api().pdfInfo(id, path);
+      start(id);
     } catch (error) {
-      pdfInfoWaiters.delete(id);
-      resolve({ id: id, ok: false, error: String(error) });
+      clearTimeout(waiter.timer);
+      map.delete(id);
+      resolve(failure(id, String(error)));
     }
   });
 }
 
-export function pdfPage(path: string, index: number, width: number): Promise<PdfPageResult> {
-  return new Promise<PdfPageResult>((resolve) => {
-    const id = nextId('pdfpage');
-    pdfPageWaiters.set(id, resolve);
-    try {
-      api().pdfPage(id, path, index, width);
-    } catch (error) {
-      pdfPageWaiters.delete(id);
-      resolve({ id: id, ok: false, index: index, error: String(error) });
-    }
-  });
+export function pdfInfo(path: string, timeoutMs: number = PDF_COMIC_TIMEOUT_MS): Promise<PdfInfoResult> {
+  return resultPromise<PdfInfoResult>(pdfInfoWaiters, 'pdfinfo',
+    (id, message) => ({ id: id, ok: false, error: message }), timeoutMs,
+    (id) => api().pdfInfo(bridgeToken(), id, path));
+}
+
+export function pdfPage(path: string, index: number, width: number,
+  timeoutMs: number = PDF_COMIC_TIMEOUT_MS): Promise<PdfPageResult> {
+  return resultPromise<PdfPageResult>(pdfPageWaiters, 'pdfpage',
+    (id, message) => ({ id: id, ok: false, index: index, error: message }), timeoutMs,
+    (id) => api().pdfPage(bridgeToken(), id, path, index, width));
 }
 
 export function pdfClear(path: string): void {
   try {
-    api().pdfClear(path);
+    api().pdfClear(bridgeToken(), path);
   } catch (error) {
   }
 }
 
-export function comicInfo(path: string): Promise<ComicInfoResult> {
-  return new Promise<ComicInfoResult>((resolve) => {
-    const id = nextId('comicinfo');
-    comicInfoWaiters.set(id, resolve);
-    try {
-      api().comicInfo(id, path);
-    } catch (error) {
-      comicInfoWaiters.delete(id);
-      resolve({ id: id, ok: false, error: String(error) });
-    }
-  });
+export function comicInfo(path: string, timeoutMs: number = PDF_COMIC_TIMEOUT_MS): Promise<ComicInfoResult> {
+  return resultPromise<ComicInfoResult>(comicInfoWaiters, 'comicinfo',
+    (id, message) => ({ id: id, ok: false, error: message }), timeoutMs,
+    (id) => api().comicInfo(bridgeToken(), id, path));
 }
 
-export function comicPage(path: string, index: number): Promise<ComicPageResult> {
-  return new Promise<ComicPageResult>((resolve) => {
-    const id = nextId('comicpage');
-    comicPageWaiters.set(id, resolve);
-    try {
-      api().comicPage(id, path, index);
-    } catch (error) {
-      comicPageWaiters.delete(id);
-      resolve({ id: id, ok: false, index: index, error: String(error) });
+export function comicPage(path: string, index: number, timeoutMs: number = PDF_COMIC_TIMEOUT_MS): Promise<ComicPageResult> {
+  return resultPromise<ComicPageResult>(comicPageWaiters, 'comicpage',
+    (id, message) => ({ id: id, ok: false, index: index, error: message }), timeoutMs,
+    (id) => api().comicPage(bridgeToken(), id, path, index));
+}
+
+export function comicClear(path: string): void {
+  try {
+    api().comicClear(bridgeToken(), path);
+  } catch (error) {
+  }
+}
+
+export function cancelAllPending(reason: string = '页面已关闭'): void {
+  const httpEntries = Array.from(httpWaiters.entries());
+  httpWaiters.clear();
+  for (let i = 0; i < httpEntries.length; i++) {
+    const id = httpEntries[i][0];
+    const waiter = httpEntries[i][1];
+    clearTimeout(waiter.timer);
+    httpCancel(id);
+    if (waiter.onEnd) {
+      try { waiter.onEnd(id); } catch (error) { }
     }
-  });
+    waiter.reject(new Error(reason));
+  }
+  const shaEntries = Array.from(shaWaiters.entries());
+  shaWaiters.clear();
+  for (let i = 0; i < shaEntries.length; i++) {
+    clearTimeout(shaEntries[i][1].timer);
+    shaEntries[i][1].reject(new Error(reason));
+  }
+  const failMaps: Array<Map<string, ResultWaiter<any>>> = [
+    pdfInfoWaiters, pdfPageWaiters, comicInfoWaiters, comicPageWaiters
+  ];
+  for (let m = 0; m < failMaps.length; m++) {
+    const map = failMaps[m];
+    const values = Array.from(map.values());
+    map.clear();
+    for (let i = 0; i < values.length; i++) {
+      clearTimeout(values[i].timer);
+      values[i].resolve(values[i].failure(reason));
+    }
+  }
+}
+
+export function pendingWaiterCounts(): Record<string, number> {
+  return {
+    http: httpWaiters.size,
+    sha256: shaWaiters.size,
+    pdfInfo: pdfInfoWaiters.size,
+    pdfPage: pdfPageWaiters.size,
+    comicInfo: comicInfoWaiters.size,
+    comicPage: comicPageWaiters.size
+  };
+}
+
+if (typeof window !== 'undefined') {
+  consumeBootToken(window);
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', (): void => {
+      cancelAllPending('页面已关闭');
+    });
+  }
 }

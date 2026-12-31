@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  SyncRules, ZenMatchBook, ZenPositionRequest, ZenTextLocator, JsonCodec,
+  SyncRules, ZenMatchBook, ZenPositionRequest, ZenTextLocator, JsonCodec, BookFormats,
   collectTombstones, isTombstoned, mergeTombstones, appendTombstone,
 } from 'easyread_core';
 import positionVectors from '../../spec/fixtures/position-semantics.json' with { type: 'json' };
@@ -96,11 +96,65 @@ test('ZenTextLocator round trips a local progress through locate and back', () =
   assert.ok(back !== null && Math.abs(back - 0.3) < 0.05);
 });
 
-test('snapshot name and timestamp helpers are self-consistent', () => {
-  const d = new Date(2026, 11, 30, 13, 45, 7, 123);
-  const name = SyncRules.snapshotName(d);
-  assert.equal(name, '20261230-134507-123');
-  assert.equal(SyncRules.dateFromSnapshot(name), d.getTime());
+test('snapshot name uses UTC with 6 hex random suffix and round trips in any timezone', () => {
+  const utcInstant = new Date(Date.UTC(2026, 11, 30, 13, 45, 7, 123));
+  const name = SyncRules.snapshotName(utcInstant);
+  assert.match(name, /^20261230-134507-123-[0-9a-f]{6}$/);
+  assert.equal(SyncRules.dateFromSnapshot(name), utcInstant.getTime());
+
+  const localConstructed = new Date(2026, 11, 30, 13, 45, 7, 123);
+  const localName = SyncRules.snapshotName(localConstructed);
+  assert.match(localName, /^\d{8}-\d{6}-\d{3}-[0-9a-f]{6}$/);
+  assert.equal(SyncRules.dateFromSnapshot(localName), localConstructed.getTime());
+
+  const names = new Set();
+  for (let i = 0; i < 64; i++) names.add(SyncRules.snapshotName(utcInstant));
+  assert.equal(names.size, 64, 'random suffix avoids same-millisecond folder collisions');
+});
+
+test('dateFromSnapshot accepts legacy 3-part names and Windows hex-suffixed names in UTC', () => {
+  const expected = Date.UTC(2026, 11, 30, 13, 45, 7, 123);
+  assert.equal(SyncRules.dateFromSnapshot('20261230-134507-123'), expected);
+  assert.equal(SyncRules.dateFromSnapshot('20261230-134507-123-abcdef'), expected);
+  assert.equal(SyncRules.dateFromSnapshot('20261230-134507-123-ABCDEF'), expected);
+  assert.equal(SyncRules.dateFromSnapshot('20261230-134507-123-9'), expected);
+  assert.equal(SyncRules.dateFromSnapshot('20261230-134507'), 0);
+  assert.equal(SyncRules.dateFromSnapshot('not-a-snapshot'), 0);
+  assert.equal(SyncRules.dateFromSnapshot('20261330-134507-123'), 0);
+});
+
+test('BookFormats exposes one sync format source across extensions, phone and comic checks', () => {
+  const expectedSyncFormats = ['TXT', 'EPUB', 'PDF', 'MOBI', 'AZW', 'AZW3', 'FB2', 'CBZ', 'RTF', 'DOCX', 'MD'];
+  for (const format of expectedSyncFormats) {
+    assert.equal(BookFormats.isPhoneSyncable(format), true, format + ' isPhoneSyncable');
+    assert.equal(BookFormats.isSyncable(format), true, format + ' isSyncable');
+    assert.equal(BookFormats.isSyncExtension(format.toLowerCase()), true, format + ' isSyncExtension');
+    assert.equal(BookFormats.isSupported(format.toLowerCase()), true, format + ' isSupported');
+  }
+  assert.equal(BookFormats.fromExtension('markdown'), 'MD');
+  assert.equal(BookFormats.isSyncExtension('markdown'), true);
+  assert.equal(BookFormats.isSyncExtension('.epub'), true);
+  assert.equal(BookFormats.isPhoneSyncable('CBZ'), true);
+  assert.equal(BookFormats.isComic('CBZ'), true);
+  assert.equal(BookFormats.isPdf('PDF'), true);
+  assert.equal(BookFormats.isSupported('doc'), false);
+  assert.equal(BookFormats.isPhoneSyncable('HTML'), false);
+  assert.equal(BookFormats.isSyncExtension('azw4'), false);
+});
+
+test('CBZ positions use page numbers without a text model, matching PDF page semantics', () => {
+  const p = SyncRules.positionPayload(new ZenPositionRequest('CBZ', 100, 0.5, '', -1, -1), null);
+  assert.ok(p !== null);
+  assert.equal(p.readPage, 50);
+  assert.equal(p.readChapter, 0);
+  assert.equal(p.readText, '');
+  assert.ok(Math.abs(p.percent - 51) < 1e-9);
+  assert.equal(SyncRules.positionPayload(new ZenPositionRequest('CBZ', 1, 0.5, '', -1, -1), null), null);
+
+  const back = SyncRules.remotePosition('CBZ', 100, entry({ readPage: 49 }), 12, null);
+  assert.ok(Math.abs(back - 49 / 99) < 1e-9);
+  const fallbackPercent = SyncRules.remotePosition('CBZ', 0, entry({}), 50, null);
+  assert.ok(Math.abs(fallbackPercent - 0.5) < 1e-9);
 });
 
 test('webdavPath only accepts safe objects/ paths from extraJSON', () => {

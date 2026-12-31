@@ -160,6 +160,11 @@ button:active {
   font-weight: 600;
 }
 
+.icon-btn.syncing {
+  color: #fff;
+  background: var(--accent);
+}
+
 .source-tabs {
   display: flex;
   align-items: center;
@@ -333,6 +338,30 @@ button:active {
   align-items: center;
   font-size: 11px;
   color: var(--muted);
+}
+
+.privacy-policy-content {
+  font-size: 13px;
+  line-height: 1.75;
+}
+.privacy-policy-content h3 {
+  margin: 16px 0 6px;
+  font-size: 15px;
+}
+.privacy-policy-content h4 {
+  margin: 10px 0 4px;
+  font-size: 13px;
+}
+.privacy-policy-content p,
+.privacy-policy-content ul {
+  margin: 6px 0;
+}
+.privacy-policy-content ul {
+  padding-left: 20px;
+}
+.privacy-policy-content .privacy-meta {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .shelf-foot .status {

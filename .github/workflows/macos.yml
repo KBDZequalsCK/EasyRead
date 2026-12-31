@@ -1,38 +1,49 @@
 name: macOS
 
+permissions:
+  contents: read
+
 # The macOS client, a native AppKit app built with swiftc.
 on:
   push:
     branches: [main]
+    tags:
+      - 'macos-v*'
     paths:
       - 'apps/mac/**'
       - 'packages/spec/**'
+      - 'packages/core/**'
       - '.github/workflows/macos.yml'
   pull_request:
     paths:
       - 'apps/mac/**'
       - 'packages/spec/**'
+      - 'packages/core/**'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
 
 concurrency:
   group: macos-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   vectors:
-    name: Protocol vectors
+    name: Protocol and client rule tests
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Run the protocol vectors
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run the protocol and safety vectors
         run: ./apps/mac/tests/run-protocol-vectors.sh
 
   build:
-    name: Build the app
+    name: Build and package the universal DMG
+    needs: vectors
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Build the universal binary
@@ -40,3 +51,43 @@ jobs:
         env:
           ARCH: universal
         run: ./build.sh
+      - name: Package the DMG
+        working-directory: apps/mac
+        run: |
+          ./package-dmg.sh
+          plutil -lint outputs/EasyRead.app/Contents/Info.plist
+          codesign --verify --strict outputs/EasyRead.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: apps/mac/outputs/*.dmg
+          retention-days: 30
+
+  release:
+    name: Attach the DMG to the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/macos-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist
+
+      # gh is preinstalled on the runner, so no third-party action has to be
+      # trusted with the write token.
+      - name: Upload the assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 ||
+            gh release create "$TAG" --repo "$REPO" --title "EasyRead ${TAG#macos-v} for macOS" --generate-notes
+          gh release upload "$TAG" dist/*.dmg --repo "$REPO" --clobber

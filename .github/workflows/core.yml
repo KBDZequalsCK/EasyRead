@@ -1,0 +1,43 @@
+name: Core
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/core/**'
+      - 'packages/spec/**'
+      - '.github/workflows/core.yml'
+  pull_request:
+    paths:
+      - 'packages/core/**'
+      - 'packages/spec/**'
+      - '.github/workflows/core.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Shared core tests and vectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: packages/core/package-lock.json
+      - name: Install core test runner
+        working-directory: packages/core
+        run: npm ci
+      - name: Run core test suites
+        working-directory: packages/core
+        run: npm test
+      - name: Run protocol reference vectors
+        run: node packages/spec/run-vectors.mjs

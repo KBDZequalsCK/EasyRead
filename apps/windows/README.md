@@ -140,7 +140,8 @@ npm start
 Other scripts:
 
 ```sh
-npm test        # 7 suites: formats, paging, comics, dialogs, shelf merge, WebDAV, security
+npm test        # shared-rule drift check, format/pager/comic/dialog/WebDAV/security suites, UI screenshots, Electron smoke
+npm run test:ui # screenshot suite only (writes work/ui-*.png)
 npm run icon    # regenerate assets/icon.png and assets/icon.ico from the source art
 npm run pack    # portable build in outputs/EasyRead
 npm run dist    # NSIS installer in outputs/
@@ -175,13 +176,26 @@ behind by an interrupted build can stay locked by Windows; a new path every time
 avoids that. If `outputs/win-unpacked` or `outputs/.stage` exist and refuse to
 delete, they are such leftovers — remove them after a restart.
 
-The vendored pdf.js build lives in `src/reader/vendor`; run `npm install` and
-re-copy `pdfjs-dist/build` + `cmaps` + `standard_fonts` there when upgrading it.
+The pdf.js build is vendored in `src/reader/vendor` (`pdf.min.mjs`,
+`pdf.worker.min.mjs`, `cmaps`, `standard_fonts`); `pdfjs-dist` is deliberately
+not an npm runtime dependency so neither the portable build nor NSIS bundles a
+second copy. When upgrading pdf.js, replace those vendored files from a matching
+upstream pdf.js release.
+
+`npm test` runs `electron . --smoke-test` (via `tools/smoke-test.js`). `--smoke-test`
+uses a fresh `mkdtemp` `userData`/`APPDATA`, never touches real user data, skips
+the single-instance lock, keeps its window hidden, verifies the sandboxed preload
+bridge and IPC bootstrap after `did-finish-load`, prints `EASYREAD_SMOKE_OK` and
+exits 0 (or exits 2 on error/30s timeout). Packaged builds never honour
+`EASYREAD_DEV` or `--capture`/`--dump-progress`.
 
 ## Project layout
 
-- `electron/main.js` — window, native menu, custom `easyread://` protocol, IPC
-- `electron/preload.js` — the context-isolated bridge exposed as `window.easyread`
+- `electron/main.js` — window, native menu, sandboxed window options, IPC
+- `electron/protocols.js` — `easyread:` app shell scheme and isolated `easyread-book:` book scheme handlers (path-sandboxed, whitelist CORS, never `*`)
+- `electron/security-guards.js` / `electron/nav-rules.js` — permission deny handlers, navigation and sender trust rules
+- `electron/preload.js` — sandboxed contextBridge exposing `window.easyread` only in the `easyread:` main frame (never on `easyread-book:`)
+- `electron/shared-rules/` — generated CJS copies of `packages/spec` position/tombstone rules (`node tools/sync-shared-rules.mjs` regenerates; `--check` runs first in `npm test`)
 - `electron/store.js` — `library.json`, `preferences.json`, `bookmarks.json`,
   `webdav.json` persistence with atomic writes
 - `electron/books.js` — book cache builder, cover extraction, folder scanning

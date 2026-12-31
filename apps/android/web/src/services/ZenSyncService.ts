@@ -12,7 +12,13 @@ export type SyncProgress = (stage: string, done: number, total: number) => void;
  */
 export class ZenSyncService {
   private static instance: ZenSyncService | null = null;
-  private engine: ZenSyncEngine = new ZenSyncEngine(new AndroidSyncHost());
+  private host: AndroidSyncHost;
+  private engine: ZenSyncEngine;
+
+  constructor() {
+    this.host = new AndroidSyncHost();
+    this.engine = new ZenSyncEngine(this.host);
+  }
 
   static shared(): ZenSyncService {
     if (ZenSyncService.instance === null) {
@@ -22,7 +28,23 @@ export class ZenSyncService {
   }
 
   async sync(books: LibraryBook[], mode: string, onProgress: SyncProgress | null): Promise<SyncResult> {
-    return this.engine.sync(mode, onProgress);
+    this.host.clearTransports();
+    try {
+      return await this.engine.sync(mode, onProgress);
+    } finally {
+      this.host.clearTransports();
+    }
+  }
+
+  /** Cancels core engine work and aborts in-flight WebDAV HTTP calls. */
+  cancelSync(): void {
+    if (typeof this.engine.cancel === 'function') {
+      try {
+        this.engine.cancel();
+      } catch (error) {
+      }
+    }
+    this.host.cancelTransports();
   }
 
   async deleteCloudBook(book: LibraryBook): Promise<string | null> {

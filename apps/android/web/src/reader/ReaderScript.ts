@@ -19,7 +19,12 @@ export const READER_SCRIPT: string = `
     gap: 28,
     charMap: [],
     totalChars: 0,
-    flatText: '',
+    nodeStarts: new Map(),
+    layoutVersion: 0,
+    reportCache: null,
+    navToken: 0,
+    pageTimer: 0,
+    pageCleanup: null,
     marks: [],
     markIndex: -1,
     suppressReport: false,
@@ -100,47 +105,72 @@ export const READER_SCRIPT: string = `
 
   function buildTextMap() {
     state.charMap = [];
+    state.nodeStarts = new Map();
     var total = 0;
-    var flat = '';
     var walker = document.createTreeWalker(paged, NodeFilter.SHOW_TEXT, null);
     var node = walker.nextNode();
     while (node) {
       var text = node.nodeValue || '';
       if (text.length > 0) {
-        state.charMap.push({ node: node, start: total, length: text.length });
-        flat += text;
+        var entry = { node: node, start: total, length: text.length, index: state.charMap.length };
+        state.charMap.push(entry);
+        state.nodeStarts.set(node, total);
         total += text.length;
       }
       node = walker.nextNode();
     }
     state.totalChars = total;
-    state.flatText = flat;
+    state.layoutVersion += 1;
   }
 
-  function topSnippet() {
-    if (state.totalChars <= 0) {
+  // Reads only a tiny window around the requested offset instead of keeping
+  // a full duplicate of the entire book string in memory.
+  function textWindowAt(offset, maxLength) {
+    if (state.totalChars <= 0 || maxLength <= 0) {
       return '';
     }
+    var safeOffset = clamp(offset, 0, Math.max(0, state.totalChars - 1));
+    var entry = entryFor(safeOffset);
+    if (!entry) {
+      return '';
+    }
+    var out = '';
+    for (var i = entry.index; i < state.charMap.length && out.length < maxLength; i++) {
+      var item = state.charMap[i];
+      var text = item.node.nodeValue || '';
+      var from = i === entry.index ? Math.max(0, Math.min(text.length, safeOffset - item.start)) : 0;
+      if (from < text.length) {
+        out += text.substring(from, Math.min(text.length, from + (maxLength - out.length)));
+      }
+    }
+    return out;
+  }
+
+  function pageTopOffset() {
     var rect = viewport.getBoundingClientRect();
     var offset = offsetAtPoint(rect.left + 12, rect.top + 12);
     if (offset < 0 || (offset === 0 && state.page > 0)) {
       offset = Math.floor(state.page / Math.max(1, state.pages) * state.totalChars);
     }
-    var snippet = state.flatText.substring(offset, offset + 64);
+    return offset;
+  }
+
+  function topSnippet(offsetOverride) {
+    if (state.totalChars <= 0) {
+      return '';
+    }
+    var offset = typeof offsetOverride === 'number' ? offsetOverride : pageTopOffset();
+    var snippet = textWindowAt(offset, 64);
     snippet = snippet.replace(/^[\\s\\u3000]+/, '');
     return snippet.substring(0, 12);
   }
 
-  function topSnippetLong() {
+  function topSnippetLong(offsetOverride) {
     if (state.totalChars <= 0) {
       return '';
     }
-    var rect = viewport.getBoundingClientRect();
-    var offset = offsetAtPoint(rect.left + 12, rect.top + 12);
-    if (offset < 0 || (offset === 0 && state.page > 0)) {
-      offset = Math.floor(state.page / Math.max(1, state.pages) * state.totalChars);
-    }
-    return state.flatText.substring(offset, offset + 80).replace(/\\s+/g, ' ').trim().substring(0, 60);
+    var offset = typeof offsetOverride === 'number' ? offsetOverride : pageTopOffset();
+    return textWindowAt(offset, 80).replace(/\\s+/g, ' ').trim().substring(0, 60);
   }
 
   function entryFor(offset) {
@@ -173,10 +203,8 @@ export const READER_SCRIPT: string = `
       return -1;
     }
     var node = range.startContainer;
-    for (var i = 0; i < state.charMap.length; i++) {
-      if (state.charMap[i].node === node) {
-        return state.charMap[i].start + range.startOffset;
-      }
+    if (state.nodeStarts && state.nodeStarts.has(node)) {
+      return state.nodeStarts.get(node) + range.startOffset;
     }
     return -1;
   }
@@ -248,6 +276,11 @@ export const READER_SCRIPT: string = `
   }
 
   function layout(keepPosition) {
+    state.navToken += 1;
+    if (state.pageCleanup) {
+      state.pageCleanup();
+      state.pageCleanup = null;
+    }
     if (state.mode !== 'paged') {
       layoutScroll(keepPosition);
       return;
@@ -398,11 +431,50 @@ export const READER_SCRIPT: string = `
     if (state.suppressReport && !force) {
       return;
     }
-    var progress = textProgressAtPage();
+    var cacheKey = state.layoutVersion + '|' + state.page + '|' + state.mode + '|' +
+      Math.round(viewport.scrollTop || 0);
+    var cached = state.reportCache;
+    if (cached && cached.key === cacheKey) {
+      state.lastReported = cached.progress;
+      post({
+        type: 'position',
+        progress: cached.progress,
+        page: state.page + 1,
+        pages: state.pages,
+        mode: state.mode,
+        locator: cached.locator,
+        snippet: cached.snippet
+      });
+      return;
+    }
+    var progress = 0;
+    var topOffset = 0;
+    if (state.mode === 'paged' && state.totalChars > 0) {
+      var rect = viewport.getBoundingClientRect();
+      var rawOffset = offsetAtPoint(rect.left + 12, rect.top + 12);
+      var invalid = rawOffset < 0 || (rawOffset === 0 && state.page > 0);
+      progress = invalid
+        ? clamp(state.page / Math.max(1, state.pages), 0, 1)
+        : clamp(rawOffset / state.totalChars, 0, 1);
+      topOffset = invalid
+        ? Math.floor(state.page / Math.max(1, state.pages) * state.totalChars)
+        : rawOffset;
+    } else {
+      progress = textProgressAtPage();
+      topOffset = pageTopOffset();
+    }
     var info = pageInfo();
     if (!force && Math.abs(progress - state.lastReported) < 0.00002) {
       return;
     }
+    var locator = topSnippet(topOffset);
+    var snippet = topSnippetLong(topOffset);
+    state.reportCache = {
+      key: cacheKey,
+      progress: progress,
+      locator: locator,
+      snippet: snippet
+    };
     state.lastReported = progress;
     post({
       type: 'position',
@@ -410,8 +482,8 @@ export const READER_SCRIPT: string = `
       page: info.page,
       pages: info.pages,
       mode: state.mode,
-      locator: topSnippet(),
-      snippet: topSnippetLong()
+      locator: locator,
+      snippet: snippet
     });
   }
 
@@ -419,6 +491,11 @@ export const READER_SCRIPT: string = `
     if (state.mode !== 'paged') {
       return;
     }
+    if (state.pageCleanup) {
+      state.pageCleanup();
+      state.pageCleanup = null;
+    }
+    var token = ++state.navToken;
     state.page = clamp(page, 0, state.pages - 1);
     applyTransform(true);
     var explicit = typeof anchorOffset === 'number' && anchorOffset >= 0;
@@ -426,14 +503,38 @@ export const READER_SCRIPT: string = `
       setAnchorOffset(anchorOffset);
     }
     post({ type: 'layout', page: state.page + 1, pages: state.pages });
-    setTimeout(function () {
-      // Wait for the slide to finish before reading the page's first
-      // character; during the transition the caret still sees the old page.
+    // Read the page's first character once the slide settles: either at the
+    // transform transitionend event or via a single fallback timer. Any new
+    // page turn cancels the previous pending callback immediately.
+    var settled = false;
+    var onTransitionEnd = function (event) {
+      if (event && event.target && event.target !== paged) {
+        return;
+      }
+      finishTurn();
+    };
+    var cleanup = function () {
+      paged.removeEventListener('transitionend', onTransitionEnd);
+      if (state.pageTimer) {
+        clearTimeout(state.pageTimer);
+        state.pageTimer = 0;
+      }
+    };
+    var finishTurn = function () {
+      if (settled || token !== state.navToken) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      state.pageCleanup = null;
       if (!explicit) {
         setAnchorOffset(Math.floor(textProgressAtPage() * state.totalChars));
       }
       reportPosition(true);
-    }, 210);
+    };
+    state.pageCleanup = cleanup;
+    paged.addEventListener('transitionend', onTransitionEnd);
+    state.pageTimer = setTimeout(finishTurn, 185);
   }
 
   function nextPage() {
@@ -563,10 +664,8 @@ export const READER_SCRIPT: string = `
   }
 
   function offsetForNode(node, localOffset) {
-    for (var i = 0; i < state.charMap.length; i++) {
-      if (state.charMap[i].node === node) {
-        return state.charMap[i].start + localOffset;
-      }
+    if (state.nodeStarts && state.nodeStarts.has(node)) {
+      return state.nodeStarts.get(node) + localOffset;
     }
     return -1;
   }
@@ -824,18 +923,29 @@ export const READER_SCRIPT: string = `
     }
     // The first layout can run before the CJK font is ready, which slightly
     // changes the line metrics. Re-flow once metrics settle so the page count
-    // shown on screen is the final one.
+    // shown on screen is the final one. The 450ms fallback only runs if
+    // fonts.ready has not settled yet, avoiding a third full-book layout.
+    var fontsSettled = false;
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(function () {
+        if (fontsSettled) {
+          return;
+        }
+        fontsSettled = true;
         layout(true);
       });
+      setTimeout(function () {
+        if (fontsSettled) {
+          return;
+        }
+        fontsSettled = true;
+        layout(true);
+      }, 450);
+    } else {
+      setTimeout(function () {
+        layout(true);
+      }, 120);
     }
-    // Android's system CJK fallback font is not covered by document.fonts;
-    // re-flow once more after the first paint so the page count reflects the
-    // real glyph metrics (otherwise 10 pages settle into 11 after any resize).
-    setTimeout(function () {
-      layout(true);
-    }, 450);
     post({ type: 'ready' });
     reportPosition(true);
   }

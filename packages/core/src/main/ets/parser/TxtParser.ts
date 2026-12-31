@@ -17,13 +17,20 @@ export function renderTXT(bytes: Uint8Array, encodingHint: string): RenderedBook
   } else if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
     text = TextCodec.decodeUtf16(bytes.subarray(2), false);
   } else if (encodingHint.length > 0) {
-    text = TextCodec.decode(bytes, encodingHint);
+    const decoded = TextCodec.decodeWithInfo(bytes, encodingHint);
+    text = decoded.text;
+    if (decoded.usedFallback) {
+      book.encodingWarning = '平台不支持 ' + encodingHint.trim().toUpperCase() +
+        ' 解码，已按 UTF-8 尝试解码，可能出现乱码';
+    }
   } else if (TextCodec.looksLikeUtf8(bytes)) {
     text = TextCodec.decodeUtf8(bytes);
-  } else if (TextCodec.externalDecoder !== null) {
-    text = TextCodec.externalDecoder(bytes, 'gb18030');
   } else {
-    text = TextCodec.decodeUtf8(bytes);
+    const decoded = TextCodec.decodeWithInfo(bytes, 'gb18030');
+    text = decoded.text;
+    if (decoded.usedFallback) {
+      book.encodingWarning = '平台不支持 GBK/GB18030 解码，已按 UTF-8 尝试解码，可能出现乱码';
+    }
   }
   text = HtmlText.normalizeNewlines(text).replace(/^\uFEFF/, '');
   if (text.trim().length === 0) {
@@ -79,8 +86,4 @@ export function renderTXT(bytes: Uint8Array, encodingHint: string): RenderedBook
     cursor += chapterTexts[i].length;
   }
   return book;
-}
-
-export function comicaPageSort(a: string, b: string): number {
-  return a.localeCompare(b, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
 }

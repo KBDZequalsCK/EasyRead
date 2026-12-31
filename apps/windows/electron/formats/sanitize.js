@@ -217,7 +217,7 @@ function unwrap(element) {
  * format renderer also covers EPUB and MOBI markup that has already had image
  * and chapter references rewritten.
  */
-async function sanitizeBody(html) {
+async function sanitizeBody(html, options = {}) {
   const document = await parseHTMLDocument(`<!doctype html><html><body><main id="easyread-sanitize-root">${String(
     html || ''
   )}</main></body></html>`);
@@ -288,6 +288,7 @@ async function sanitizeBody(html) {
     }
   };
   walk(root);
+  if (options && typeof options.onRoot === 'function') options.onRoot(root);
   return root.innerHTML;
 }
 

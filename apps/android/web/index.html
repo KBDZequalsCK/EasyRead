@@ -34,6 +34,7 @@
         <div class="book-list" id="book-list"></div>
         <div class="shelf-foot">
           <span class="status" id="shelf-status">正在载入书架…</span>
+          <button class="text-btn" id="btn-privacy">隐私政策</button>
         </div>
       </aside>
 
@@ -64,7 +65,7 @@
             </div>
           </header>
           <div class="reader-body" id="reader-body">
-            <iframe class="reader-frame hidden" id="reader-frame" title="正文"></iframe>
+            <iframe class="reader-frame hidden" id="reader-frame" title="正文" sandbox="allow-scripts allow-same-origin"></iframe>
             <div class="pdf-view hidden" id="pdf-view"></div>
             <div class="comic-view hidden" id="comic-view"></div>
             <div class="searchbar hidden" id="searchbar">

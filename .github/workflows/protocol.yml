@@ -1,19 +1,40 @@
 name: Protocol vectors
 
 # The shared ZenReader WebDAV sync contract. Every platform implements it in
-# its own language, so this job runs the reference executor and makes sure
-# the vectors themselves stay consistent.
+# its own language, so this job runs the reference executor, checks that golden
+# fixtures and vendored/generated copies are fresh, and checks privacy drift.
 on:
   push:
     branches: [main]
     paths:
       - 'packages/spec/**'
+      - 'packages/core/**'
+      - 'docs/**'
+      - 'scripts/**'
+      - 'apps/windows/tools/sync-shared-rules.mjs'
+      - 'apps/windows/electron/shared-rules/**'
+      - 'apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets'
+      - 'apps/windows/src/js/privacy-policy.generated.js'
+      - 'apps/android/web/src/services/PrivacyPolicyData.generated.ts'
+      - 'apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift'
       - '.github/workflows/protocol.yml'
   pull_request:
     paths:
       - 'packages/spec/**'
+      - 'packages/core/**'
+      - 'docs/**'
+      - 'scripts/**'
+      - 'apps/windows/tools/sync-shared-rules.mjs'
+      - 'apps/windows/electron/shared-rules/**'
+      - 'apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets'
+      - 'apps/windows/src/js/privacy-policy.generated.js'
+      - 'apps/android/web/src/services/PrivacyPolicyData.generated.ts'
+      - 'apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift'
       - '.github/workflows/protocol.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: protocol-${{ github.ref }}
@@ -21,7 +42,7 @@ concurrency:
 
 jobs:
   vectors:
-    name: Reference vectors
+    name: Reference vectors and drift checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -31,3 +52,17 @@ jobs:
           node-version: '22'
       - name: Run the reference executor
         run: node packages/spec/run-vectors.mjs
+      - name: Regenerate vectors from reference implementations
+        working-directory: packages/spec
+        run: npm run build
+      - name: Fail if committed golden fixtures were hand-edited or stale
+        run: git diff --exit-code packages/spec/fixtures
+      - name: Verify Windows shared rules match spec reference rules
+        run: node apps/windows/tools/sync-shared-rules.mjs --check
+      - name: Verify all privacy policy outputs match docs/privacy-policy.md
+        run: |
+          node docs/build-privacy-page.mjs
+          node docs/build-privacy-resources.mjs
+          git diff --exit-code docs/privacy/index.html apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets apps/windows/src/js/privacy-policy.generated.js apps/android/web/src/services/PrivacyPolicyData.generated.ts apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift
+      - name: Run Harmony signing helper unit tests
+        run: node --test scripts/harmony-signing.test.mjs

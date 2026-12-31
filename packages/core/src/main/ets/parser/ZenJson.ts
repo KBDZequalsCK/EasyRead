@@ -149,7 +149,7 @@ export class JsonCodec {
   static parse(text: string): JsonNode {
     const parser = new JsonParser(text);
     const node = parser.parseValue();
-    parser.skipWhitespace();
+    parser.finish();
     return node;
   }
 
@@ -170,6 +170,8 @@ export class JsonCodec {
 }
 
 class JsonParser {
+  private static readonly MAX_DEPTH: number = 512;
+
   private text: string;
   private index: number = 0;
 
@@ -188,57 +190,78 @@ class JsonParser {
     }
   }
 
-  parseValue(): JsonNode {
+  finish(): void {
+    this.skipWhitespace();
+    if (this.index < this.text.length) {
+      throw this.error('unexpected trailing characters');
+    }
+  }
+
+  parseValue(depth: number = 0): JsonNode {
+    if (depth > JsonParser.MAX_DEPTH) {
+      throw this.error('maximum nesting depth exceeded');
+    }
     this.skipWhitespace();
     if (this.index >= this.text.length) {
-      return JsonNode.nullValue();
+      throw this.error('unexpected end of input');
     }
     const ch = this.text.charAt(this.index);
     if (ch === '{') {
-      return this.parseObject();
+      return this.parseObject(depth);
     }
     if (ch === '[') {
-      return this.parseArray();
+      return this.parseArray(depth);
     }
     if (ch === '"') {
       return JsonNode.string(this.parseString());
     }
-    if (ch === 't' && this.text.substring(this.index, this.index + 4) === 'true') {
+    if (ch === 't' && this.text.startsWith('true', this.index)) {
       this.index += 4;
       return JsonNode.bool(true);
     }
-    if (ch === 'f' && this.text.substring(this.index, this.index + 5) === 'false') {
+    if (ch === 'f' && this.text.startsWith('false', this.index)) {
       this.index += 5;
       return JsonNode.bool(false);
     }
-    if (ch === 'n' && this.text.substring(this.index, this.index + 4) === 'null') {
+    if (ch === 'n' && this.text.startsWith('null', this.index)) {
       this.index += 4;
       return JsonNode.nullValue();
     }
-    return this.parseNumber();
+    const code = this.text.charCodeAt(this.index);
+    if (ch === '-' || (code >= 48 && code <= 57)) {
+      return this.parseNumber();
+    }
+    throw this.error('unexpected character ' + ch);
   }
 
-  private parseObject(): JsonNode {
+  private parseObject(depth: number): JsonNode {
     const node = JsonNode.object();
     this.index += 1;
     this.skipWhitespace();
-    if (this.text.charAt(this.index) === '}') {
+    if (this.index < this.text.length && this.text.charAt(this.index) === '}') {
       this.index += 1;
       return node;
     }
-    while (this.index < this.text.length) {
+    while (true) {
       this.skipWhitespace();
+      if (this.index >= this.text.length) {
+        throw this.error('unterminated object');
+      }
       if (this.text.charAt(this.index) !== '"') {
-        break;
+        throw this.error('expected string key in object');
       }
       const key = this.parseString();
       this.skipWhitespace();
-      if (this.text.charAt(this.index) === ':') {
-        this.index += 1;
+      if (this.index >= this.text.length || this.text.charAt(this.index) !== ':') {
+        throw this.error('expected : after object key');
       }
-      const value = this.parseValue();
+      this.index += 1;
+      const value = this.parseValue(depth + 1);
       node.objectValue.set(key, value);
       this.skipWhitespace();
+      if (this.index >= this.text.length) {
+        throw this.error('unterminated object');
+      }
       const ch = this.text.charAt(this.index);
       if (ch === ',') {
         this.index += 1;
@@ -246,23 +269,30 @@ class JsonParser {
       }
       if (ch === '}') {
         this.index += 1;
+        return node;
       }
-      break;
+      throw this.error('expected , or } in object');
     }
-    return node;
   }
 
-  private parseArray(): JsonNode {
+  private parseArray(depth: number): JsonNode {
     const node = JsonNode.array();
     this.index += 1;
     this.skipWhitespace();
-    if (this.text.charAt(this.index) === ']') {
+    if (this.index < this.text.length && this.text.charAt(this.index) === ']') {
       this.index += 1;
       return node;
     }
-    while (this.index < this.text.length) {
-      node.arrayValue.push(this.parseValue());
+    while (true) {
       this.skipWhitespace();
+      if (this.index >= this.text.length) {
+        throw this.error('unterminated array');
+      }
+      node.arrayValue.push(this.parseValue(depth + 1));
+      this.skipWhitespace();
+      if (this.index >= this.text.length) {
+        throw this.error('unterminated array');
+      }
       const ch = this.text.charAt(this.index);
       if (ch === ',') {
         this.index += 1;
@@ -270,71 +300,162 @@ class JsonParser {
       }
       if (ch === ']') {
         this.index += 1;
+        return node;
       }
-      break;
+      throw this.error('expected , or ] in array');
     }
-    return node;
   }
 
   private parseString(): string {
-    let result = '';
+    const start = this.index;
     this.index += 1;
+    const parts: string[] = [];
+    let segmentStart = this.index;
     while (this.index < this.text.length) {
-      const ch = this.text.charAt(this.index);
-      this.index += 1;
-      if (ch === '"') {
-        return result;
+      const code = this.text.charCodeAt(this.index);
+      if (code === 0x22) {
+        parts.push(this.text.substring(segmentStart, this.index));
+        this.index += 1;
+        return parts.join('');
       }
-      if (ch !== '\\') {
-        result += ch;
+      if (code === 0x5C) {
+        parts.push(this.text.substring(segmentStart, this.index));
+        this.index += 1;
+        if (this.index >= this.text.length) {
+          throw this.error('unterminated escape sequence');
+        }
+        const escape = this.text.charAt(this.index);
+        this.index += 1;
+        if (escape === '"' || escape === '\\' || escape === '/') {
+          parts.push(escape);
+        } else if (escape === 'b') {
+          parts.push('\b');
+        } else if (escape === 'f') {
+          parts.push('\f');
+        } else if (escape === 'n') {
+          parts.push('\n');
+        } else if (escape === 'r') {
+          parts.push('\r');
+        } else if (escape === 't') {
+          parts.push('\t');
+        } else if (escape === 'u') {
+          if (this.index + 4 > this.text.length) {
+            throw this.error('incomplete \\u escape');
+          }
+          let value = 0;
+          for (let i = 0; i < 4; i++) {
+            const digit = JsonParser.hexDigit(this.text.charCodeAt(this.index + i));
+            if (digit < 0) {
+              throw this.errorAt('invalid hex digit in \\u escape', this.index + i);
+            }
+            value = (value << 4) | digit;
+          }
+          this.index += 4;
+          parts.push(String.fromCharCode(value));
+        } else {
+          throw this.error('invalid escape sequence');
+        }
+        segmentStart = this.index;
         continue;
       }
-      if (this.index >= this.text.length) {
-        break;
+      if (code < 0x20) {
+        throw this.error('unescaped control character in string');
       }
-      const escape = this.text.charAt(this.index);
       this.index += 1;
-      if (escape === '"') {
-        result += '"';
-      } else if (escape === '\\') {
-        result += '\\';
-      } else if (escape === '/') {
-        result += '/';
-      } else if (escape === 'b') {
-        result += '\b';
-      } else if (escape === 'f') {
-        result += '\f';
-      } else if (escape === 'n') {
-        result += '\n';
-      } else if (escape === 'r') {
-        result += '\r';
-      } else if (escape === 't') {
-        result += '\t';
-      } else if (escape === 'u') {
-        const hex = this.text.substring(this.index, this.index + 4);
-        this.index += 4;
-        result += String.fromCharCode(parseInt(hex, 16));
-      }
     }
-    return result;
+    throw this.errorAt('unterminated string', start);
   }
 
   private parseNumber(): JsonNode {
     const start = this.index;
-    while (this.index < this.text.length) {
-      const ch = this.text.charAt(this.index);
-      if ((ch >= '0' && ch <= '9') || ch === '-' || ch === '+' || ch === '.' ||
-        ch === 'e' || ch === 'E') {
+    const length = this.text.length;
+    if (this.text.charCodeAt(this.index) === 0x2D) {
+      this.index += 1;
+    }
+    if (this.index >= length) {
+      throw this.error('incomplete number');
+    }
+    let code = this.text.charCodeAt(this.index);
+    if (code === 0x30) {
+      this.index += 1;
+      if (this.index < length) {
+        const next = this.text.charCodeAt(this.index);
+        if (next >= 48 && next <= 57) {
+          throw this.error('leading zero in number');
+        }
+      }
+    } else if (code >= 49 && code <= 57) {
+      this.index += 1;
+      while (this.index < length) {
+        code = this.text.charCodeAt(this.index);
+        if (code < 48 || code > 57) {
+          break;
+        }
         this.index += 1;
-      } else {
-        break;
+      }
+    } else {
+      throw this.error('invalid number');
+    }
+
+    if (this.index < length && this.text.charCodeAt(this.index) === 0x2E) {
+      this.index += 1;
+      if (this.index >= length || !JsonParser.isDigit(this.text.charCodeAt(this.index))) {
+        throw this.error('expected digit after decimal point');
+      }
+      while (this.index < length && JsonParser.isDigit(this.text.charCodeAt(this.index))) {
+        this.index += 1;
       }
     }
-    if (start === this.index) {
-      this.index += 1;
-      return JsonNode.nullValue();
+
+    if (this.index < length) {
+      const marker = this.text.charCodeAt(this.index);
+      if (marker === 0x65 || marker === 0x45) {
+        this.index += 1;
+        if (this.index < length) {
+          const sign = this.text.charCodeAt(this.index);
+          if (sign === 0x2B || sign === 0x2D) {
+            this.index += 1;
+          }
+        }
+        if (this.index >= length || !JsonParser.isDigit(this.text.charCodeAt(this.index))) {
+          throw this.error('expected digit in exponent');
+        }
+        while (this.index < length && JsonParser.isDigit(this.text.charCodeAt(this.index))) {
+          this.index += 1;
+        }
+      }
     }
-    return JsonNode.number(Number(this.text.substring(start, this.index)));
+
+    const value = Number(this.text.substring(start, this.index));
+    if (!Number.isFinite(value)) {
+      throw this.errorAt('number is not finite', start);
+    }
+    return JsonNode.number(value);
+  }
+
+  private error(message: string): Error {
+    return this.errorAt(message, this.index);
+  }
+
+  private errorAt(message: string, offset: number): Error {
+    return new Error('JSON parse error at offset ' + offset + ': ' + message);
+  }
+
+  private static isDigit(code: number): boolean {
+    return code >= 48 && code <= 57;
+  }
+
+  private static hexDigit(code: number): number {
+    if (code >= 48 && code <= 57) {
+      return code - 48;
+    }
+    if (code >= 65 && code <= 70) {
+      return code - 65 + 10;
+    }
+    if (code >= 97 && code <= 102) {
+      return code - 97 + 10;
+    }
+    return -1;
   }
 }
 

@@ -1,10 +1,10 @@
-import { ChapterLink, HtmlText, RenderedBook, TextModel } from 'easyread_core';
+import { ChapterLink, CORE_PARSER_VERSION, HtmlText, RenderedBook, TextChapter, TextModel } from 'easyread_core';
 import { BookFormats, LibraryStore } from './LibraryStore';
 import { LibraryBook, ReaderChapter, ReaderSettings } from '../model/LibraryModels';
 import { AppPaths } from './AppPaths';
 import { FileService } from './FileService';
 import { RenderService } from './RenderService';
-import { ReaderDocument } from './ReaderDocument';
+import { READER_DOCUMENT_VERSION, ReaderDocument } from './ReaderDocument';
 import * as Native from './NativeBridge';
 
 export class PreparedBook {
@@ -17,11 +17,90 @@ export class PreparedBook {
   pages: number = 0;
   pageWidth: number = 0;
   pageHeight: number = 0;
+  encodingWarning: string = '';
 }
 
 class CachedTextModel {
   key: string = '';
   model: TextModel | null = null;
+}
+
+export const MODEL_CACHE_FORMAT_VERSION = 1;
+const MODEL_CACHE_MAX_FILES = 50;
+const MODEL_CACHE_MAX_BYTES = 200 * 1024 * 1024;
+const MODEL_MEMORY_LIMIT = 8;
+const MODEL_DISK_MAX_CHARS = 48 * 1024 * 1024;
+
+export function buildModelCacheKey(
+  bookId: string,
+  size: number,
+  mtime: number,
+  parserVersion: string = CORE_PARSER_VERSION,
+  docVersion: string = READER_DOCUMENT_VERSION
+): string {
+  return [bookId, size, mtime, parserVersion, docVersion].join('|');
+}
+
+export function serializeTextModelCache(key: string, model: TextModel): string {
+  const chapters: Record<string, unknown>[] = [];
+  const source = model.chapters || [];
+  for (let i = 0; i < source.length; i++) {
+    const chapter = source[i];
+    const entry: Record<string, unknown> = {
+      text: chapter.text || '',
+      start: chapter.start,
+      length: chapter.length
+    };
+    if (typeof (chapter as unknown as { title?: unknown }).title === 'string') {
+      entry.title = (chapter as unknown as { title: string }).title;
+    }
+    chapters.push(entry);
+  }
+  return JSON.stringify({
+    version: MODEL_CACHE_FORMAT_VERSION,
+    key: key,
+    model: { totalLength: model.totalLength, chapters: chapters }
+  });
+}
+
+export function deserializeTextModelCache(raw: string, expectedKey: string): TextModel | null {
+  try {
+    if (!raw || raw.length === 0) {
+      return null;
+    }
+    const root = JSON.parse(raw);
+    if (!root || root.version !== MODEL_CACHE_FORMAT_VERSION || root.key !== expectedKey || !root.model) {
+      return null;
+    }
+    const body = root.model;
+    if (!Array.isArray(body.chapters) || typeof body.totalLength !== 'number'
+      || !isFinite(body.totalLength) || body.totalLength < 0) {
+      return null;
+    }
+    const model = new TextModel();
+    const chapters: TextChapter[] = [];
+    for (let i = 0; i < body.chapters.length; i++) {
+      const item = body.chapters[i];
+      if (!item || typeof item.text !== 'string' || typeof item.start !== 'number'
+        || typeof item.length !== 'number' || !isFinite(item.start) || !isFinite(item.length)
+        || item.start < 0 || item.length < 0) {
+        return null;
+      }
+      const chapter = new TextChapter();
+      chapter.text = item.text;
+      chapter.start = item.start;
+      chapter.length = item.length;
+      if (typeof item.title === 'string') {
+        (chapter as unknown as { title: string }).title = item.title;
+      }
+      chapters.push(chapter);
+    }
+    model.chapters = chapters;
+    model.totalLength = Math.max(0, Math.floor(body.totalLength));
+    return model;
+  } catch (error) {
+    return null;
+  }
 }
 
 /**
@@ -85,6 +164,8 @@ export class BookService {
       prepared.filePath = book.path;
       prepared.pages = info.pages;
       prepared.pageCount = info.pages;
+      // Persist comic page count so CBZ page-mode progress syncs after restart.
+      this.setPdfPageCount(book, info.pages);
       for (let i = 0; i < info.pages; i++) {
         const link = new ChapterLink();
         link.title = '第 ' + (i + 1) + ' 页';
@@ -106,6 +187,9 @@ export class BookService {
     if (rendered.error.length > 0) {
       prepared.error = rendered.error;
       return prepared;
+    }
+    if (typeof rendered.encodingWarning === 'string' && rendered.encodingWarning.length > 0) {
+      prepared.encodingWarning = rendered.encodingWarning;
     }
     // Formats without a native heading hierarchy still need collapsible book
     // groups when the file is a collection; this only touches flat tables
@@ -275,15 +359,60 @@ export class BookService {
     return 1.414;
   }
 
+  private preheatGate: (() => boolean) | null = null;
+
+  setPreheatGate(gate: (() => boolean) | null): void {
+    this.preheatGate = gate;
+  }
+
+  private modelKey(book: LibraryBook): string {
+    return buildModelCacheKey(book.id, FileService.size(book.path), FileService.mtimeMs(book.path));
+  }
+
+  private modelFilePath(book: LibraryBook): string {
+    const stem = String(book.id || '').replace(/[^A-Za-z0-9._-]/g, '_') || 'book';
+    return AppPaths.modelsCache() + '/' + stem + '.json';
+  }
+
+  private rememberModel(path: string, key: string, model: TextModel | null): void {
+    const entry = new CachedTextModel();
+    entry.key = key;
+    entry.model = model;
+    if (this.modelCache.has(path)) {
+      this.modelCache.delete(path);
+    }
+    this.modelCache.set(path, entry);
+    while (this.modelCache.size > MODEL_MEMORY_LIMIT) {
+      const oldest = this.modelCache.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      this.modelCache.delete(oldest.value);
+    }
+  }
+
   textModel(book: LibraryBook): TextModel | null {
     const format = book.format.toUpperCase();
     if (format === 'PDF' || format === 'CBZ') {
       return null;
     }
-    const key = book.path + '|' + FileService.size(book.path) + '|' + FileService.mtimeMs(book.path);
+    const key = this.modelKey(book);
     const cached = this.modelCache.get(book.path);
     if (cached !== undefined && cached.key === key) {
       return cached.model;
+    }
+    // Try persisted model JSON before paying for a full book re-parse.
+    const file = this.modelFilePath(book);
+    try {
+      if (FileService.exists(file)) {
+        const fromDisk = deserializeTextModelCache(FileService.readText(file), key);
+        if (fromDisk !== null) {
+          this.rememberModel(book.path, key, fromDisk);
+          return fromDisk;
+        }
+      }
+    } catch (error) {
+      // Corrupt or unreadable disk cache falls back to parsing below.
     }
     let model: TextModel | null = null;
     try {
@@ -292,22 +421,66 @@ export class BookService {
     } catch (error) {
       model = null;
     }
-    const entry = new CachedTextModel();
-    entry.key = key;
-    entry.model = model;
-    this.modelCache.set(book.path, entry);
+    this.rememberModel(book.path, key, model);
+    if (model !== null) {
+      this.writeModelToDisk(book, key, model);
+    }
     return model;
+  }
+
+  private writeModelToDisk(book: LibraryBook, key: string, model: TextModel): void {
+    try {
+      if (model.totalLength <= 0) {
+        return;
+      }
+      const serialized = serializeTextModelCache(key, model);
+      if (serialized.length > MODEL_DISK_MAX_CHARS) {
+        return;
+      }
+      FileService.ensureDir(AppPaths.modelsCache());
+      FileService.writeTextAtomic(this.modelFilePath(book), serialized);
+      this.trimModelCache();
+    } catch (error) {
+      // Disk model caching is an optimization; never fail sync or reading.
+    }
+  }
+
+  private trimModelCache(): void {
+    try {
+      const directory = AppPaths.modelsCache();
+      const names = FileService.list(directory).filter((name: string): boolean => name.endsWith('.json'));
+      const entries: Array<{ path: string; mtime: number; size: number }> = [];
+      let totalBytes = 0;
+      for (let i = 0; i < names.length; i++) {
+        const full = directory + '/' + names[i];
+        const size = FileService.size(full);
+        totalBytes += size;
+        entries.push({ path: full, mtime: FileService.mtimeMs(full), size: size });
+      }
+      if (entries.length <= MODEL_CACHE_MAX_FILES && totalBytes <= MODEL_CACHE_MAX_BYTES) {
+        return;
+      }
+      entries.sort((a, b): number => a.mtime - b.mtime);
+      let count = entries.length;
+      for (let i = 0; i < entries.length && (count > MODEL_CACHE_MAX_FILES || totalBytes > MODEL_CACHE_MAX_BYTES); i++) {
+        if (FileService.exists(entries[i].path)) {
+          FileService.delete(entries[i].path);
+        }
+        totalBytes -= entries[i].size;
+        count--;
+      }
+    } catch (error) {
+      // LRU pruning is best-effort.
+    }
   }
 
   private storeModel(book: LibraryBook, model: TextModel | null): void {
     if (model === null || model.totalLength <= 0) {
       return;
     }
-    const key = book.path + '|' + FileService.size(book.path) + '|' + FileService.mtimeMs(book.path);
-    const entry = new CachedTextModel();
-    entry.key = key;
-    entry.model = model;
-    this.modelCache.set(book.path, entry);
+    const key = this.modelKey(book);
+    this.rememberModel(book.path, key, model);
+    this.writeModelToDisk(book, key, model);
   }
 
   /**
@@ -355,7 +528,45 @@ export class BookService {
       }
     }
     store.flush();
+    this.scheduleModelPreheat(imported);
     return imported;
+  }
+
+  private scheduleModelPreheat(books: LibraryBook[]): void {
+    const candidates = books.filter((book: LibraryBook): boolean => {
+      const format = book.format.toUpperCase();
+      return format !== 'PDF' && format !== 'CBZ' && book.size <= 64 * 1024 * 1024;
+    });
+    if (candidates.length === 0) {
+      return;
+    }
+    setTimeout((): void => {
+      void (async (): Promise<void> => {
+        for (let i = 0; i < candidates.length; i++) {
+          // Yield between books so import toasts, cover extraction and page
+          // turns are never starved by back-to-back full parses.
+          await new Promise<void>((resolve: () => void): void => {
+            setTimeout(resolve, 250);
+          });
+          if (this.preheatGate !== null) {
+            for (let wait = 0; wait < 30 && this.preheatGate !== null && this.preheatGate(); wait++) {
+              await new Promise<void>((resolve: () => void): void => {
+                setTimeout(resolve, 1000);
+              });
+            }
+          }
+          const book = candidates[i];
+          if (LibraryStore.shared().find(book.id) === null) {
+            continue;
+          }
+          try {
+            this.textModel(book);
+          } catch (error) {
+            // Preheating is optional.
+          }
+        }
+      })();
+    }, 1500);
   }
 
   private extractCoverQuickly(book: LibraryBook): void {
@@ -405,8 +616,11 @@ export class BookService {
     if (book.format === 'PDF') {
       Native.pdfClear(book.path);
     }
+    Native.comicClear(book.path);
+    FileService.delete(this.modelFilePath(book));
     this.modelCache.delete(book.path);
     this.pdfSizes.delete(book.id);
+    this.pdfPages.delete(book.id);
   }
 
   private static errorText(error: unknown): string {

@@ -33,4 +33,4 @@ store/
 .qoder/
 
 # macOS resource-fork junk files
-Icon*
+._Icon*

@@ -120,7 +120,8 @@ function main() {
   }
 
   console.log('copying runtime dependencies');
-  const packages = resolveDependencies(['linkedom', 'yauzl']);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const packages = resolveDependencies(Object.keys(manifest.dependencies || {}));
   for (const [name, dir] of packages) {
     const target = path.join(APP_DIR, 'node_modules', name);
     copyDir(dir, target, (source) => {
@@ -134,7 +135,6 @@ function main() {
   }
 
   // A trimmed package.json keeps Electron from looking for dev tooling.
-  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   manifest.main = 'electron/main.js';
   delete manifest.devDependencies;
   delete manifest.scripts;

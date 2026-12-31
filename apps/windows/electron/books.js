@@ -14,6 +14,7 @@ const fb2 = require('./formats/fb2');
 const rtf = require('./formats/rtf');
 const docx = require('./formats/docx');
 const { ZipFile } = require('./zip');
+const { MODEL_VERSION, modelFromDomRoot } = require('./text-model-core');
 
 const CACHE_VERSION = 9;
 
@@ -49,8 +50,8 @@ function fileIdentity(filePath) {
   };
 }
 
-function cacheKeyFor(filePath, publishedStyles) {
-  const stat = fs.statSync(filePath);
+function cacheKeyFor(filePath, publishedStyles, knownStat) {
+  const stat = knownStat || fs.statSync(filePath);
   return sha1(
     `${CACHE_VERSION}|${path.resolve(filePath)}|${stat.size}|${Math.round(stat.mtimeMs)}|${
       publishedStyles ? 'pub' : 'std'
@@ -139,7 +140,7 @@ function readerShell({ title, lang, css, body, kind, bootScript, bootData }) {
   const fixedBoot = BOOT_SCRIPTS[readerKind];
   const csp = [
     "default-src 'none'",
-    `script-src 'self' easyread:${fixedBoot ? ' ' + scriptHash(fixedBoot) : ''}`,
+    `script-src 'self'${fixedBoot ? ' ' + scriptHash(fixedBoot) : ''}`,
     "style-src 'self' easyread: 'unsafe-inline'",
     "img-src 'self' easyread: data: blob:",
     "font-src 'self' easyread: data:",
@@ -433,22 +434,25 @@ async function prepare(filePath, options = {}) {
   if (!isSupported(filePath)) {
     throw new Error(`不支持的格式：${format}`);
   }
-  const key = cacheKeyFor(filePath, options.publishedStyles);
+  const key = cacheKeyFor(filePath, options.publishedStyles, options.stat);
   const outDir = path.join(cacheRoot(), key);
   const indexPath = path.join(outDir, 'index.html');
   const metaPath = path.join(outDir, 'meta.json');
+  const modelPath = path.join(outDir, 'model.json');
 
   register(key, { source: filePath, format, dir: outDir });
 
-  if (fs.existsSync(indexPath) && fs.existsSync(metaPath)) {
-    try {
-      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      if (meta.version === CACHE_VERSION) {
-        return Object.assign({ key, url: `/cache/${key}/index.html`, cached: true }, meta);
-      }
-    } catch {
-      /* rebuild below */
+  try {
+    const [metaRaw] = await Promise.all([
+      fs.promises.readFile(metaPath, 'utf8'),
+      fs.promises.stat(indexPath),
+    ]);
+    const meta = JSON.parse(metaRaw);
+    if (meta.version === CACHE_VERSION) {
+      return Object.assign({ key, url: `/cache/${key}/index.html`, cached: true }, meta);
     }
+  } catch {
+    /* rebuild below */
   }
 
   fs.mkdirSync(outDir, { recursive: true });
@@ -474,7 +478,12 @@ async function prepare(filePath, options = {}) {
     throw new Error(`不支持的格式：${format}`);
   }
 
-  const cleanBody = await sanitizeBody(rendered.bodyHTML);
+  let sanitizedRoot = null;
+  const cleanBody = await sanitizeBody(rendered.bodyHTML, {
+    onRoot: (root) => {
+      sanitizedRoot = root;
+    },
+  });
   const html = readerShell({
     title: rendered.title,
     css: rendered.extraCSS,
@@ -495,6 +504,19 @@ async function prepare(filePath, options = {}) {
     format,
   };
   fs.writeFileSync(metaPath, JSON.stringify(meta), 'utf8');
+
+  if (meta.kind === 'text') {
+    // Reuse the DOM sanitizeBody already parsed and cleaned; no second parse.
+    const textModel = modelFromDomRoot(sanitizedRoot, meta.chapters);
+    const modelRecord = {
+      version: MODEL_VERSION,
+      cacheVersion: CACHE_VERSION,
+      key,
+      chapters: textModel.chapters,
+      totalLength: textModel.totalLength,
+    };
+    fs.writeFileSync(modelPath, JSON.stringify(modelRecord), 'utf8');
+  }
 
   // Keep the cache bounded without touching books currently open.
   pruneCache(outDir);
@@ -888,5 +910,6 @@ module.exports = {
   imageSize,
   readerShell,
   CACHE_VERSION,
+  MODEL_VERSION,
   SUPPORTED,
 };

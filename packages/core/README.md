@@ -1,38 +1,52 @@
 # @easyread/core
 
-四个客户端共享的 TypeScript 内核。目前 **HarmonyOS 与 Android 直接引用同一份
-源码**，用同一个包名 `easyread_core` 导入。
+EasyRead 的 TypeScript 共享内核。目前 **HarmonyOS 与 Android 直接引用同一份
+源码**，用同一个包名 `easyread_core` 导入；macOS 与 Windows 的原生实现通过
+`packages/spec` 的协议规范与黄金向量与本内核的行为对齐。
 
 ## 目录
 
 ```
 packages/core/
   Index.ts                        # 包入口（统一导出）
+  package.json                    # 独立 Node 测试脚本入口（npm test）
+  run-tests.mjs                   # esbuild 打包 + node --test 独立测试运行器（自动发现 tests/*.test.mjs）
   oh-package.json5                # Harmony 本地模块清单（name: easyread_core，main: Index.ts）
   hvigorfile.ts                   # HAR 模块构建脚本
   build-profile.json5             # 模块构建配置
   src/main/module.json5           # 模块声明（type: har）
   src/main/ets/
-    parser/                       # 15 个解析器文件：EPUB / TXT / MOBI / FB2 / CBZ / RTF / DOCX / MD、
-                                  #   ZipReader、Inflate、XmlLite、HtmlText、ZenJson、BookTypes、Bytes
+    parser/                       # 解析与安全：EPUB / TXT / MOBI / FB2 / CBZ / RTF / DOCX / MD、
+                                  #   ZipReader / Inflate（解压预算与长度一致性）、XmlLite（线性扫描）、
+                                  #   HtmlSanitizer（白名单 HTML/CSS 消毒）、ZenJson（严格解析 + 规范序列化）、
+                                  #   Bytes（WHATWG UTF-8 解码与编码降级标记）、HtmlText、BookTypes、
+                                  #   ParserVersion（CORE_PARSER_VERSION，渲染/模型缓存键的一部分）
     sync/
       WebDavUrl.ts                # 服务器地址归一化、两个根（accountUrl / rootUrl）的规则
-      WebDavClient.ts             # WebDAV 协议客户端 + WebDavTransport 传输接口
-      Encoding.ts                 # 纯 TS 的 UTF-8、Base64 编码与 PROPFIND href 解析
-      ZenModels.ts                # BookFormats、ZenPositionPayload
-      ZenTextLocator.ts           # 字符位置与云端百分比之间的换算（文本锚点定位）
-      SyncRules.ts                # 同步纯规则：匹配评分（matchIndex）、进度 payload 与回算、
-                                  #   快照名/时间戳、大小与文件名规范化、webdav 路径与哈希读取
-      DeletionRule.ts             # 删除云端文件的安全规则（墓碑后删 blob、防越界路径）
+      WebDavClient.ts             # WebDAV 协议客户端 + WebDavTransport 接口（超时/重试退避/ETag 透传、
+                                  #   If-Match/If-None-Match 条件 PUT、读侧 dataSha256/dataSize 校验、
+                                  #   按 createdAt 选最新快照、专用快照集合删除与安全 GC）
+      SyncRebase.ts               # 三方 rebase 纯函数（files 合并与墓碑并集、删除优先）
+      Encoding.ts                 # UTF-8 / Base64 与 PROPFIND href 解析（utf8Decode 复用 TextCodec）
+      ZenModels.ts                # BookFormats（SYNCABLE_EXTENSIONS 单一格式源）、ZenPositionPayload
+      ZenTextLocator.ts           # 字符位置与云端百分比换算（稀疏检查点定位与窗口化加速）
+      SyncRules.ts                # 同步纯规则：匹配评分、进度 payload（含 PDF/CBZ 页码模式）、
+                                  #   UTC 快照名与严格日历校验、大小与文件名规范化
+      DeletionRule.ts             # 删除云端文件的安全规则（墓碑后删 blob、引用计数、防越界路径）
       TombstoneRule.ts            # 快照 tombstones 数组规则（去重、时间戳判定、合并、追加）
       Sha256.ts                   # 纯 TS 的 SHA-256（书摘、accountKey、manifest 校验和）
-      ZenSyncEngine.ts            # 同步引擎 + SyncHost 接口：整个对账流程（墓碑/purged 清理、
-                                  #   进度冲突规则、下载/上传顺序、快照与 manifest 发布）
-  tests/
-    parsers.test.mjs              # 共享解析器回归测试（两端都跑）
-    webdav-client.test.mjs        # 内存假传输上的 WebDAV 协议测试（两端都跑）
-    sync-rules.test.mjs           # 同步纯规则测试（两端都跑）
-    sync-engine.test.mjs          # 同步引擎端到端测试（内存 SyncHost + 假 WebDAV，两端都跑）
+      ZenSyncEngine.ts            # 同步引擎 + SyncHost 接口：对账全流程（墓碑/purged 与锚定护栏、
+                                  #   进度冲突规则、ETag 条件发布 + 412 三方 rebase、提交后 GC、cancel()）
+  tests/                          # *.test.mjs 全部被独立、Harmony、Android 运行器自动发现
+```
+
+## 独立跑测试
+
+```sh
+cd packages/core
+npm ci
+npm test                 # 跑 tests/ 下全部 *.test.mjs
+npm test -- parsers      # 可选：按文件名子串过滤套件（可传多个过滤词）
 ```
 
 ## 两端怎么接入
@@ -55,45 +69,40 @@ packages/core/
 
 ## 往这里加代码的规则
 
-1. **不能 import 任何平台的包**（`@kit.*`、`easyread_core` 之外的应用模块、
-   Node 内置模块、`window`）。解析器和 `sync/` 都必须能在纯 Node 里跑——测试靠
-   这一点把两端的代码放在一起验证。
-2. **跨平台差异通过接口注入**，写在 `.ts` 文件里。Harmony 的 `.ts` 文件不能 import
-   `.ets` 文件（ArkTS 规则），所以纯逻辑一律放 `.ts`，各平台的 `.ets` 适配器去调用它。
-3. 给纯逻辑配测试（放 `tests/`，并在两端的测试运行器里都加上），保证两端的改动
-   都是一起验证的。
-4. 改完跑一遍两端的测试与构建；Harmony 的完整 HAP 构建需要在 DevEco 环境里做。
+1. **不能 import 任何平台的包**（`@kit.*`、应用私有模块、Node 内置模块、`window`）。
+   解析器和 `sync/` 都必须能在纯 Node 里跑——测试靠这一点把多端代码放在一起验证。
+2. **ArkTS 严格兼容**：禁 `any`、显式参数/返回值类型、类字段初始化、避免对象展开等
+   ArkTS 受限语法；跨平台差异通过接口注入（`WebDavTransport` / `SyncHost`），纯逻辑放 `.ts`，
+   平台的 `.ets` 适配器调用它（Harmony `.ts` 不 import `.ets`）。
+3. **测试自动发现**：测试放 `tests/*.test.mjs`，本包 `npm test`、`apps/harmony/tests/run-tests.mjs`
+   与 `apps/android/web/run-tests.mjs` 都会自动打包运行，不需要再手工登记文件列表。
+4. **安全默认值**：解析器输出 HTML 必须经过 `HtmlSanitizer` 白名单；读取云端快照必须校验
+   `dataSha256`/`dataSize`（manifest 提供时）与严格 JSON 结构；解压必须有预算上限；修改解析或
+   消毒行为时同步评估 `CORE_PARSER_VERSION` 缓存失效。
+5. **黄金向量不手改**：规则改动按 `packages/spec/README.md` 流程先改参考实现与生成器，再重新生成向量。
 
 ## 平台壳怎么复用这些纯规则
 
-两端的 `ZenSyncService` 里不再写第二份匹配/进度换算/JSON 字段逻辑，而是保留**单行
-委托**调用 `SyncRules`。涉及本机状态的参数（PDF 页数、文本模型、书架上显示的云端
-百分比）由调用方从本端 `BookService` 取来传进去——core 从不直接调用平台服务。
-
-`BookFormats`（在 `LibraryStore` 中再导出）和 `ZenPositionPayload`（在
-`LibraryModels` 中再导出）的原有引用路径保持不变。
+两端的 `ZenSyncService` 里不写第二份匹配/进度换算/JSON 字段逻辑，而是**薄委托**调用
+`SyncRules` / `ZenSyncEngine`。涉及本机状态的参数（PDF 或 CBZ 页数、文本模型、书架上显示的云端
+百分比、持久化的 `objectID`）由调用方从本端 `BookService` / `LibraryBook` 取来传进去——core 从不
+直接调用平台服务。取消同步调用 `engine.cancel()`（以及平台 transport 的 `cancel()`）。
 
 ## 同步引擎怎么分层
 
-同步的**全部对账逻辑**现在在 `ZenSyncEngine` 里，两端各只有一个很小的外壳
-（`ZenSyncService`）负责把本端服务传给 `SyncHost`：
+- `ZenSyncEngine`（core）：快照读写与重试退避、墓碑与保留期/锚定护栏、进度冲突规则（含 0% 回退）、
+  下载与上传顺序、ETag `If-Match` / 404 `If-None-Match: *` 条件发布、412 三方 rebase（调用
+  `SyncRebase` 与 `mergeTombstones`）与每轮一致摘要、提交成功后 ≥7 天未引用快照目录回收。
+- `SyncHost`（各端实现一次）：书库读写、PDF/CBZ 页数与文本模型查询（CBZ 的 `pdfPageCountOf`
+  返回漫画总页数）、文件大小/存在性与目录路径、原生文件哈希（平台侧已做分块流式/LRU 缓存）、
+  设置读写、`yieldUi()`（让出事件循环）。
 
-- `SyncEngine`（core）：快照读写与重试、墓碑与保留期清理、进度冲突规则、下载与上传
-  顺序、manifest 与历史记录发布、删除快照与清理 blob 的顺序。
-- `SyncHost`（各端实现一次）：书库读写（`cloudShelf` / `addBook` / `removeFromShelf` /
-  `applyCloudPosition`）、PDF 页数与文本模型查询、文件大小/存在性与目录路径、原生
-  文件哈希、设置读写、`yieldUi()`（Android 用它让出主线程让 UI 重绘）。
+## 两端已知差异
 
-`objectID` 与书架显示百分比这两处两端字段名不同，由 `SyncHost.objectIdOf` /
-`shownPercentOf` 读写，核心不直接依赖模型字段名。
-
-## 两端已知差异与后续
-
-- `objectID`：规则支持按 `objectID` 匹配（改名后仍能认出同一本书）。Harmony 把它存在
-  `LibraryBook.objectID` 并持久化；Android 的 `LibraryBook` 暂不持久化 `objectID`，
-  由 `AndroidSyncHost` 在内存里记录本次会话学到的 objectID。
-- 大文件 I/O：上传统一走 `putFile`（路径）、下载走 `downloadTo`（路径）。Android 的
-  传输实现直接走 Java 桥流式读写，不把书读进 WebView 内存；Harmony 的传输实现读取/
-  写入字节后通过 NetworkKit 收发。
-- 下一步可共享的：各端 `SyncHost` 里 `positionPayload` 以外的阅读器交互（进度回调与
-  页码统计）仍是平台自己的，不属于同步核心。
+- `objectID`：Harmony 与 Android 都把 `objectID` 持久化在 `LibraryBook.objectID` 上（core 引擎
+  经 `SyncHost.objectIdOf/setObjectIdOf` 读写），重启后墓碑匹配一致。
+- 大文件 I/O：上传统一走 `putFile`（`bodyPath`）、下载走 `downloadTo`（`destPath`）。Android
+  走 Java OkHttp 原生流式文件收发；HarmonyOS NetworkKit `extraData` 上传只接受内存 ArrayBuffer，
+  因此上传阶段用单份预分配缓冲（避免二次复制），下载用 `requestInStream` 边收边写 `.part` 后改名。
+- 无 ETag 服务端：core 默认在写前再合并一次降级发布并在结果 `manifestWarning` 中注明；也可把
+  `engine.requireEtag` 置为 `true` 要求严格条件写。

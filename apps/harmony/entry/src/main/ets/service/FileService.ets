@@ -91,6 +91,21 @@ export class FileService {
     for (let i = 0; i < dirs.length; i++) {
       FileService.ensureDir(dirs[i]);
     }
+    FileService.cleanupFilesEnding(AppPaths.root(), '.tmp');
+    FileService.cleanupFilesEnding(AppPaths.cloudBooks(), '.part');
+  }
+
+  private static cleanupFilesEnding(dir: string, suffix: string): void {
+    const names = FileService.list(dir);
+    for (let i = 0; i < names.length; i++) {
+      if (!names[i].endsWith(suffix)) {
+        continue;
+      }
+      try {
+        FileService.delete(dir + '/' + names[i]);
+      } catch (error) {
+      }
+    }
   }
 
   static ensureDir(path: string): void {
@@ -123,27 +138,41 @@ export class FileService {
   }
 
   static readBytes(path: string): Uint8Array {
+    const stat = fs.statSync(path);
+    const size = stat.size;
+    const maxBytes = 512 * 1024 * 1024;
+    if (isNaN(size) || !isFinite(size) || size < 0 || Math.floor(size) !== size ||
+      size > 2147483647 || size > maxBytes) {
+      throw new Error('文件大小超出可安全读取范围（最大 512MB）：' + path);
+    }
     const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
     try {
-      const chunks: Uint8Array[] = [];
-      const buffer = new ArrayBuffer(4 * 1024 * 1024);
-      let total = 0;
-      while (true) {
-        const read = fs.readSync(file.fd, buffer);
-        if (read <= 0) {
-          break;
-        }
-        chunks.push(new Uint8Array(buffer.slice(0, read)));
-        total += read;
-        if (read < buffer.byteLength) {
-          break;
+      const result = new Uint8Array(size);
+      if (size === 0) {
+        return result;
+      }
+      let offset = fs.readSync(file.fd, result.buffer);
+      if (offset < 0) {
+        offset = 0;
+      }
+      if (offset < size) {
+        const scratch = new ArrayBuffer(Math.min(4 * 1024 * 1024, size - offset));
+        while (offset < size) {
+          const want = Math.min(scratch.byteLength, size - offset);
+          const read = fs.readSync(file.fd, scratch, { length: want });
+          if (read <= 0) {
+            break;
+          }
+          result.set(new Uint8Array(scratch, 0, read), offset);
+          offset += read;
         }
       }
-      const result = new Uint8Array(total);
-      let offset = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        result.set(chunks[i], offset);
-        offset += chunks[i].length;
+      if (offset !== size) {
+        throw new Error('文件读取不完整（预期 ' + size + ' 字节，实际 ' + offset + '）：' + path);
+      }
+      const probe = new ArrayBuffer(1);
+      if (fs.readSync(file.fd, probe, { length: 1 }) > 0) {
+        throw new Error('文件在读取过程中被修改，大小不一致：' + path);
       }
       return result;
     } finally {
@@ -160,22 +189,75 @@ export class FileService {
     return text ? text : '';
   }
 
+  static writeFdAll(fd: number, bytes: Uint8Array): void {
+    let offset = 0;
+    while (offset < bytes.length) {
+      const start = bytes.byteOffset + offset;
+      const end = bytes.byteOffset + bytes.length;
+      const piece: ArrayBuffer = start === 0 && end === bytes.buffer.byteLength
+        ? bytes.buffer as ArrayBuffer
+        : bytes.buffer.slice(start, end);
+      const written = fs.writeSync(fd, piece);
+      if (written <= 0) {
+        throw new Error('文件写入失败：writeSync 返回 ' + written);
+      }
+      offset += written;
+    }
+    if (offset !== bytes.length) {
+      throw new Error('文件写入不完整：' + offset + '/' + bytes.length);
+    }
+  }
+
   static writeBytes(path: string, bytes: Uint8Array): void {
     FileService.ensureDir(FileService.parent(path));
     const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      let offset = 0;
-      while (offset < bytes.length) {
-        const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + 1024 * 1024));
-        const written = fs.writeSync(file.fd, chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.length));
-        if (written <= 0) {
-          break;
-        }
-        offset += written;
-      }
+      FileService.writeFdAll(file.fd, bytes);
+      fs.fsyncSync(file.fd);
     } finally {
       fs.closeSync(file.fd);
     }
+  }
+
+  static writeBytesAtomic(path: string, bytes: Uint8Array): void {
+    const temporary = path + '.tmp';
+    try {
+      FileService.writeBytes(temporary, bytes);
+      FileService.renameReplacing(temporary, path);
+    } catch (error) {
+      FileService.delete(temporary);
+      throw error as Error;
+    }
+  }
+
+  static renameReplacing(temporary: string, destination: string): void {
+    try {
+      fs.renameSync(temporary, destination);
+      return;
+    } catch (firstError) {
+      const backup = destination + '.renamebak';
+      FileService.delete(backup);
+      if (FileService.exists(destination)) {
+        fs.renameSync(destination, backup);
+      }
+      try {
+        fs.renameSync(temporary, destination);
+        FileService.delete(backup);
+      } catch (error) {
+        if (FileService.exists(backup) && !FileService.exists(destination)) {
+          try {
+            fs.renameSync(backup, destination);
+          } catch (restoreError) {
+          }
+        }
+        throw error as Error;
+      }
+    }
+  }
+
+  static copyFile(source: string, destination: string): void {
+    FileService.ensureDir(FileService.parent(destination));
+    fs.copyFileSync(source, destination);
   }
 
   static writeText(path: string, text: string): void {
@@ -191,11 +273,24 @@ export class FileService {
 
   static writeTextAtomic(path: string, text: string): void {
     const temporary = path + '.tmp';
-    FileService.writeText(temporary, text);
-    if (FileService.exists(path)) {
-      fs.unlinkSync(path);
+    try {
+      // writeText -> writeBytes fsyncs the complete .tmp before rename; POSIX
+      // rename replaces an existing target atomically.
+      FileService.writeText(temporary, text);
+    } catch (error) {
+      FileService.delete(temporary);
+      throw error as Error;
     }
-    fs.renameSync(temporary, path);
+    try {
+      fs.renameSync(temporary, path);
+    } catch (firstError) {
+      try {
+        FileService.renameReplacing(temporary, path);
+      } catch (error) {
+        FileService.delete(temporary);
+        throw error as Error;
+      }
+    }
   }
 
   static delete(path: string): void {
@@ -255,19 +350,9 @@ export class FileService {
         if (read <= 0) {
           break;
         }
-        let written = 0;
-        while (written < read) {
-          const slice = buffer.slice(written, read);
-          const count = fs.writeSync(target.fd, slice);
-          if (count <= 0) {
-            break;
-          }
-          written += count;
-        }
-        if (read < buffer.byteLength) {
-          break;
-        }
+        FileService.writeFdAll(target.fd, new Uint8Array(buffer, 0, read));
       }
+      fs.fsyncSync(target.fd);
     } finally {
       fs.closeSync(source.fd);
       fs.closeSync(target.fd);

@@ -1,10 +1,11 @@
 import { LibraryBook, ReaderSettings } from '../model/LibraryModels';
 import { JsonCodec, JsonNode } from 'easyread_core';
 import { READER_SCRIPT } from '../reader/ReaderScript';
+import { buildReaderCspMeta, generateScriptNonce, scriptElement } from './ReaderHtmlSecurity';
 
 export class ReaderDocument {
   /** Bumped whenever the cached HTML layout or reader script changes. */
-  static readonly CACHE_VERSION: string = 'r10';
+  static readonly CACHE_VERSION: string = 'r11';
 
   static configJson(book: LibraryBook, settings: ReaderSettings,
     windowBase: number = 0, windowSpan: number = 1,
@@ -36,8 +37,10 @@ export class ReaderDocument {
       targetProgress, targetLocator);
 
     const safePublisherCss = publisherCss.split('</style').join('<\\/style');
+    const nonce = generateScriptNonce();
     return '<!DOCTYPE html>\n<html lang="zh" data-theme="' + settings.theme + '">\n<head>\n' +
       '<meta charset="utf-8"/>\n' +
+      buildReaderCspMeta(nonce) + '\n' +
       '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>\n' +
       '<title>' + ReaderDocument.escapeTitle(book.title) + '</title>\n' +
       '<style>\n' + ReaderDocument.baseCss() + '\n' + safePublisherCss + '\n' +
@@ -45,8 +48,8 @@ export class ReaderDocument {
       '</head>\n<body>\n' +
       '<div id="er-frame"><div id="er-viewport"><div id="er-paged" class="er-content">' +
       bodyHtml + '</div></div></div>\n' +
-      '<script>window.__EASYREAD__ = ' + configJson + ';</script>\n' +
-      '<script>' + READER_SCRIPT + '</script>\n' +
+      scriptElement(nonce, 'window.__EASYREAD__ = ' + configJson + ';') + '\n' +
+      scriptElement(nonce, READER_SCRIPT) + '\n' +
       '</body>\n</html>';
   }
 

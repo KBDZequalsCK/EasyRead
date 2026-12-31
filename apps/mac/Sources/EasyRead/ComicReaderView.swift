@@ -24,6 +24,7 @@ final class ComicPageProvider {
         if let cached = dataCache.object(forKey: key) {
             return cached as Data
         }
+        archive.resetSessionBudget()
         guard let data = try? archive.contents(of: names[index]) else { return nil }
         dataCache.setObject(data as NSData, forKey: key)
         return data

@@ -1,0 +1,123 @@
+{
+  "description": "Snapshot directory name validation and UTC timestamp parsing (suffix ignored when parsing time).",
+  "pattern": "^\\d{8}-\\d{6}-\\d{3}(?:-[0-9a-fA-F]+)?$",
+  "cases": [
+    {
+      "name": "20261230-123456-789",
+      "valid": true,
+      "epochMs": 1798634096789
+    },
+    {
+      "name": "20261230-123456-789-a1b2c3",
+      "valid": true,
+      "epochMs": 1798634096789
+    },
+    {
+      "name": "20261230-123456-789-ABCDEF",
+      "valid": true,
+      "epochMs": 1798634096789
+    },
+    {
+      "name": "20270101-000000-000-000000",
+      "valid": true,
+      "epochMs": 1798761600000
+    },
+    {
+      "name": "20240229-235959-999-ffeedd",
+      "valid": true,
+      "epochMs": 1709251199999
+    },
+    {
+      "name": "20260229-120000-000",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20260231-120000-000",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261301-000000-000",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261200-000000-000",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261230-250000-000",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261230-123456-789-",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261230-123456-789-nothex",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261230-123456-789-abcdef-extra",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261230-123456-789junk",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "20261230-12345-789",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "2026-12-30",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "not-a-snapshot",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "../objects/books/x",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "snapshots/20261230-123456-789",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "",
+      "valid": false,
+      "epochMs": null
+    },
+    {
+      "name": "19700101-000000-000",
+      "valid": false,
+      "epochMs": null
+    }
+  ],
+  "formatExamples": [
+    {
+      "iso": "2026-12-30T12:34:56.789Z",
+      "hexSuffix": "a1b2c3",
+      "name": "20261230-123456-789-a1b2c3"
+    },
+    {
+      "iso": "2027-01-01T00:00:00.000Z",
+      "hexSuffix": "012345",
+      "name": "20270101-000000-000-012345"
+    }
+  ]
+}

@@ -19,6 +19,9 @@ on:
       - '.github/workflows/harmony.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: harmony-${{ github.ref }}
   cancel-in-progress: true
@@ -38,6 +41,14 @@ jobs:
       - name: Install the test runner
         working-directory: apps/harmony/tests
         run: npm ci
+      - name: Check no signing passwords are committed
+        run: |
+          if grep -rl '"keyPassword"\|"storePassword"' apps/harmony \
+            --include='*.json5' --include='*.json' \
+            --exclude-dir=node_modules --exclude-dir=oh_modules --exclude-dir=build; then
+            echo 'Signing passwords must not be committed.'
+            exit 1
+          fi
       - name: Run the HarmonyOS tests (protocol vectors, URL rules, shared parsers)
         working-directory: apps/harmony/tests
         run: npm test

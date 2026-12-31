@@ -38,6 +38,7 @@ export class RenderedBook {
   assets: AssetBlob[] = [];
   coverPath: string = '';
   error: string = '';
+  encodingWarning: string = '';
 }
 
 export class ComicPageInfo {

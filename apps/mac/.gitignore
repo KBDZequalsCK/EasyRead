@@ -1,5 +1,6 @@
 .DS_Store
 build/
+outputs/
 outputs/EasyRead-Intel.dmg
 outputs/EasyRead-Intel-*.dmg
 outputs/EasyRead-ARM64*.dmg
@@ -9,4 +10,4 @@ outputs/EasyRead-Mac-ARM64*.dmg
 outputs/EasyRead-Mac-Universal*.dmg
 
 # macOS resource-fork junk files
-Icon*
+._Icon*

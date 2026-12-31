@@ -1,5 +1,6 @@
 import { ChapterLink, RenderedBook } from './BookTypes';
 import { HtmlText } from './HtmlText';
+import { HtmlSanitizer } from './HtmlSanitizer';
 import { TextCodec } from './Bytes';
 import { ZipArchive } from './ZipReader';
 
@@ -658,7 +659,7 @@ class DocxDocumentParser {
   finish(): void {
     this.finishParagraph();
     this.flushChapterText();
-    this.book.html = this.body;
+    this.book.html = HtmlSanitizer.sanitizeBody(this.body);
     this.book.textModel = HtmlText.buildTextModel(this.chapterTexts);
     for (let i = 0; i < this.book.chapters.length; i++) {
       this.book.chapters[i].progress = this.paragraphCount > 0

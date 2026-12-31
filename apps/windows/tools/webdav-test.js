@@ -54,6 +54,7 @@ let manifestStatus = 0;
 let propfindFailures = new Map();
 let getFailures = new Map();
 let putFailures = new Map();
+let deleteFailures = new Map();
 let stallPaths = new Set();
 let onRootPut = null;
 
@@ -213,6 +214,35 @@ async function handleRequest(request, response) {
     return;
   }
 
+  if (request.method === 'DELETE') {
+    request.resume();
+    const forced = deleteFailures.get(pathKey);
+    if (forced) {
+      send(response, forced, 'forced DELETE failure');
+      return;
+    }
+    if (collections.has(pathKey)) {
+      const subPrefix = pathKey + '/';
+      for (const item of Array.from(collections)) {
+        if (item === pathKey || item.startsWith(subPrefix)) collections.delete(item);
+      }
+      for (const item of Array.from(resources.keys())) {
+        if (item.startsWith(subPrefix)) resources.delete(item);
+      }
+      resourceVersion++;
+      send(response, 204);
+      return;
+    }
+    if (resources.has(pathKey)) {
+      resources.delete(pathKey);
+      resourceVersion++;
+      send(response, 204);
+      return;
+    }
+    send(response, 404, 'not found');
+    return;
+  }
+
   request.resume();
   send(response, 405);
 }
@@ -276,6 +306,7 @@ function resetCloud(options = {}) {
   propfindFailures = new Map();
   getFailures = new Map();
   putFailures = new Map();
+  deleteFailures = new Map();
   stallPaths = new Set();
   onRootPut = null;
   jianguoyunMissing401 = false;
@@ -1137,6 +1168,496 @@ async function testChapterWeightedTextSync() {
     pushed && pushed.readText);
 }
 
+const DAY_MS = 24 * 3600 * 1000;
+
+function stampAgo(msAgo, hexSuffix) {
+  const d = new Date(Date.now() - msAgo);
+  const pad = (value, width) => String(value).padStart(width, '0');
+  const base =
+    `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1, 2)}${pad(d.getUTCDate(), 2)}-` +
+    `${pad(d.getUTCHours(), 2)}${pad(d.getUTCMinutes(), 2)}${pad(d.getUTCSeconds(), 2)}-` +
+    `${pad(d.getUTCMilliseconds(), 3)}`;
+  return hexSuffix ? `${base}-${hexSuffix}` : base;
+}
+
+function addRemoteSnapshotDir(stamp, payload, options = {}) {
+  const rootRel = `snapshots/${stamp}`;
+  const dirKey = keyFor(rootRel);
+  collections.add(dirKey);
+  const dataPath = `${rootRel}/readerzen.json`;
+  const text = JSON.stringify(payload);
+  setResource(keyFor(dataPath), text);
+  setResource(keyFor(`${rootRel}/manifest.json`), JSON.stringify({ snapshotRoot: rootRel, dataPath }));
+  if (options.extraFile) setResource(keyFor(`${rootRel}/${options.extraFile}`), 'extra-bytes');
+  return { rootRel, dirKey, dataPath };
+}
+
+function moveRemoteCollection(oldStamp, newStamp) {
+  const oldDirKey = keyFor(`snapshots/${oldStamp}`);
+  const newDirKey = keyFor(`snapshots/${newStamp}`);
+  const oldPrefix = oldDirKey + '/';
+  const nextCollections = new Set();
+  for (const key of collections) {
+    nextCollections.add(key === oldDirKey ? newDirKey : key);
+  }
+  collections.clear();
+  for (const key of nextCollections) collections.add(key);
+
+  const moves = [];
+  for (const [key, value] of resources) {
+    if (key.startsWith(oldPrefix)) {
+      moves.push([key, newDirKey + '/' + key.slice(oldPrefix.length), value]);
+    }
+  }
+  for (const [oldKey] of moves) resources.delete(oldKey);
+  for (const [, newKey, value] of moves) resources.set(newKey, value);
+}
+
+function digestForPayload(payload) {
+  const { canonicalize } = require('../electron/zen-json');
+  const copy = JSON.parse(JSON.stringify(payload));
+  delete copy.createdAt;
+  const canonical = canonicalize(copy);
+  return {
+    sha256: crypto.createHash('sha256').update(Buffer.from(canonical, 'utf8')).digest('hex'),
+    size: Buffer.byteLength(canonical, 'utf8'),
+  };
+}
+
+async function expectThrows(fn) {
+  try {
+    await fn();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function testSnapshotStampAndPruneSelection() {
+  const syncTest = webdavSync._test;
+  const fixed = new Date('2026-01-02T03:04:05.067Z');
+  const stamp1 = webdavSync.snapshotStamp(fixed);
+  const stamp2 = webdavSync.snapshotStamp(fixed);
+  check('snapshotStamp uses UTC components with milliseconds and 6-hex suffix',
+    /^20260102-030405-067-[0-9a-f]{6}$/.test(stamp1) && stamp1 !== stamp2,
+    stamp1 + ' vs ' + stamp2);
+
+  const now = Date.UTC(2026, 0, 20, 0, 0, 0, 0);
+  const maxAge = 7 * DAY_MS;
+  const oldFree = '20260101-000000-000-aaaaaa';
+  const oldProtected = '20260102-000000-000-bbbbbb';
+  const recentOrphan = '20260119-000000-000-cccccc';
+  const legacyOldNoHex = '20260103-000000-000';
+  const boundary = '20260113-000000-000-ddddee';
+  const exactBoundaryMs = now - maxAge;
+  const bd = new Date(exactBoundaryMs);
+  const pad = (v, w) => String(v).padStart(w, '0');
+  const boundaryStamp =
+    `${bd.getUTCFullYear()}${pad(bd.getUTCMonth() + 1, 2)}${pad(bd.getUTCDate(), 2)}-` +
+    `${pad(bd.getUTCHours(), 2)}${pad(bd.getUTCMinutes(), 2)}${pad(bd.getUTCSeconds(), 2)}-${pad(bd.getUTCMilliseconds(), 3)}`;
+
+  const listed = [
+    oldFree, oldFree, oldProtected, recentOrphan, legacyOldNoHex, boundaryStamp, boundary,
+    '..', '../' + oldFree, oldFree + '/readerzen.json', 'snapshots/' + oldFree,
+    'objects/books/deadbeef', 'garbage', '', null, undefined,
+    '20260230-120000-000-a1b2c3',
+  ];
+  const selected = webdavSync.selectSnapshotDirsToPrune(listed, new Set([oldProtected]), now, maxAge);
+  check('selectSnapshotDirsToPrune keeps protected/recent, rejects traversal and invalid names, returns deduped old orphans',
+    JSON.stringify(selected) === JSON.stringify([legacyOldNoHex, boundary, boundaryStamp, oldFree].sort()),
+    JSON.stringify(selected));
+  check('selectSnapshotDirsToPrune default maxAge is 7 days',
+    webdavSync.selectSnapshotDirsToPrune([oldFree, recentOrphan], new Set(), now).includes(oldFree) &&
+    !webdavSync.selectSnapshotDirsToPrune([oldFree, recentOrphan], new Set(), now).includes(recentOrphan));
+}
+
+async function testSnapshotDeleteMethods() {
+  resetCloud();
+  const client = clientFor('easyread');
+  const stamp = stampAgo(30 * DAY_MS, 'abc123');
+  const seeded = addRemoteSnapshotDir(stamp, { createdAt: 1, files: [] }, { extraFile: 'cover.bin' });
+
+  const badObjectPaths = [
+    `snapshots/${stamp}`,
+    `snapshots/${stamp}/`,
+    `snapshots/${stamp}/readerzen.json`,
+    'objects/../manifest.json',
+    '../manifest.json',
+    'manifest.json',
+  ];
+  let allRejected = true;
+  for (const bad of badObjectPaths) {
+    try { await client.deleteObject(bad); allRejected = false; } catch { /* expected */ }
+  }
+  check('deleteObject still rejects snapshots/ and traversal and sends no DELETE for them',
+    allRejected && collections.has(seeded.dirKey) &&
+    requests.filter((r) => r.method === 'DELETE').length === 0);
+
+  const missingObj = await client.deleteObject('objects/books/does-not-exist.bin');
+  setResource(keyFor('objects/books/blob-a.bin'), 'blob');
+  const realObj = await client.deleteObject('objects/books/blob-a.bin');
+  check('deleteObject returns false on 404 and true on deleting objects/ blob',
+    missingObj === false && realObj === true && !resources.has(keyFor('objects/books/blob-a.bin')));
+
+  const badCollectionPaths = [
+    '', 'snapshots/', 'snapshots/base/', `snapshots/${stamp}/extra/`, `snapshots/${stamp}/readerzen.json`,
+    `snapshots/${stamp}//`, '../snapshots/' + stamp + '/', 'snapshots/../' + stamp + '/',
+    'objects/books/', '/' + 'dav/EasyRead/snapshots/' + stamp + '/', `snapshots/${stamp}.json`,
+  ];
+  const beforeBad = requests.filter((r) => r.method === 'DELETE').length;
+  let badRejected = true;
+  for (const bad of badCollectionPaths) {
+    try { await client.deleteSnapshotCollection(bad); badRejected = false; } catch { /* expected */ }
+  }
+  const afterBad = requests.filter((r) => r.method === 'DELETE').length;
+  check('deleteSnapshotCollection rejects non-snapshot paths without issuing DELETE',
+    badRejected && beforeBad === afterBad && collections.has(seeded.dirKey));
+
+  log.length = 0;
+  const deleted1 = await client.deleteSnapshotCollection(`snapshots/${stamp}`);
+  check('deleteSnapshotCollection sends DELETE to trailing-slash collection URL and returns true on 2xx',
+    deleted1 === true &&
+    log.includes(`DELETE /dav/EasyRead/snapshots/${stamp}/`) &&
+    !collections.has(seeded.dirKey) &&
+    !resources.has(keyFor(seeded.dataPath)) &&
+    !resources.has(keyFor(`snapshots/${stamp}/cover.bin`)));
+
+  const deleted2 = await client.deleteSnapshotCollection(`snapshots/${stamp}/`);
+  check('deleteSnapshotCollection returns false on 404', deleted2 === false);
+
+  const errStamp = stampAgo(31 * DAY_MS, 'def456');
+  const errDir = addRemoteSnapshotDir(errStamp, { createdAt: 1, files: [] });
+  deleteFailures.set(errDir.dirKey, 500);
+  let errStatus = 0;
+  try { await client.deleteSnapshotCollection(`snapshots/${errStamp}/`); } catch (error) { errStatus = error.status || 0; }
+  check('deleteSnapshotCollection throws on non-2xx non-404 status and keeps directory',
+    errStatus === 500 && collections.has(errDir.dirKey), String(errStatus));
+}
+
+async function testSnapshotDigestAndFallback() {
+  resetCloud({ seed: false });
+  const client = clientFor('easyread');
+  const entry = remoteEntry('hash-book', 'hash-book-bytes', 12, { updatedAt: 50 }).entry;
+  const payload = { app: 'readerZen', formatVersion: 1, createdAt: 1000, files: [entry], tombstones: [] };
+  const digest = digestForPayload(payload);
+  const stamp = stampAgo(2 * DAY_MS, '123456');
+  const seeded = addRemoteSnapshotDir(stamp, payload);
+  setResource(keyFor('manifest.json'), JSON.stringify({
+    app: 'readerZen', formatVersion: 3, dataPath: seeded.dataPath, snapshotRoot: seeded.rootRel,
+    dataSha256: digest.sha256, dataSize: digest.size, snapshots: [],
+  }));
+
+  const okLoad = await webdavSync._test.loadRemoteSnapshot(client);
+  check('loadRemoteSnapshot passes dataSha256/dataSize verification on untampered snapshot',
+    okLoad && okLoad.payload && okLoad.payload.createdAt === 1000 && okLoad.dataPath === seeded.dataPath);
+
+  // Top-level createdAt is excluded from the canonical digest by protocol §3.
+  const createdOnlyChanged = JSON.parse(JSON.stringify(payload));
+  createdOnlyChanged.createdAt = 777777;
+  setResource(keyFor(seeded.dataPath), JSON.stringify(createdOnlyChanged));
+  let createdOk = true;
+  try { await webdavSync._test.loadRemoteSnapshot(client); } catch { createdOk = false; }
+  check('top-level createdAt change does not trip digest check', createdOk);
+
+  const tampered = JSON.parse(JSON.stringify(createdOnlyChanged));
+  tampered.files[0].progress = '99';
+  setResource(keyFor(seeded.dataPath), JSON.stringify(tampered));
+  let tamperError = '';
+  try { await webdavSync._test.loadRemoteSnapshot(client); } catch (error) { tamperError = String(error.message || error); }
+  check('tampered snapshot field is rejected with checksum error instead of treated as empty snapshot',
+    /校验|SHA-256/.test(tamperError), tamperError);
+
+  // Restore content and break only dataSize.
+  setResource(keyFor(seeded.dataPath), JSON.stringify(createdOnlyChanged));
+  setResource(keyFor('manifest.json'), JSON.stringify({
+    dataPath: seeded.dataPath, dataSha256: digest.sha256, dataSize: digest.size + 1, snapshots: [],
+  }));
+  let sizeError = '';
+  try { await webdavSync._test.loadRemoteSnapshot(client); } catch (error) { sizeError = String(error.message || error); }
+  check('mismatched dataSize is rejected with size check error', /校验|大小/.test(sizeError), sizeError);
+
+  // Fallback with no manifest.dataPath: max createdAt wins over lexicographic name order.
+  resetCloud({ seed: false });
+  const lexBigOldCreated = addRemoteSnapshotDir('20990101-000000-000-ffffff', { createdAt: 10, files: [] });
+  const lexSmallNewCreated = addRemoteSnapshotDir('20200101-000000-000-000000', { createdAt: 555, files: [] });
+  addRemoteSnapshotDir('not-a-snapshot', { createdAt: 99999, files: [] });
+  setResource(keyFor('manifest.json'), JSON.stringify({ dataPath: '', snapshots: [] }));
+  const fallback = await webdavSync._test.loadRemoteSnapshot(client);
+  check('fallback without dataPath reads candidates and selects max createdAt (not lexicographic max)',
+    fallback.dataPath === lexSmallNewCreated.dataPath && fallback.payload.createdAt === 555,
+    fallback.dataPath);
+
+  // Explicit manifest.dataPath is preferred without listing snapshots/.
+  setResource(keyFor('manifest.json'), JSON.stringify({ dataPath: lexBigOldCreated.dataPath, snapshots: [] }));
+  log.length = 0;
+  const explicit = await webdavSync._test.loadRemoteSnapshot(client);
+  check('manifest.dataPath takes priority over fallback listing',
+    explicit.dataPath === lexBigOldCreated.dataPath && !log.some((line) => line.startsWith('PROPFIND') && line.includes('/snapshots')));
+}
+
+async function testPublishSnapshotGc() {
+  const client = clientFor('easyread');
+  const protectedOldStamp = stampAgo(40 * DAY_MS, '111111');
+  const orphanOldStamp = stampAgo(30 * DAY_MS, '222222');
+  const recentOrphanStamp = stampAgo(2 * DAY_MS, '333333');
+  const extraOldStamps = Array.from({ length: 22 }, (_, i) => stampAgo((35 + i) * DAY_MS, 'a' + String(i).padStart(5, '0')));
+
+  resetCloud();
+  const baseRoot = readRemoteJSON('manifest.json');
+  const basePayload = readRemoteJSON(baseRoot.dataPath);
+  const protectedOld = addRemoteSnapshotDir(protectedOldStamp, basePayload);
+  const orphanOld = addRemoteSnapshotDir(orphanOldStamp, { createdAt: 1, files: [], tombstones: [] }, { extraFile: 'leftover.bin' });
+  const recentOrphan = addRemoteSnapshotDir(recentOrphanStamp, { createdAt: 1, files: [] });
+  addRemoteSnapshotDir('not-a-stamp-dir', { createdAt: 1, files: [] });
+  setResource(keyFor('objects/books/keep-blob.bin'), 'keep-blob-content');
+  for (const name of extraOldStamps) {
+    addRemoteSnapshotDir(name, { createdAt: 1, files: [], tombstones: [{ entity: 'file', objectID: 't-from-orphan', deletedAt: 12 }] });
+  }
+  baseRoot.snapshots = [
+    { createdAt: Date.now() - 40 * DAY_MS, snapshotRoot: `snapshots/${protectedOldStamp}`, manifestPath: `snapshots/${protectedOldStamp}/manifest.json` },
+  ];
+  setResource(keyFor('manifest.json'), JSON.stringify(baseRoot));
+
+  log.length = 0;
+  const newStamp = await webdavSync._test.publish(client, basePayload.files || [], baseRoot.dataPath, {
+    snapshot: { dataPath: baseRoot.dataPath, payload: basePayload },
+    baseFiles: basePayload.files || [],
+  });
+  const committedManifest = readRemoteJSON('manifest.json');
+  const committedRoots = new Set((committedManifest.snapshots || []).map((entry) => String(entry.snapshotRoot || '').split('/').pop()));
+
+  check('publish GC deletes >7d unreferenced snapshot collection via collection DELETE with trailing slash',
+    log.includes(`DELETE /dav/EasyRead/snapshots/${orphanOldStamp}/`) && !collections.has(orphanOld.dirKey) &&
+    !resources.has(keyFor(orphanOld.dataPath)) && !resources.has(keyFor(`snapshots/${orphanOldStamp}/leftover.bin`)));
+  check('publish GC removes all 22 aged unreferenced orphan dirs, never non-snapshot dirs or objects/',
+    extraOldStamps.every((name) => !collections.has(keyFor(`snapshots/${name}`))) &&
+    collections.has(keyFor('snapshots/not-a-stamp-dir')) &&
+    resources.has(keyFor('objects/books/keep-blob.bin')) &&
+    !log.some((line) => line.startsWith('DELETE ') && line.includes('/objects/')) &&
+    log.filter((line) => line.startsWith('DELETE ')).every((line) => /^DELETE .*\/snapshots\/\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?\/$/.test(line)));
+  check('publish GC protects manifest-referenced old snapshot, current stamp and <7d recent orphan',
+    committedRoots.has(protectedOldStamp) && collections.has(protectedOld.dirKey) &&
+    committedRoots.has(newStamp) && collections.has(keyFor(`snapshots/${newStamp}`)) &&
+    collections.has(recentOrphan.dirKey));
+
+  // Committed manifest snapshot is readable and passes its own dataSha256/dataSize check.
+  const loadedAfterGc = await webdavSync._test.loadRemoteSnapshot(client);
+  check('post-GC loadRemoteSnapshot verifies committed manifest digest cleanly',
+    loadedAfterGc.dataPath === committedManifest.dataPath && !!loadedAfterGc.payload);
+
+  const publishStamps = [newStamp];
+  let currentDataPath = committedManifest.dataPath;
+  let currentPayload = loadedAfterGc.payload;
+  for (let i = 0; i < 8; i++) {
+    const stamp = await webdavSync._test.publish(client, currentPayload.files || [], currentDataPath, {
+      snapshot: { dataPath: currentDataPath, payload: currentPayload },
+      baseFiles: currentPayload.files || [],
+    });
+    publishStamps.push(stamp);
+    currentDataPath = readRemoteJSON('manifest.json').dataPath;
+    currentPayload = (await webdavSync._test.loadRemoteSnapshot(client)).payload;
+  }
+  const finalSnapRoots = new Set((readRemoteJSON('manifest.json').snapshots || []).map((entry) => String(entry.snapshotRoot || '').split('/').pop()));
+  check('consecutive publishes create unique snapshot dirs, keep referenced history and touch no objects/',
+    new Set(publishStamps).size === publishStamps.length &&
+    [...finalSnapRoots].every((name) => !name || collections.has(keyFor(`snapshots/${name}`))) &&
+    collections.has(protectedOld.dirKey) && resources.has(keyFor('objects/books/keep-blob.bin')));
+
+  // GC DELETE 500 failure never fails publish.
+  const failingDeleteStamp = stampAgo(28 * DAY_MS, '444444');
+  const failingDeleteDir = addRemoteSnapshotDir(failingDeleteStamp, { createdAt: 1, files: [] });
+  deleteFailures.set(failingDeleteDir.dirKey, 500);
+  const afterDeleteFail = await webdavSync._test.publish(client, basePayload.files || [], committedManifest.dataPath, {
+    snapshot: { dataPath: committedManifest.dataPath, payload: readRemoteJSON(committedManifest.dataPath) },
+    baseFiles: basePayload.files || [],
+  });
+  check('publish still succeeds when a snapshot DELETE returns 500',
+    typeof afterDeleteFail === 'string' && readRemoteJSON('manifest.json').dataPath === `snapshots/${afterDeleteFail}/readerzen.json` &&
+    collections.has(failingDeleteDir.dirKey));
+  deleteFailures = new Map();
+
+  // GC PROPFIND listing failure never fails publish either.
+  propfindFailures.set(keyFor('snapshots'), 500);
+  const afterListFail = await webdavSync._test.publish(client, basePayload.files || [], readRemoteJSON('manifest.json').dataPath, {
+    snapshot: { dataPath: readRemoteJSON('manifest.json').dataPath, payload: readRemoteJSON(readRemoteJSON('manifest.json').dataPath) },
+    baseFiles: basePayload.files || [],
+  });
+  check('publish still succeeds when listing snapshots/ fails with 500',
+    typeof afterListFail === 'string' && readRemoteJSON('manifest.json').dataPath === `snapshots/${afterListFail}/readerzen.json`);
+  propfindFailures = new Map();
+}
+
+async function testPublish412OrphanEventuallyCollected() {
+  resetCloud();
+  const client = clientFor('easyread');
+  const baseRoot = readRemoteJSON('manifest.json');
+  const basePayload = readRemoteJSON(baseRoot.dataPath);
+  const baseEntry = {
+    objectID: 'book-race', displayName: 'Race', fileType: 'txt', fileSize: '4', progress: '10',
+    updatedAt: 100, progressUpdatedAt: 100, deviceId: 'a', isRemove: 0,
+    extraJSON: JSON.stringify({ webdav: { path: 'objects/books/race-a.txt' } }),
+  };
+  const localDesired = Object.assign({}, baseEntry, { progress: '20', updatedAt: 200, progressUpdatedAt: 200 });
+  setResource(keyFor(baseRoot.dataPath), JSON.stringify(Object.assign({}, basePayload, { files: [baseEntry], tombstones: [{ entity: 'file', objectID: 'local-tomb', deletedAt: 111 }] })));
+  basePayload.files = [baseEntry];
+
+  let conflicts = 0;
+  onRootPut = ({ response }) => {
+    if (conflicts++) return false;
+    const otherEntry = Object.assign({}, baseEntry, { objectID: 'book-other-device', extraJSON: JSON.stringify({ webdav: { path: 'objects/books/other.txt' } }) });
+    setResource(keyFor('snapshots/concurrent-device/readerzen.json'), JSON.stringify({
+      files: [baseEntry, otherEntry],
+      tombstones: [{ entity: 'file', objectID: 'remote-tomb', deletedAt: 222 }],
+    }));
+    setResource(keyFor('manifest.json'), JSON.stringify({ dataPath: 'snapshots/concurrent-device/readerzen.json', snapshots: [] }));
+    send(response, 412, 'concurrent writer');
+    return true;
+  };
+
+  const published = await webdavSync._test.publish(client, [localDesired], baseRoot.dataPath, {
+    snapshot: { dataPath: baseRoot.dataPath, payload: basePayload },
+    baseFiles: [baseEntry],
+    tombstones: [{ entity: 'file', objectID: 'local-tomb', deletedAt: 111 }],
+  });
+  const committed = readRemoteJSON('manifest.json');
+  const mergedPayload = readRemoteJSON(committed.dataPath);
+  const mergedMap = require('../electron/tombstone-rules').collectTombstones(mergedPayload.tombstones);
+
+  const referenced = new Set((committed.snapshots || []).map((entry) => String(entry.snapshotRoot || '').split('/').pop()));
+  referenced.add(published);
+  const regex = /^\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$/;
+  const orphanDirs = [...collections]
+    .filter((key) => key.startsWith(keyFor('snapshots/') + '') && key.length > keyFor('snapshots').length + 1)
+    .map((key) => key.slice(keyFor('snapshots').length + 1))
+    .filter((name) => regex.test(name) && !name.includes('/') && !referenced.has(name));
+
+  check('412 retry merges remote and local tombstones and leaves recent unreferenced retry dir alone',
+    conflicts === 2 && mergedMap['remote-tomb'] === 222 && mergedMap['local-tomb'] === 111 &&
+    mergedPayload.files.some((entry) => entry.objectID === 'book-other-device') && orphanDirs.length === 1,
+    JSON.stringify({ conflicts, orphanDirs, tombstones: mergedMap }));
+
+  // Age the failed attempt's orphan directory beyond 7 days: next publish reclaims it.
+  const agedName = stampAgo(9 * DAY_MS, '777777');
+  if (orphanDirs.length === 1) moveRemoteCollection(orphanDirs[0], agedName);
+
+  await webdavSync._test.publish(client, mergedPayload.files, readRemoteJSON('manifest.json').dataPath, {
+    snapshot: { dataPath: readRemoteJSON('manifest.json').dataPath, payload: mergedPayload },
+    baseFiles: mergedPayload.files,
+  });
+  const finalManifest = readRemoteJSON('manifest.json');
+  check('aged unreferenced orphan from 412 retry is deleted by subsequent publish while committed refs stay',
+    !collections.has(keyFor(`snapshots/${agedName}`)) && !resources.has(keyFor(`snapshots/${agedName}/readerzen.json`)) &&
+    collections.has(keyFor(`snapshots/${finalManifest.dataPath.split('/')[1]}`)) &&
+    collections.has(keyFor(`snapshots/${published}`)),
+    `aged dir still present: ${collections.has(keyFor(`snapshots/${agedName}`))}`);
+  check('current committed snapshot after 412 orphan GC is still present and referenced',
+    collections.has(keyFor(`snapshots/${readRemoteJSON('manifest.json').dataPath.split('/')[1]}`)));
+  onRootPut = null;
+}
+
+async function testPublishWithPlainFakeClient() {
+  const syncTest = webdavSync._test;
+  const now = Date.now();
+  const protectedOld = stampAgo(30 * DAY_MS, '555555');
+  const orphanOldA = stampAgo(31 * DAY_MS, '666666');
+  const orphanOldB = stampAgo(32 * DAY_MS, '777777');
+  void now;
+
+  function makeFake(overrides = {}) {
+    const store = new Map();
+    const calls = { deletes: [], propfinds: [] };
+    let etagSeq = 1;
+    const fake = {
+      calls,
+      store,
+      async ensureCollection(rel) { calls[`mkcol:${rel}`] = (calls[`mkcol:${rel}`] || 0) + 1; },
+      async put(rel, body, opts) {
+        const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body);
+        const current = store.get(rel);
+        if (opts && opts.ifMatch && (!current || current.etag !== opts.ifMatch)) {
+          const err = new Error('precondition'); err.status = 412; throw err;
+        }
+        if (opts && opts.ifNoneMatch === '*' && current) {
+          const err = new Error('exists'); err.status = 412; throw err;
+        }
+        store.set(rel, { text, etag: `"e${++etagSeq}"` });
+      },
+      async getJSONResource(rel) {
+        const current = store.get(rel);
+        if (!current) return { value: null, etag: '', status: 404 };
+        return { value: JSON.parse(current.text), etag: current.etag, status: 200 };
+      },
+      async propfind(rel, depth) {
+        calls.propfinds.push([rel, depth]);
+        return [
+          { href: '/dav/EasyRead/snapshots/', isCollection: true },
+          { href: `/dav/EasyRead/snapshots/${protectedOld}/`, isCollection: true },
+          { href: `/dav/EasyRead/snapshots/${orphanOldA}/`, isCollection: true },
+          { href: `/dav/EasyRead/snapshots/${orphanOldB}/`, isCollection: true },
+          { href: `/dav/EasyRead/snapshots/${stampAgo(3 * DAY_MS, '888888')}/`, isCollection: true },
+          { href: '/dav/EasyRead/snapshots/../../manifest.json/', isCollection: true },
+          { href: '/dav/EasyRead/snapshots/not-a-stamp/', isCollection: true },
+          { href: `/dav/EasyRead/snapshots/${orphanOldA}/readerzen.json`, isCollection: false },
+          { href: '/dav/EasyRead/objects/books/', isCollection: true },
+        ];
+      },
+      async deleteSnapshotCollection(rel) {
+        calls.deletes.push(rel);
+        return true;
+      },
+    };
+    return Object.assign(fake, overrides);
+  }
+
+  // Seed root manifest referencing protectedOld so it is protected by history.
+  const fake1 = makeFake();
+  const digest = digestForPayload({ createdAt: 1, files: [], tombstones: [] });
+  fake1.store.set('manifest.json', {
+    text: JSON.stringify({
+      dataPath: `snapshots/${protectedOld}/readerzen.json`,
+      dataSha256: digest.sha256,
+      dataSize: digest.size,
+      snapshotRoot: `snapshots/${protectedOld}`,
+      snapshots: [{ createdAt: 1, snapshotRoot: `snapshots/${protectedOld}` }],
+    }),
+    etag: '"seed-etag"',
+  });
+  fake1.store.set(`snapshots/${protectedOld}/readerzen.json`, { text: JSON.stringify({ createdAt: 1, files: [], tombstones: [] }), etag: '"p1"' });
+
+  const stamp1 = await syncTest.publish(fake1, [], `snapshots/${protectedOld}/readerzen.json`, { baseFiles: [] });
+  check('plain fake client: publish GC uses propfind when list is absent and only deletes unprotected >7d snapshot dirs',
+    typeof stamp1 === 'string' &&
+    fake1.calls.propfinds.some(([rel, depth]) => rel === 'snapshots' && depth === '1') &&
+    JSON.stringify(fake1.calls.deletes.sort()) === JSON.stringify([`snapshots/${orphanOldA}/`, `snapshots/${orphanOldB}/`].sort()),
+    JSON.stringify(fake1.calls.deletes));
+
+  const fake2 = makeFake({
+    async propfind() { throw new Error('PROPFIND 500'); },
+  });
+  const stamp2 = await syncTest.publish(fake2, [], '', { baseFiles: [] });
+  check('plain fake client: GC propfind throw does not fail committed publish',
+    typeof stamp2 === 'string' && fake2.store.has('manifest.json') && fake2.calls.deletes.length === 0);
+
+  const attempted = [];
+  const fake3 = makeFake({
+    async deleteSnapshotCollection(rel) {
+      attempted.push(rel);
+      throw new Error('DELETE 503');
+    },
+  });
+  fake3.store.set('manifest.json', {
+    text: JSON.stringify({
+      dataPath: `snapshots/${protectedOld}/readerzen.json`,
+      snapshotRoot: `snapshots/${protectedOld}`,
+      snapshots: [{ createdAt: 1, snapshotRoot: `snapshots/${protectedOld}` }],
+    }),
+    etag: '"seed-etag"',
+  });
+  const stamp3 = await syncTest.publish(fake3, [], `snapshots/${protectedOld}/readerzen.json`, { baseFiles: [] });
+  check('plain fake client: throwing deleteSnapshotCollection per item still tries remaining and publish succeeds',
+    typeof stamp3 === 'string' && attempted.length >= 2 && fake3.store.has('manifest.json'));
+}
+
 async function main() {
   await new Promise((resolve) => redirectTarget.listen(0, '127.0.0.1', resolve));
   redirectTargetUrl = `http://127.0.0.1:${redirectTarget.address().port}`;
@@ -1179,6 +1700,30 @@ async function main() {
   await testRemoveBookWritesTombstoneArray();
   await testPdfReadPageSync();
   await testChapterWeightedTextSync();
+  await testSnapshotStampAndPruneSelection();
+  await testSnapshotDeleteMethods();
+  await testSnapshotDigestAndFallback();
+  await testPublishSnapshotGc();
+  await testPublish412OrphanEventuallyCollected();
+  await testPublishWithPlainFakeClient();
+
+  const contractFixturesDir = path.join(__dirname, '..', '..', '..', 'packages', 'spec', 'fixtures');
+  const syncFormatsFixture = JSON.parse(fs.readFileSync(path.join(contractFixturesDir, 'sync-formats.json'), 'utf8'));
+  const booksModule = require('../electron/books');
+  check('Windows supported book formats match shared sync format fixture',
+    JSON.stringify([...booksModule.SUPPORTED].sort()) === JSON.stringify([...syncFormatsFixture.extensions].sort()));
+  check('Windows SUPPORTED rejects non-book formats',
+    syncFormatsFixture.unsupportedExamples.every((ext) => !booksModule.SUPPORTED.includes(ext)));
+  const snapshotNamesFixture = JSON.parse(fs.readFileSync(path.join(contractFixturesDir, 'snapshot-names.json'), 'utf8'));
+  for (const item of snapshotNamesFixture.cases) {
+    const t = webdavSync.snapshotTimeFromName(item.name);
+    check('snapshot name vector valid ' + JSON.stringify(item.name), (Number.isFinite(t) && t > 0) === item.valid);
+    check('snapshot name vector epoch ' + JSON.stringify(item.name),
+      item.valid ? t === item.epochMs : !Number.isFinite(t));
+  }
+  const sampleStampDate = new Date('2026-12-30T23:59:58.123Z');
+  check('snapshotStamp UTC roundtrip via snapshotTimeFromName',
+    webdavSync.snapshotTimeFromName(webdavSync.snapshotStamp(sampleStampDate)) === sampleStampDate.getTime());
 
   const duplicate = await Promise.all([webdavSync.sync('download'), webdavSync.sync('download')]);
   check('duplicate sync calls do not start two operations', duplicate.filter((item) => item.error === '正在同步中').length === 1);

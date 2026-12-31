@@ -130,10 +130,10 @@ export class ReaderChapter {
 }
 
 /**
- * Converts between the local character fraction and the chapter-weighted
- * percentage that ZenReader stores in its WebDAV snapshot. Both directions are
- * deterministic for the same chapter table, so a book shows the same number
- * on every device that syncs with the same account.
+ * Approximates the chapter-weighted percentage from a chapter table only when
+ * a parsed core TextModel is unavailable. Cloud positions themselves are
+ * converted with core ZenTextLocator (SyncProgressRules wrappers); window-local
+ * page fractions are a separate coordinate and never sent as cloud percent.
  */
 export class ReaderProgress {
   static percent(progress: number, chapters: ReaderChapter[]): number {

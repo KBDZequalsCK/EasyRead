@@ -14,6 +14,7 @@ const os = require('os');
 const zlib = require('zlib');
 
 const ROOT = path.join(__dirname, '..');
+process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-selftest-appdata-'));
 const books = require(path.join(ROOT, 'electron', 'books.js'));
 
 // ------------------------------------------------------------------ zip writer
@@ -410,7 +411,7 @@ async function runFormat(label, filePath, expectations) {
       for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, item.name);
         if (item.isDirectory()) out = out.concat(walk(full));
-        else if (!/index\.html$|meta\.json$/.test(item.name)) out.push(full);
+        else if (!/^(index\.html|meta\.json|model\.json)$/.test(item.name)) out.push(full);
       }
       return out;
     };

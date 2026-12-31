@@ -71,6 +71,7 @@ const stub = `(function () {
   window.__prefs = prefs;
   var calls = [];
   window.__stubCalls = calls;
+  window.__openedExternal = [];
   window.easyread = {
     bootstrap: function () {
       return Promise.resolve({
@@ -101,7 +102,7 @@ const stub = `(function () {
     updateBookmark: function () { return Promise.resolve({}); },
     removeBookmark: function () { return Promise.resolve(true); },
     reveal: function () { return Promise.resolve(true); },
-    openExternal: function () { return Promise.resolve(true); },
+    openExternal: function (url) { window.__openedExternal.push(String(url || '')); return Promise.resolve(true); },
     webdavTest: function () {
       calls.push('test');
       return Promise.resolve({ ok: true, root: 'https://dav.jianguoyun.com/dav/ZenReader/v1', items: 1 });
@@ -188,6 +189,51 @@ const TEST_SCRIPT = `
     check('switching back relocks and restores the fixed address', server.readOnly === true && server.value === 'https://dav.jianguoyun.com/dav', server.value);
 
     document.getElementById('webdavClose').click();
+
+    // Privacy policy sheet: real button clicks, dynamic version/effective date,
+    // section 1 content, scrolling, external link handling and about entry.
+    var policy = window.EASYREAD_PRIVACY || {};
+    var privacyDialog = document.getElementById('privacyDialog');
+    var privacyBody = document.getElementById('privacyBody');
+    check('privacy dialog exists and starts closed', !!privacyDialog && privacyDialog.open === false);
+    check('EASYREAD_PRIVACY bundle is loaded', typeof policy.version === 'string' && policy.version.length > 0);
+
+    document.getElementById('privacyBtn').click();
+    check('sidebar privacy button opens dialog', privacyDialog.open === true);
+    var headingMatch = String(policy.markdown || '').match(/^##\\s+(.+)$/m);
+    var section1Title = headingMatch ? headingMatch[1].trim() : '1. 我们处理哪些信息';
+    check('privacy body contains section 1 heading', privacyBody.textContent.indexOf(section1Title) >= 0, section1Title);
+    check('privacy meta and body show dynamic version and effectiveDate',
+      document.getElementById('privacyMeta').textContent.indexOf(policy.version) >= 0 &&
+      document.getElementById('privacyMeta').textContent.indexOf(policy.effectiveDate) >= 0 &&
+      privacyBody.textContent.indexOf(policy.version) >= 0,
+      document.getElementById('privacyMeta').textContent);
+    check('privacy body is a scrollable region', getComputedStyle(privacyBody).overflowY !== 'visible' && privacyBody.scrollHeight > privacyBody.clientHeight,
+      privacyBody.scrollHeight + '/' + privacyBody.clientHeight);
+    privacyBody.scrollTop = 120;
+    check('privacy body scrollTop moves', privacyBody.scrollTop > 0, String(privacyBody.scrollTop));
+
+    var extLink = document.createElement('a');
+    extLink.setAttribute('href', 'https://example.com/privacy');
+    extLink.textContent = '外部链接';
+    privacyBody.appendChild(extLink);
+    extLink.click();
+    await sleep(30);
+    check('privacy external link opens externally without navigating the page',
+      window.__openedExternal.indexOf('https://example.com/privacy') >= 0 &&
+      privacyDialog.open === true && location.pathname === '/app/ui',
+      window.__openedExternal.join(','));
+
+    document.getElementById('privacyClose').click();
+    check('privacy X button closes dialog', privacyDialog.open === false);
+
+    window.Dialogs.openAbout();
+    check('about dialog opens', document.getElementById('aboutDialog').open === true);
+    document.getElementById('aboutPrivacyBtn').click();
+    check('about dialog privacy button opens privacy dialog', privacyDialog.open === true);
+    document.getElementById('privacyOk').click();
+    check('privacy OK button closes dialog', privacyDialog.open === false);
+    document.getElementById('aboutDialog').close('cancel');
 
     // The bookmark/note sheets use the native dialog returnValue path.
     var note = document.getElementById('noteDialog');

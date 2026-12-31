@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+/**
+ * Runs EasyRead's cross-platform tests and native builds locally in one command.
+ *
+ * Usage:
+ *   node scripts/verify-all.mjs                  # all tests + native builds
+ *   node scripts/verify-all.mjs --quick          # tests/typechecks only (no HAP/APK/app builds)
+ *   node scripts/verify-all.mjs --only=core,mac  # subset: spec,core,harmony,android,mac,windows
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+
+const args = process.argv.slice(2);
+const quick = args.includes('--quick');
+const onlyArg = args.find((arg) => arg.startsWith('--only='));
+const only = onlyArg ? new Set(onlyArg.slice('--only='.length).split(',').map((s) => s.trim())) : null;
+const enabled = (group) => !only || only.has(group);
+
+const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+const devecoApp = '/Applications/DevEco-Studio.app/Contents';
+const devecoNode = path.join(devecoApp, 'tools/node/bin/node');
+const hvigorScript = path.join(devecoApp, 'tools/hvigor/hvigor/bin/hvigor.js');
+
+function firstExisting(paths) {
+  return paths.find((candidate) => candidate && fs.existsSync(candidate)) || '';
+}
+
+function findFullJdkHome() {
+  if (process.env.JAVA_HOME &&
+    fs.existsSync(path.join(process.env.JAVA_HOME, 'bin/javac')) &&
+    fs.existsSync(path.join(process.env.JAVA_HOME, 'bin/jlink'))) {
+    return process.env.JAVA_HOME;
+  }
+  const candidates = [
+    '/usr/local/share/android-tools-download/jdk-17.0.21+9/Contents/Home',
+    '/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home',
+    '/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home',
+    '/usr/lib/jvm/java-17-openjdk-amd64',
+    '/usr/lib/jvm/java-17-openjdk-arm64',
+  ];
+  return firstExisting(candidates) || process.env.JAVA_HOME || '';
+}
+
+const androidJava = findFullJdkHome();
+const androidSdk = process.env.ANDROID_HOME || firstExisting([
+  path.join(os.homedir(), 'Library/Android/sdk'),
+  path.join(os.homedir(), 'Android/Sdk'),
+]);
+
+function harmonyEnv() {
+  const javaHome = path.join(devecoApp, 'jbr/Contents/Home');
+  const env = { ...process.env, DEVECO_SDK_HOME: path.join(devecoApp, 'sdk') };
+  if (fs.existsSync(javaHome)) env.JAVA_HOME = javaHome;
+  const pathParts = [
+    env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin') : '',
+    path.dirname(devecoNode),
+    path.join(devecoApp, 'tools/ohpm/bin'),
+  ].filter(Boolean);
+  env.PATH = pathParts.join(path.delimiter) + (env.PATH ? path.delimiter + env.PATH : '');
+  return env;
+}
+
+function runStep(label, cwd, command, commandArgs, env = process.env, timeoutMs = 20 * 60 * 1000) {
+  const started = Date.now();
+  const result = spawnSync(command, commandArgs, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: timeoutMs,
+  });
+  const seconds = ((Date.now() - started) / 1000).toFixed(1);
+  const ok = result.status === 0 && !result.error;
+  if (ok) {
+    console.log(`PASS  ${label} (${seconds}s)`);
+  } else {
+    console.log(`FAIL  ${label} (${seconds}s, status=${result.status})`);
+    const combined = ((result.stdout || '') + '\n' + (result.stderr || '') + '\n' + (result.error ? result.error.message : '')).trim();
+    const lines = combined.split('\n');
+    console.log(lines.slice(-60).join('\n'));
+  }
+  return ok;
+}
+
+const results = [];
+
+if (enabled('spec')) {
+  results.push(['spec vectors', runStep('spec 参考向量', root, process.execPath, ['packages/spec/run-vectors.mjs'])]);
+  results.push(['shared rules drift', runStep('Windows 共享规则 vendor 漂移检查', root, process.execPath,
+    ['apps/windows/tools/sync-shared-rules.mjs', '--check'])]);
+  results.push(['privacy drift', runStep('四端隐私政策生成文件漂移检查', root, process.execPath,
+    ['docs/build-privacy-resources.mjs', '--check'])]);
+  results.push(['signing helper tests', runStep('Harmony 签名脚本纯函数测试', root, process.execPath,
+    ['--test', 'scripts/harmony-signing.test.mjs'])]);
+}
+
+if (enabled('core')) {
+  results.push(['core tests', runStep('core 独立全量测试', path.join(root, 'packages/core'), npmBin, ['test'])]);
+}
+
+if (enabled('harmony')) {
+  const testsDir = path.join(root, 'apps/harmony/tests');
+  results.push(['harmony tests', runStep('Harmony Node 测试（本地 + core 全部共享测试）', testsDir, npmBin, ['test'])]);
+  if (!quick) {
+    const nodeBin = fs.existsSync(devecoNode) ? devecoNode : process.execPath;
+    results.push(['harmony hvigor build', runStep('Harmony hvigor ArkTS 严格编译与 HAP 打包',
+      path.join(root, 'apps/harmony'), nodeBin,
+      [hvigorScript, '--mode', 'module', '-p', 'product=default', 'assembleHap', '--no-daemon'],
+      harmonyEnv())]);
+  }
+}
+
+if (enabled('android')) {
+  const webDir = path.join(root, 'apps/android/web');
+  results.push(['android typecheck', runStep('Android web tsc 类型检查', webDir, npmBin, ['run', 'typecheck'])]);
+  results.push(['android tests', runStep('Android Node 测试（本地 + core 全部共享测试）', webDir, npmBin, ['test'])]);
+  results.push(['android web build', runStep('Android web 资源构建', webDir, npmBin, ['run', 'build'])]);
+  if (!quick) {
+    const gradleEnv = { ...process.env };
+    if (androidJava) gradleEnv.JAVA_HOME = androidJava;
+    if (androidSdk) gradleEnv.ANDROID_HOME = androidSdk;
+    gradleEnv.PATH = (androidJava ? path.join(androidJava, 'bin') + path.delimiter : '') + (gradleEnv.PATH || '');
+    results.push(['android gradle', runStep('Android JVM 单测 + Debug/Release(R8) APK 构建',
+      path.join(root, 'apps/android'), path.join(root, 'apps/android/gradlew'),
+      [':app:testDebugUnitTest', ':app:assembleDebug', ':app:assembleRelease', '--no-daemon'], gradleEnv)]);
+  }
+}
+
+if (enabled('mac')) {
+  const macDir = path.join(root, 'apps/mac');
+  results.push(['mac vectors & policy tests', runStep('macOS 向量/策略/安全/隐私测试与脚本测试', macDir,
+    './tests/run-protocol-vectors.sh', [])]);
+  if (!quick) {
+    results.push(['mac universal build', runStep('macOS universal 构建与签名校验', macDir, './build.sh', [],
+      { ...process.env, ARCH: 'universal' })]);
+    results.push(['mac dmg package', runStep('macOS DMG 打包与挂载包签名校验', macDir, './package-dmg.sh', [])]);
+  }
+}
+
+if (enabled('windows')) {
+  results.push(['windows npm test', runStep('Windows 全量回归（含共享规则检查、UI、跨源与冒烟测试）',
+    path.join(root, 'apps/windows'), npmBin, ['test'], process.env, 30 * 60 * 1000)]);
+}
+
+const failed = results.filter(([, ok]) => !ok);
+console.log(`\nSummary: ${results.length - failed.length} passed, ${failed.length} failed`);
+if (failed.length > 0) {
+  console.log('Failed steps: ' + failed.map(([name]) => name).join(', '));
+  process.exit(1);
+}

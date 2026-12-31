@@ -8,6 +8,15 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const { sanitizeBody, safeUrl } = require(path.join(ROOT, 'electron', 'formats', 'sanitize.js'));
 const { isPathInside } = require(path.join(ROOT, 'electron', 'formats', 'util.js'));
+const { sanitizeProgressPatch, applyProgressPatch } = require(path.join(ROOT, 'electron', 'progress-rules.js'));
+const {
+  APP_URL,
+  BOOK_ORIGIN,
+  isHttpUrl,
+  isAllowedAppNavigation,
+  isAllowedBookFrameNavigation,
+  isTrustedSender,
+} = require(path.join(ROOT, 'electron', 'nav-rules.js'));
 
 let checks = 0;
 let failures = 0;
@@ -90,11 +99,132 @@ function testStoreCorruption() {
   }
 }
 
+function testProgressRules() {
+  check('progress patch rejects non-object and missing/non-string id',
+    sanitizeProgressPatch(null) === null &&
+    sanitizeProgressPatch('x') === null &&
+    sanitizeProgressPatch([]) === null &&
+    sanitizeProgressPatch({ id: 42, progress: 0.5 }) === null &&
+    sanitizeProgressPatch({ progress: 0.5 }) === null);
+
+  const wide = sanitizeProgressPatch({
+    id: 'b1',
+    progress: 3,
+    textProgress: -2,
+    page: 12,
+    pages: 40,
+    layoutKey: 'L'.repeat(300),
+    snippet: 'S'.repeat(600),
+  });
+  check('progress patch clamps fractions and truncates strings',
+    wide && wide.progress === 1 && wide.textProgress === 0 && wide.layoutKey.length === 200 && wide.snippet.length === 500,
+    wide);
+
+  check('progress patch rejects page bounds and non-finite-only patch',
+    sanitizeProgressPatch({ id: 'b1', progress: NaN }) === null &&
+    sanitizeProgressPatch({ id: 'b1', progress: Infinity }) === null &&
+    sanitizeProgressPatch({ id: 'b1', progress: '0.5' }) === null &&
+    sanitizeProgressPatch({ id: 'b1', page: 0 }) === null &&
+    sanitizeProgressPatch({ id: 'b1', page: -1 }) === null &&
+    sanitizeProgressPatch({ id: 'b1', page: 1.5 }) === null &&
+    sanitizeProgressPatch({ id: 'b1', pages: 10000001 }) === null &&
+    sanitizeProgressPatch({ id: 'b1', progress: 0.5, layoutKey: 99 }) !== null);
+
+  const book = { id: 'b1', progress: 0.4, textProgress: 0.3, progressUpdatedAt: 123, pageNumber: 2, pageCount: 50, anchorText: 'old' };
+  const rejected = applyProgressPatch(book, { id: 'b1', progress: NaN }) === false && book.progress === 0.4 && book.progressUpdatedAt === 123;
+  const mixed = applyProgressPatch(book, { id: 'b1', progress: -0.5, textProgress: 'bad', page: 10000000, pages: 0, layoutKey: 'new', snippet: 'note' });
+  const nullText = applyProgressPatch(book, { id: 'b1', progress: 0.25, textProgress: null });
+  const wrongId = applyProgressPatch(book, { id: 'other', progress: 0.9 });
+  check('applyProgressPatch leaves invalid fields at stored values and applies valid ones',
+    rejected && mixed === true && book.progress === 0.25 && book.pageNumber === 10000000 && book.pageCount === 50 &&
+    book.anchorText === 'note' && book.layoutKey === 'new' &&
+    nullText === true && book.textProgress === null && wrongId === false,
+    book);
+}
+
+function testNavigationAndSenderRules() {
+  check('main navigation only allows the exact app entry URL',
+    isAllowedAppNavigation(APP_URL) && isAllowedAppNavigation(APP_URL + '#section') &&
+    !isAllowedAppNavigation('easyread://local/app/index.html.evil') &&
+    !isAllowedAppNavigation('easyread://local/cache/abc/index.html') &&
+    !isAllowedAppNavigation('easyread-book://local/cache/abc/index.html') &&
+    !isAllowedAppNavigation('https://example.com/'));
+
+  check('book subframe navigation only allows easyread-book cache pages',
+    isAllowedBookFrameNavigation(BOOK_ORIGIN + '/cache/abc/index.html?v=1') &&
+    !isAllowedBookFrameNavigation(BOOK_ORIGIN + '/app/index.html') &&
+    !isAllowedBookFrameNavigation('easyread://local/cache/abc/index.html') &&
+    !isAllowedBookFrameNavigation('https://example.com/page'));
+
+  const mainFrame = { url: APP_URL };
+  const subFrame = { url: APP_URL, parent: mainFrame };
+  const bookFrame = { url: BOOK_ORIGIN + '/cache/abc/index.html' };
+  const sender = { mainFrame };
+  check('isTrustedSender requires mainFrame identity and exact APP_URL',
+    isTrustedSender({ sender, senderFrame: mainFrame }) === true &&
+    isTrustedSender({ sender: { mainFrame: subFrame }, senderFrame: subFrame }) === true &&
+    isTrustedSender({ sender, senderFrame: bookFrame }) === false &&
+    isTrustedSender({ sender, senderFrame: subFrame }) === false &&
+    isTrustedSender(null) === false &&
+    isHttpUrl('https://example.com') && !isHttpUrl('javascript:alert(1)') && !isHttpUrl('easyread-book://local/x'));
+}
+
+async function testProtocolCors() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-cors-'));
+  const file = path.join(dir, 'sample.bin');
+  const bytes = Buffer.from('0123456789abcdef', 'utf8');
+  fs.writeFileSync(file, bytes);
+  const { fileResponse } = require(path.join(ROOT, 'electron', 'protocols.js'));
+  const req = (headers, method) => new Request('easyread-book://local/source/k', { method: method || 'GET', headers: headers || {} });
+
+  const allowed = fileResponse(file, req({ origin: BOOK_ORIGIN }), { allowBookCors: true });
+  const allowedAca = allowed.headers.get('access-control-allow-origin');
+  await allowed.arrayBuffer();
+  check('book origin receives exact ACAO on book resource routes', allowed.status === 200 && allowedAca === BOOK_ORIGIN && allowed.headers.get('vary') === 'Origin');
+
+  const stranger = fileResponse(file, req({ origin: 'https://evil.example' }), { allowBookCors: true });
+  const strangerAca = stranger.headers.get('access-control-allow-origin');
+  await stranger.arrayBuffer();
+  const noOrigin = fileResponse(file, req(), { allowBookCors: true });
+  const noOriginAca = noOrigin.headers.get('access-control-allow-origin');
+  await noOrigin.arrayBuffer();
+  const appRoute = fileResponse(file, req({ origin: BOOK_ORIGIN }), { allowBookCors: false });
+  const appAca = appRoute.headers.get('access-control-allow-origin');
+  await appRoute.arrayBuffer();
+  check('stranger origin, no origin, and app routes never receive ACAO',
+    strangerAca === null && noOriginAca === null && appAca === null);
+
+  const ranged = fileResponse(file, req({ origin: BOOK_ORIGIN, range: 'bytes=4-7' }), { allowBookCors: true });
+  const rangedBody = Buffer.from(await ranged.arrayBuffer());
+  check('range request returns 206 and exact content-range without wildcard CORS',
+    ranged.status === 206 && ranged.headers.get('content-range') === 'bytes 4-7/16' &&
+    rangedBody.toString('utf8') === '4567' && ranged.headers.get('access-control-allow-origin') === BOOK_ORIGIN);
+
+  const preflight = fileResponse(file, req({ origin: BOOK_ORIGIN }, 'OPTIONS'), { allowBookCors: true });
+  await preflight.arrayBuffer();
+  check('book CORS preflight allows only the book origin',
+    preflight.status === 204 && preflight.headers.get('access-control-allow-origin') === BOOK_ORIGIN);
+
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  const protoSrc = fs.readFileSync(path.join(ROOT, 'electron', 'protocols.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(ROOT, 'electron', 'preload.js'), 'utf8');
+  check('production switches ignore EASYREAD_DEV and renderer sandbox is enabled',
+    mainSrc.includes('const DEV_SWITCHES = !app.isPackaged;') && !mainSrc.includes('EASYREAD_DEV') &&
+    mainSrc.includes('sandbox: true') && !mainSrc.includes('sandbox: false'));
+  check('no wildcard ACAO remains in main or protocol handlers',
+    !protoSrc.includes("'access-control-allow-origin': '*'") && !mainSrc.includes("'access-control-allow-origin': '*'"));
+  check('preload withholds bridge from easyread-book frames',
+    preloadSrc.includes("location.protocol === 'easyread-book:'") && preloadSrc.includes('return;'));
+}
+
 (async () => {
   await testSanitizer();
   testUrls();
   testPathBoundaries();
+  testProgressRules();
+  testNavigationAndSenderRules();
   testStoreCorruption();
+  await testProtocolCors();
   console.log('\n' + (failures ? `✗ ${failures} failures` : '✓ security OK') + ` (${checks} checks)`);
   process.exit(failures ? 1 : 0);
 })().catch((error) => {

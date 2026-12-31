@@ -93,22 +93,45 @@ export class SyncRules {
     }
     return text;
   }
-  static snapshotName(date: Date): string {
-    return '' + date.getFullYear() + SyncRules.pad(date.getMonth() + 1, 2) +
-      SyncRules.pad(date.getDate(), 2) + '-' +
-      SyncRules.pad(date.getHours(), 2) + SyncRules.pad(date.getMinutes(), 2) +
-      SyncRules.pad(date.getSeconds(), 2) + '-' + SyncRules.pad(date.getMilliseconds(), 3);
+  static snapshotName(date: Date = new Date()): string {
+    let hex = Math.floor(Math.random() * 16777216).toString(16);
+    while (hex.length < 6) {
+      hex = '0' + hex;
+    }
+    return '' + date.getUTCFullYear() + SyncRules.pad(date.getUTCMonth() + 1, 2) +
+      SyncRules.pad(date.getUTCDate(), 2) + '-' +
+      SyncRules.pad(date.getUTCHours(), 2) + SyncRules.pad(date.getUTCMinutes(), 2) +
+      SyncRules.pad(date.getUTCSeconds(), 2) + '-' + SyncRules.pad(date.getUTCMilliseconds(), 3) +
+      '-' + hex;
   }
   static dateFromSnapshot(name: string): number {
-    const match = name.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/);
+    const match = name.match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})(?:-[0-9a-fA-F]+)?$/);
     if (match === null) {
       return 0;
     }
-    return new Date(
-      parseInt(match[1], 10), parseInt(match[2], 10) - 1, parseInt(match[3], 10),
-      parseInt(match[4], 10), parseInt(match[5], 10), parseInt(match[6], 10),
-      parseInt(match[7], 10)
-    ).getTime();
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10);
+    const day = parseInt(match[3], 10);
+    const hour = parseInt(match[4], 10);
+    const minute = parseInt(match[5], 10);
+    const second = parseInt(match[6], 10);
+    const ms = parseInt(match[7], 10);
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 ||
+      hour > 23 || minute > 59 || second > 59) {
+      return 0;
+    }
+    const time = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+    const d = new Date(time);
+    if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 ||
+      d.getUTCDate() !== day || d.getUTCHours() !== hour ||
+      d.getUTCMinutes() !== minute || d.getUTCSeconds() !== second ||
+      d.getUTCMilliseconds() !== ms || time <= 0) {
+      return 0;
+    }
+    return time;
+  }
+  static isValidSnapshotName(name: string): boolean {
+    return SyncRules.dateFromSnapshot(name) > 0;
   }
   static dateText(timestamp: number): string {
     const date = new Date(timestamp);
@@ -342,7 +365,7 @@ export class SyncRules {
     return anyBest !== null ? anyBest.index : -1;
   }
   static positionPayload(input: ZenPositionRequest, model: TextModel | null): ZenPositionPayload | null {
-    if (input.format === 'PDF') {
+    if (input.format === 'PDF' || BookFormats.isComic(input.format)) {
       let count = input.pageCount;
       if (count <= 1) {
         count = 0;
@@ -372,7 +395,7 @@ export class SyncRules {
     return SyncRules.withShownPercent(input.shownPercent, ZenTextLocator.locate(clamped, model));
   }
   static remotePosition(format: string, pageCount: number, entry: JsonNode, percent: number, model: TextModel | null): number {
-    if (format === 'PDF') {
+    if (format === 'PDF' || BookFormats.isComic(format)) {
       const page = SyncRules.int(entry, 'readPage', -1);
       if (page >= 0 && pageCount > 1) {
         return Math.min(Math.max(page / (pageCount - 1), 0), 1);

@@ -7,6 +7,7 @@ on:
     paths:
       - 'apps/windows/**'
       - 'packages/spec/**'
+      - 'packages/core/**'
       - '.github/workflows/windows.yml'
     tags:
       - 'windows-v*'
@@ -14,8 +15,12 @@ on:
     paths:
       - 'apps/windows/**'
       - 'packages/spec/**'
+      - 'packages/core/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: windows-${{ github.ref }}
@@ -84,6 +89,21 @@ jobs:
 
       - name: Portable folder
         run: npm run pack
+
+      - name: Smoke-test the portable build
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP 'easyread-smoke-stdout.txt'
+          $errFile = Join-Path $env:RUNNER_TEMP 'easyread-smoke-stderr.txt'
+          $proc = Start-Process -FilePath 'outputs/EasyRead/EasyRead.exe' -ArgumentList '--smoke-test' -NoNewWindow -Wait -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+          $stdout = [string](Get-Content $outFile -Raw -ErrorAction SilentlyContinue)
+          $stderr = [string](Get-Content $errFile -Raw -ErrorAction SilentlyContinue)
+          if ($stdout) { Write-Output $stdout }
+          if ($stderr) { Write-Output $stderr }
+          if ($proc.ExitCode -ne 0 -or $stdout -notmatch 'EASYREAD_SMOKE_OK') {
+            throw "Portable smoke test failed (exit code $($proc.ExitCode))"
+          }
 
       - name: Zip the portable folder
         shell: pwsh

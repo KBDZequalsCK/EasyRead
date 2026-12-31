@@ -17,6 +17,9 @@ on:
       - '.github/workflows/android.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
@@ -55,6 +58,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/android/web/package-lock.json
       - name: Install web dependencies
         working-directory: apps/android/web
         run: npm ci
@@ -72,9 +77,9 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager --list_installed >/dev/null 2>&1 || true
-      - name: Assemble the debug APK
+      - name: Run JVM unit tests and assemble debug and release APKs
         working-directory: apps/android
-        run: ./gradlew assembleDebug
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: android-debug-apk

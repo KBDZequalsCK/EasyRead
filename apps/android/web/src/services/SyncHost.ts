@@ -8,6 +8,8 @@ import { AppPaths } from './AppPaths';
 import { FileService } from './FileService';
 import { AndroidWebDavTransport } from './WebDavClient';
 
+const SHA_CACHE_LIMIT = 512;
+
 /**
  * Android bindings for the shared sync engine.
  *
@@ -16,11 +18,24 @@ import { AndroidWebDavTransport } from './WebDavClient';
  * come from ZenSyncEngine.
  */
 export class AndroidSyncHost implements SyncHost {
-  /** objectID kept for this session; LibraryBook does not persist it yet. */
-  private objectIds: Map<string, string> = new Map<string, string>();
+  private shaCache: Map<string, string> = new Map<string, string>();
+  private shaInFlight: Map<string, Promise<string>> = new Map<string, Promise<string>>();
+  private activeTransports: AndroidWebDavTransport[] = [];
 
   transport(): WebDavTransport {
-    return new AndroidWebDavTransport();
+    const transport = new AndroidWebDavTransport();
+    this.activeTransports.push(transport);
+    return transport;
+  }
+
+  cancelTransports(): void {
+    for (let i = 0; i < this.activeTransports.length; i++) {
+      this.activeTransports[i].cancel();
+    }
+  }
+
+  clearTransports(): void {
+    this.activeTransports = [];
   }
 
   namespace(): string {
@@ -100,11 +115,16 @@ export class AndroidSyncHost implements SyncHost {
   }
 
   objectIdOf(book: SyncBook): string {
-    return this.objectIds.get(book.id) || '';
+    return (book as LibraryBook).objectID || '';
   }
 
   setObjectIdOf(book: SyncBook, value: string): void {
-    this.objectIds.set(book.id, value);
+    const target = book as LibraryBook;
+    if (target.objectID === value) {
+      return;
+    }
+    target.objectID = value || '';
+    LibraryStore.shared().scheduleSave();
   }
 
   shownPercentOf(book: SyncBook): number {
@@ -116,7 +136,12 @@ export class AndroidSyncHost implements SyncHost {
   }
 
   pdfPageCountOf(book: SyncBook): number {
-    return BookService.shared().pdfPageCount(book.id);
+    const format = String(book.format || '').toUpperCase();
+    if (format === 'PDF' || format === 'CBZ') {
+      const count = BookService.shared().pdfPageCount(book.id);
+      return count > 0 ? count : book.pageCount;
+    }
+    return book.pageCount || 0;
   }
 
   textModelOf(book: SyncBook): TextModel | null {
@@ -136,7 +161,36 @@ export class AndroidSyncHost implements SyncHost {
   }
 
   sha256File(path: string): Promise<string> {
-    return Promise.resolve(FileService.sha256File(path));
+    const key = path + '|' + FileService.size(path) + '|' + FileService.mtimeMs(path);
+    const cached = this.shaCache.get(key);
+    if (cached !== undefined) {
+      this.shaCache.delete(key);
+      this.shaCache.set(key, cached);
+      return Promise.resolve(cached);
+    }
+    const running = this.shaInFlight.get(key);
+    if (running !== undefined) {
+      return running;
+    }
+    const task = FileService.sha256FileAsync(path).then((digest: string): string => {
+      this.shaInFlight.delete(key);
+      if (digest && digest.length === 64) {
+        this.shaCache.set(key, digest);
+        while (this.shaCache.size > SHA_CACHE_LIMIT) {
+          const oldest = this.shaCache.keys().next();
+          if (oldest.done) {
+            break;
+          }
+          this.shaCache.delete(oldest.value);
+        }
+      }
+      return digest;
+    }, (error: unknown): Promise<string> => {
+      this.shaInFlight.delete(key);
+      return Promise.reject(error);
+    });
+    this.shaInFlight.set(key, task);
+    return task;
   }
 
   async yieldUi(): Promise<void> {

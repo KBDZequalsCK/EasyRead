@@ -25,6 +25,7 @@ export class LibraryBook {
   locatorProgress: number = -1;
   coverPath: string = '';
   pageCount: number = 0;
+  objectID: string = '';
 
   syncedPosition(): number {
     if (this.textProgress > 0.000001) {

@@ -19,10 +19,11 @@ const repoRoot = resolve(here, '..', '..', '..');
 const coreEntry = join(repoRoot, 'packages', 'core', 'Index.ts');
 const outDir = mkdtempSync(join(tmpdir(), 'easyread-harmony-test-'));
 
-const sharedParserTest = join(repoRoot, 'packages', 'core', 'tests', 'parsers.test.mjs');
-const sharedWebDavTest = join(repoRoot, 'packages', 'core', 'tests', 'webdav-client.test.mjs');
-const sharedSyncRulesTest = join(repoRoot, 'packages', 'core', 'tests', 'sync-rules.test.mjs');
-const sharedSyncEngineTest = join(repoRoot, 'packages', 'core', 'tests', 'sync-engine.test.mjs');
+const sharedTestsDir = join(repoRoot, 'packages', 'core', 'tests');
+const sharedSuites = readdirSync(sharedTestsDir)
+  .filter((name) => name.endsWith('.test.mjs'))
+  .sort()
+  .map((name) => ({ file: 'shared-' + name, entry: join(sharedTestsDir, name) }));
 const suites = readdirSync(here)
   .filter((name) => name.endsWith('.test.mjs'))
   .sort();
@@ -30,26 +31,31 @@ const suites = readdirSync(here)
 try {
   const entryPoints = [
     ...suites.map((name) => ({ file: name, entry: join(here, name) })),
-    { file: 'shared-parsers.test.mjs', entry: sharedParserTest },
-    { file: 'shared-webdav.test.mjs', entry: sharedWebDavTest },
-    { file: 'shared-sync-rules.test.mjs', entry: sharedSyncRulesTest },
-    { file: 'shared-sync-engine.test.mjs', entry: sharedSyncEngineTest },
+    ...sharedSuites,
   ];
   const outputs = [];
   for (const { file: suite, entry } of entryPoints) {
     const outfile = join(outDir, suite);
-    const result = await build({
-      entryPoints: [entry],
-      bundle: true,
-      format: 'esm',
-      target: ['node20'],
-      platform: 'node',
-      outfile,
-      logLevel: 'warning',
-      alias: { easyread_core: coreEntry },
-      loader: { '.json': 'json', '.ets': 'ts' },
-    });
-    if (result.errors.length > 0) {
+    let bundled = false;
+    for (let attempt = 0; attempt < 3 && !bundled; attempt++) {
+      const result = await build({
+        entryPoints: [entry],
+        bundle: true,
+        format: 'esm',
+        target: ['node20'],
+        platform: 'node',
+        outfile,
+        logLevel: 'warning',
+        alias: { easyread_core: coreEntry },
+        loader: { '.json': 'json', '.ets': 'ts' },
+      });
+      if (result.errors.length === 0) {
+        bundled = true;
+      } else if (attempt < 2) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+      }
+    }
+    if (!bundled) {
       process.exit(1);
     }
     outputs.push(outfile);

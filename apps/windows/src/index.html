@@ -2,7 +2,7 @@
 <html lang="zh">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' easyread:; frame-src 'self'; child-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' easyread:; frame-src 'self' easyread-book:; child-src 'self' easyread-book:" />
     <title>EasyRead</title>
     <link rel="stylesheet" href="/app/styles/app.css" />
   </head>
@@ -50,7 +50,10 @@
 
         <div class="sidebar-foot">
           <span id="footerFormats">TXT · MD · EPUB · PDF · MOBI · AZW3</span>
-          <button id="langBtn" class="link-btn">English</button>
+          <div class="sidebar-foot-actions">
+            <button id="privacyBtn" class="link-btn" data-i18n="隐私政策">隐私政策</button>
+            <button id="langBtn" class="link-btn">English</button>
+          </div>
         </div>
       </aside>
 
@@ -89,7 +92,7 @@
             <div class="empty-subtitle" data-i18n="从左侧导入书籍，或直接把文件拖进窗口">从左侧导入书籍，或直接把文件拖进窗口</div>
           </div>
 
-          <!-- Electron custom schemes need allow-same-origin to navigate in a framed document; book content is isolated by sanitization, CSP and session-scoped RPC. -->
+          <!-- Book pages run on easyread-book://local, a separate origin from the app shell (easyread://local), isolated by sandbox, CSP and session-scoped RPC. -->
           <iframe id="bookFrame" class="book-frame hidden" title="正文" sandbox="allow-scripts allow-same-origin"></iframe>
 
           <div id="pageIndicator" class="page-indicator hidden"><span id="pageIndicatorText"></span></div>
@@ -197,10 +200,27 @@
         <p class="hint" data-i18n="一个安静的本地阅读器，支持 TXT、Markdown、EPUB、PDF、MOBI、AZW3、FB2、CBZ、RTF、DOCX。">一个安静的本地阅读器，支持 TXT、Markdown、EPUB、PDF、MOBI、AZW3、FB2、CBZ、RTF、DOCX。</p>
         <p class="hint small" data-i18n="书籍与阅读进度保存在本机；WebDAV 云端书库可选。所有格式内置解码，不依赖 Calibre。">书籍与阅读进度保存在本机；WebDAV 云端书库可选。所有格式内置解码，不依赖 Calibre。</p>
         <div class="sheet-actions">
+          <button type="button" id="aboutPrivacyBtn" class="mini ghost" data-i18n="查看隐私政策">查看隐私政策</button>
+          <div class="spacer"></div>
           <button value="cancel" class="mini ghost" data-i18n="关闭">关闭</button>
           <button value="ok" class="mini primary" data-i18n="好">好</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="privacyDialog" class="sheet wide privacy-sheet" tabindex="-1">
+      <div class="sheet-inner">
+        <div class="sheet-head">
+          <h2 data-i18n="隐私政策">隐私政策</h2>
+          <button type="button" class="icon-btn" id="privacyClose" data-icon="close" title="关闭" aria-label="关闭" data-i18n-title="关闭"></button>
+        </div>
+        <p class="hint small privacy-meta" id="privacyMeta"></p>
+        <div class="privacy-body" id="privacyBody" tabindex="0"></div>
+        <div class="sheet-actions">
+          <div class="spacer"></div>
+          <button type="button" id="privacyOk" class="mini primary" data-i18n="关闭">关闭</button>
+        </div>
+      </div>
     </dialog>
 
     <div id="contextMenu" class="context-menu hidden"></div>
@@ -212,6 +232,7 @@
     <script src="/app/js/pdf-cover.js"></script>
     <script src="/app/js/shelf.js"></script>
     <script src="/app/js/reader.js"></script>
+    <script src="/app/js/privacy-policy.generated.js"></script>
     <script src="/app/js/dialogs.js"></script>
     <script src="/app/js/app.js"></script>
   </body>

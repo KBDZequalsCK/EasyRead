@@ -29,6 +29,7 @@
     el('tocFilter').placeholder = I18n.t('筛选目录');
     // Static markup (empty state, tooltips, dialogs) carries data-i18n keys.
     if (I18n.apply) I18n.apply();
+    if (window.Dialogs && Dialogs.refreshPrivacyMeta) Dialogs.refreshPrivacyMeta();
     // The "no folder yet" status line is only set at boot; keep it in sync.
     if (!state.folderPath) {
       setStatus(zh ? '还没有选择书库文件夹' : 'No library folder yet', false);
@@ -507,6 +508,9 @@
     });
     window.easyread.on('menu:about', function () {
       Dialogs.openAbout();
+    });
+    window.easyread.on('menu:privacy', function () {
+      Dialogs.openPrivacy();
     });
     window.easyread.on('app:open-paths', function (paths) {
       importPaths(paths);

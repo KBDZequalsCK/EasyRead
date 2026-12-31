@@ -2,6 +2,31 @@ plugins {
     id 'com.android.application'
 }
 
+// Release signing is optional for local/CI builds: without a keystore the
+// release APK is built unsigned so assembleRelease still succeeds.
+def keystorePropsFile = rootProject.file('keystore.properties')
+if (!keystorePropsFile.exists()) {
+    def alternateProps = rootProject.file('../../keystore.properties')
+    if (alternateProps.exists()) {
+        keystorePropsFile = alternateProps
+    }
+}
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+def ksFilePath = System.getenv('EASYREAD_KEYSTORE_FILE') ?: keystoreProps.getProperty('storeFile')
+def ksStorePassword = System.getenv('EASYREAD_STORE_PASSWORD') ?: keystoreProps.getProperty('storePassword')
+def ksKeyAlias = System.getenv('EASYREAD_KEY_ALIAS') ?: keystoreProps.getProperty('keyAlias')
+def ksKeyPassword = System.getenv('EASYREAD_KEY_PASSWORD') ?: keystoreProps.getProperty('keyPassword')
+def hasReleaseSigning = ksFilePath != null && ksFilePath.length() > 0 &&
+        ksStorePassword != null && ksKeyAlias != null && ksKeyPassword != null
+def ksStoreFile = null
+if (ksFilePath != null && ksFilePath.length() > 0) {
+    def candidate = new File(ksFilePath)
+    ksStoreFile = candidate.isAbsolute() ? candidate : new File(keystorePropsFile.parentFile, ksFilePath)
+}
+
 android {
     namespace 'com.kbdz.easyread'
     compileSdk 34
@@ -14,9 +39,25 @@ android {
         versionName '1.0.0'
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            release {
+                storeFile ksStoreFile
+                storePassword ksStorePassword
+                keyAlias ksKeyAlias
+                keyPassword ksKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
@@ -31,11 +72,12 @@ android {
 
     packagingOptions {
         resources {
-            excludes += ['META-INF/*.kotlin_module']
+            excludes += ['META-INF/*.kotlin_module', 'META-INF/DEPENDENCIES', 'META-INF/versions/9/OSGI-INF/MANIFEST.MF']
         }
     }
 }
 
 dependencies {
-    implementation 'com.squareup.okhttp3:okhttp:3.14.9'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
 }

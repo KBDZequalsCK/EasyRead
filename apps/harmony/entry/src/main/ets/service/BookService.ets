@@ -1,10 +1,17 @@
-import { ChapterLink, HtmlText, JsonCodec, JsonKind, JsonNode, RenderedBook, RenderedComic, TextModel, ZipArchive, comicChapters, imageSize, renderCBZ } from 'easyread_core';
+import { CORE_PARSER_VERSION, ChapterLink, HtmlText, JsonCodec, JsonKind, JsonNode, RenderedBook, RenderedComic, TextModel, ZipArchive, comicChapters, imageSize, renderCBZ } from 'easyread_core';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BookFormats, LibraryStore } from './LibraryStore';
 import { LibraryBook, ReaderChapter, ReaderSettings } from '../model/LibraryModels';
 import { AppPaths, FileService } from './FileService';
 import { RenderService } from './RenderService';
 import { ReaderDocument } from './ReaderDocument';
+import { coverExtensionForEntry, inspectEpubCover } from './EpubCover';
+import { htmlVisibleTextLength, normalizedHtmlText } from './WindowTextRules';
+import { CoverThumbnailService, coverThumbnailPath } from './CoverThumbnail';
+
+interface EncodingWarningCarrier {
+  encodingWarning?: string;
+}
 
 export class PreparedBook {
   kind: string = 'html';
@@ -24,6 +31,8 @@ export class PreparedBook {
   windowEnd: number = 0;
   /** True when the page document from the previous session was reused. */
   windowReused: boolean = false;
+  /** Non-empty when text encoding fell back (for example GBK to UTF-8). */
+  encodingWarning: string = '';
 }
 
 /**
@@ -48,6 +57,7 @@ class RenderCacheMeta {
   key: string = '';
   title: string = '';
   author: string = '';
+  encodingWarning: string = '';
   /** Approximate number of body characters, used to size reader windows. */
   chars: number = 0;
   chapters: ReaderChapter[] = [];
@@ -137,6 +147,10 @@ export class BookService {
         prepared.comic = comic;
         prepared.chapters = BookService.toReaderChapters(comicChapters(comic));
         prepared.pageCount = comic.pages.length;
+        if (book.pageCount !== comic.pages.length) {
+          book.pageCount = comic.pages.length;
+        }
+        LibraryStore.shared().scheduleSave();
         this.writeComicCover(book);
         return prepared;
       } catch (error) {
@@ -153,6 +167,7 @@ export class BookService {
       console.info('[ER] cache body=' + body.length + ' css=' + css.length);
       if (body.length > 0) {
         prepared.kind = 'html';
+        prepared.encodingWarning = cached.encodingWarning;
         prepared.chapters = cached.chapters;
         if (!book.metadataEdited) {
           if (cached.title.length > 0) {
@@ -202,6 +217,11 @@ export class BookService {
       prepared.error = rendered.error;
       return prepared;
     }
+    const warningCarrier = (rendered as Object) as EncodingWarningCarrier;
+    if (warningCarrier.encodingWarning !== undefined &&
+      warningCarrier.encodingWarning !== null && warningCarrier.encodingWarning.length > 0) {
+      prepared.encodingWarning = warningCarrier.encodingWarning;
+    }
     // Formats without a native heading hierarchy still need collapsible book
     // groups when the file is a collection; this only touches flat tables
     // that contain volume dividers or repeated per-book contents pages.
@@ -235,7 +255,7 @@ export class BookService {
     FileService.writeTextAtomic(directory + '/body.html', rendered.html);
     FileService.writeTextAtomic(directory + '/style.css', bodyCss);
     const chars = rendered.textModel !== null ? rendered.textModel.totalLength : rendered.html.length;
-    this.writeRenderCache(book, settings, rendered.chapters, chars);
+    this.writeRenderCache(book, settings, rendered.chapters, chars, prepared.encodingWarning);
     this.useBody(book.id, rendered.html, bodyCss,
       BookService.toReaderChapters(rendered.chapters), chars);
 
@@ -261,8 +281,8 @@ export class BookService {
   }
 
   private static cacheKey(book: LibraryBook, settings: ReaderSettings): string {
-    return ReaderDocument.CACHE_VERSION + '|' + book.format + '|' + book.size + '|' +
-      FileService.mtimeMs(book.path) + '|' + (settings.publisherStyles ? '1' : '0');
+    return CORE_PARSER_VERSION + '|' + ReaderDocument.CACHE_VERSION + '|' + book.format + '|' +
+      book.size + '|' + FileService.mtimeMs(book.path) + '|' + (settings.publisherStyles ? '1' : '0');
   }
 
   /**
@@ -296,6 +316,8 @@ export class BookService {
       meta.title = titleNode !== null ? titleNode.asString() : '';
       const authorNode = root.get('author');
       meta.author = authorNode !== null ? authorNode.asString() : '';
+      const warningNode = root.get('encodingWarning');
+      meta.encodingWarning = warningNode !== null ? warningNode.asString('') : '';
       const charsNode = root.get('chars');
       meta.chars = charsNode !== null ? charsNode.asNumber(0) : 0;
       const list = root.get('chapters');
@@ -326,12 +348,13 @@ export class BookService {
   }
 
   private writeRenderCache(book: LibraryBook, settings: ReaderSettings,
-    chapters: ChapterLink[], chars: number): void {
+    chapters: ChapterLink[], chars: number, encodingWarning: string = ''): void {
     try {
       const root = JsonNode.object();
       root.set('key', JsonNode.string(BookService.cacheKey(book, settings)));
       root.set('title', JsonNode.string(book.title));
       root.set('author', JsonNode.string(book.author));
+      root.set('encodingWarning', JsonNode.string(encodingWarning));
       root.set('chars', JsonNode.number(chars));
       const list = JsonNode.array();
       for (let i = 0; i < chapters.length; i++) {
@@ -399,77 +422,19 @@ export class BookService {
   }
 
   /**
-   * Renders the visible text of a body slice without tags or whitespace.
-   * The reader matches saved snippets against its text the same way, so both
-   * sides agree on whether a locator belongs to a window.
+   * Locator checks share core HtmlText entity/tag decoding (the same rules that
+   * build TextModel snippets), then drop whitespace like ReaderScript.
    */
   private static normalizedText(html: string): string {
-    let out = '';
-    let inTag = false;
-    for (let i = 0; i < html.length; i++) {
-      const code = html.charCodeAt(i);
-      if (inTag) {
-        if (code === 62) {
-          inTag = false;
-        }
-        continue;
-      }
-      if (code === 60) {
-        inTag = true;
-        continue;
-      }
-      if (code === 32 || code === 9 || code === 10 || code === 13 ||
-        code === 0x3000 || code === 0xa0 || code === 0x200b || code === 0xfeff) {
-        continue;
-      }
-      if (code === 38) {
-        const semi = html.indexOf(';', i + 1);
-        if (semi > i && semi <= i + 10) {
-          const name = html.substring(i + 1, semi).toLowerCase();
-          i = semi;
-          if (name !== 'nbsp' && name !== 'ensp' && name !== 'emsp' &&
-            name !== 'thinsp' && name !== 'shy') {
-            out += 'x';
-          }
-          continue;
-        }
-      }
-      out += html.charAt(i);
-    }
-    return out;
+    return normalizedHtmlText(html);
   }
 
   /**
-   * Counts the characters a browser would render between two offsets of the
-   * cached XHTML, skipping tags and collapsing entities to a single character.
-   * It lets a window boundary fall inside a chapter while its share of the
-   * whole-book progress is still interpolated exactly.
+   * Window offsets depend on this exact per-token character count; keep it
+   * unchanged rather than mixing core block newlines into slice lengths.
    */
   private static textLength(html: string, from: number, to: number): number {
-    const end = Math.min(to, html.length);
-    let count = 0;
-    let inTag = false;
-    for (let i = Math.max(0, from); i < end; i++) {
-      const code = html.charCodeAt(i);
-      if (inTag) {
-        if (code === 62) {
-          inTag = false;
-        }
-        continue;
-      }
-      if (code === 60) {
-        inTag = true;
-        continue;
-      }
-      if (code === 38) {
-        const semi = html.indexOf(';', i + 1);
-        if (semi > i && semi <= i + 10) {
-          i = semi;
-        }
-      }
-      count++;
-    }
-    return count;
+    return htmlVisibleTextLength(html, from, to);
   }
 
   /**
@@ -887,16 +852,27 @@ export class BookService {
     }
     FileService.ensureDir(AppPaths.coverCache());
     const path = AppPaths.coverCache() + '/' + book.id + '.' + extension;
+    const previousCover = book.coverPath;
+    if (previousCover.length > 0 && previousCover !== path) {
+      CoverThumbnailService.invalidate(previousCover);
+    }
+    FileService.delete(coverThumbnailPath(path));
     FileService.writeBytes(path, bytes);
     book.coverPath = path;
+    CoverThumbnailService.ensure(path);
     LibraryStore.shared().scheduleSave();
   }
 
   private writeComicCover(book: LibraryBook): void {
     try {
+      const session = this.comicSessions.get(book.id);
+      if (session !== undefined && book.pageCount !== session.comic.pages.length) {
+        book.pageCount = session.comic.pages.length;
+      }
       const page = this.comicPage(book, 0);
       if (page !== null && page.path.length > 0) {
         book.coverPath = page.path;
+        CoverThumbnailService.ensure(page.path);
         LibraryStore.shared().scheduleSave();
       }
     } catch (error) {
@@ -973,6 +949,40 @@ export class BookService {
     }
     const book = LibraryStore.shared().find(bookId);
     return book !== null ? book.pageCount : 0;
+  }
+
+  comicPageCount(book: LibraryBook): number {
+    const session = this.comicSessions.get(book.id);
+    if (session !== undefined) {
+      return session.comic.pages.length;
+    }
+    return book.pageCount;
+  }
+
+  /** CBZ uses page-based sync positions; persist pageCount for cold-start sync. */
+  comicPageCountForSync(book: LibraryBook): number {
+    const session = this.comicSessions.get(book.id);
+    if (session !== undefined && session.comic.pages.length > 0) {
+      return session.comic.pages.length;
+    }
+    if (book.pageCount > 0) {
+      return book.pageCount;
+    }
+    let count = 0;
+    try {
+      if (FileService.exists(book.path)) {
+        const zip = ZipArchive.open(FileService.readBytes(book.path));
+        const comic = renderCBZ(zip, book.title);
+        count = comic.pages.length;
+      }
+    } catch (error) {
+      count = 0;
+    }
+    if (count > 0 && book.pageCount !== count) {
+      book.pageCount = count;
+      LibraryStore.shared().scheduleSave();
+    }
+    return count;
   }
 
   textModel(book: LibraryBook): TextModel | null {
@@ -1197,6 +1207,7 @@ export class BookService {
         const zip = ZipArchive.open(FileService.readBytes(book.path));
         const comic = renderCBZ(zip, book.title);
         if (comic.pages.length > 0) {
+          book.pageCount = comic.pages.length;
           const bytes = zip.read(comic.pages[0].entryName);
           if (bytes !== null) {
             this.writeCover(book, bytes, BookService.extensionOf(comic.pages[0].entryName));
@@ -1205,14 +1216,29 @@ export class BookService {
         LibraryStore.shared().scheduleSave();
         return;
       }
-      let rendered: RenderedBook;
-      if (book.format === 'MOBI' || book.format === 'AZW' || book.format === 'AZW3' ||
-        book.format === 'FB2') {
-        rendered = RenderService.render(book, new ReaderSettings(), null);
-      } else {
+      if (book.format === 'EPUB') {
+        // Only container.xml + OPF + the single cover entry are read; chapters
+        // are never rendered or converted into HTML just for a cover.
         const zip = ZipArchive.open(FileService.readBytes(book.path));
-        rendered = RenderService.renderEPUB(zip, false);
+        const info = inspectEpubCover(zip);
+        if (info.entryPath.length > 0) {
+          const bytes = zip.read(info.entryPath);
+          if (bytes !== null) {
+            this.writeCover(book, bytes, coverExtensionForEntry(info.entryPath));
+          }
+        }
+        if (!book.metadataEdited) {
+          if (info.title.length > 0) {
+            book.title = info.title;
+          }
+          if (info.author.length > 0) {
+            book.author = info.author;
+          }
+        }
+        LibraryStore.shared().scheduleSave();
+        return;
       }
+      const rendered: RenderedBook = RenderService.render(book, new ReaderSettings(), null);
       if (rendered.coverPath.length > 0) {
         for (let i = 0; i < rendered.assets.length; i++) {
           if (rendered.assets[i].path === rendered.coverPath) {
@@ -1237,6 +1263,8 @@ export class BookService {
 
   deleteBookData(book: LibraryBook): void {
     this.closeComic(book.id);
+    CoverThumbnailService.invalidate(book.coverPath);
+    FileService.delete(coverThumbnailPath(book.coverPath));
     FileService.delete(book.coverPath);
     if (book.source === 'local' || book.source === 'jianguoyun') {
       FileService.delete(book.path);

@@ -5,12 +5,13 @@
  * esbuild expects but what Node's TypeScript support does not resolve. The
  * bundler step bridges the two so the tests can exercise the real modules
  * instead of a copy, and resolves the shared 'easyread_core' package the
- * same way the app build does.
+ * same way the app build does. Every tests/*.test.mjs and every shared
+ * packages/core/tests/*.test.mjs suite is discovered automatically.
  */
 
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,55 +19,58 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const outDir = mkdtempSync(join(tmpdir(), 'easyread-android-test-'));
 const coreEntry = resolve(here, '..', '..', '..', 'packages', 'core', 'Index.ts');
+const localTestsDir = resolve(here, '..', 'tests');
+const sharedTestsDir = resolve(here, '..', '..', '..', 'packages', 'core', 'tests');
 const suites = [
-  { name: 'protocol-vectors.test.mjs', entry: resolve(here, '..', 'tests', 'protocol-vectors.test.mjs') },
-  { name: 'deletion-vectors.test.mjs', entry: resolve(here, '..', 'tests', 'deletion-vectors.test.mjs') },
-  {
-    name: 'shared-sync-engine.test.mjs',
-    entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'sync-engine.test.mjs'),
-  },
-  {
-    name: 'shared-sync-rules.test.mjs',
-    entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'sync-rules.test.mjs'),
-  },
-  {
-    name: 'shared-webdav.test.mjs',
-    entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'webdav-client.test.mjs'),
-  },
-  {
-    name: 'shared-parsers.test.mjs',
-    entry: resolve(here, '..', '..', '..', 'packages', 'core', 'tests', 'parsers.test.mjs'),
-  },
+  ...readdirSync(localTestsDir)
+    .filter((name) => name.endsWith('.test.mjs'))
+    .sort()
+    .map((name) => ({ name: 'local-' + name, entry: resolve(localTestsDir, name) })),
+  ...readdirSync(sharedTestsDir)
+    .filter((name) => name.endsWith('.test.mjs'))
+    .sort()
+    .map((name) => ({ name: 'shared-' + name, entry: resolve(sharedTestsDir, name) })),
 ];
 const repoRoot = resolve(here, '..', '..', '..');
 
+async function bundle(entry, outfile) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await build({
+        entryPoints: [entry],
+        bundle: true,
+        format: 'esm',
+        target: ['node20'],
+        platform: 'node',
+        outfile,
+        logLevel: 'warning',
+        alias: { easyread_core: coreEntry },
+        loader: { '.json': 'json', '.ets': 'ts' },
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 500));
+    }
+  }
+  throw lastError;
+}
+
 try {
   const outputs = [];
-  for (const { name: suite, entry } of suites) {
-    const outfile = join(outDir, suite);
-    const result = await build({
-      entryPoints: [entry],
-      bundle: true,
-      format: 'esm',
-      target: ['node20'],
-      platform: 'node',
-      outfile,
-      logLevel: 'warning',
-      alias: { easyread_core: coreEntry },
-      // The vectors are imported as modules so they survive bundling; the
-      // bundler then inlines them into the single output file.
-      loader: { '.json': 'json' },
-    });
-    if (result.errors.length > 0) {
-      process.exit(1);
-    }
+  for (const { name, entry } of suites) {
+    const outfile = join(outDir, name);
+    await bundle(entry, outfile);
     outputs.push(outfile);
   }
   const run = spawnSync(process.execPath, ['--test', ...outputs], {
     stdio: 'inherit',
     env: { ...process.env, EASYREAD_REPO_ROOT: repoRoot },
   });
-  process.exit(run.status ?? 1);
+  if (run.status !== 0) {
+    process.exitCode = run.status === null ? 1 : run.status;
+  }
 } finally {
   rmSync(outDir, { recursive: true, force: true });
 }

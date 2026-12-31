@@ -1,215 +1,42 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, protocol, net, nativeTheme, screen } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeTheme, screen, session } = require('electron');
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { pathToFileURL } = require('url');
-const { Readable } = require('stream');
+
+const SMOKE_TEST = process.argv.includes('--smoke-test');
+let smokeTempDir = '';
+if (SMOKE_TEST) {
+  smokeTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-smoke-'));
+  const smokeAppData = path.join(smokeTempDir, 'appdata');
+  fs.mkdirSync(smokeAppData, { recursive: true });
+  app.setPath('userData', smokeTempDir);
+  app.setPath('sessionData', path.join(smokeTempDir, 'session'));
+  // store.js and BookCache resolve supportDir() through APPDATA; point it into
+  // the same throwaway directory before requiring store/books/webdav.
+  process.env.APPDATA = smokeAppData;
+  app.disableHardwareAcceleration();
+}
 
 const { library, prefs, bookmarks, supportDir } = require('./store');
 const books = require('./books');
 const webdav = require('./webdav');
 const { mergeScan } = require('./library-scan');
-const { isPathInside } = require('./formats/util');
+const { applyProgressPatch } = require('./progress-rules');
+const { APP_URL, APP_ORIGIN, isTrustedSender: isTrustedSenderFrame } = require('./nav-rules');
+const { registerPrivilegedSchemes, registerProtocolHandlers } = require('./protocols');
+const { lockdownSession, attachNavigationGuards } = require('./security-guards');
 
-const APP_URL = 'easyread://local/app/index.html';
+registerPrivilegedSchemes();
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'easyread',
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true,
-      bypassCSP: false,
-    },
-  },
-]);
+app.on('session-created', lockdownSession);
 
 const ROOT = path.join(__dirname, '..');
-const SRC = path.join(ROOT, 'src');
 
-// Development switches (`--capture`, `--demo-*`) exist so the packaged UI can
-// be verified headlessly. A shipped build ignores them unless EASYREAD_DEV=1.
-const DEV_SWITCHES = !app.isPackaged || process.env.EASYREAD_DEV === '1';
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.htm': 'text/html; charset=utf-8',
-  '.xhtml': 'application/xhtml+xml; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.ncx': 'application/xml; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.avif': 'image/avif',
-  '.bmp': 'image/bmp',
-  '.pdf': 'application/pdf',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.otf': 'font/otf',
-  '.pfb': 'application/x-font-type1',
-  '.txt': 'text/plain; charset=utf-8',
-};
-
-function mimeFor(filePath) {
-  return MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
-}
-
-function fileResponse(filePath, request) {
-  let stat;
-  try {
-    stat = fs.statSync(filePath);
-  } catch {
-    return new Response('Not found', { status: 404 });
-  }
-  if (stat.isDirectory()) return new Response('Not found', { status: 404 });
-
-  const type = mimeFor(filePath);
-  const range = request && request.headers ? request.headers.get('range') : null;
-  if (range) {
-    const match = /bytes=(\d*)-(\d*)/.exec(range);
-    if (match) {
-      const start = match[1] ? Number(match[1]) : 0;
-      const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
-      if (start <= end) {
-        const stream = fs.createReadStream(filePath, { start, end });
-        return new Response(Readable.toWeb(stream), {
-          status: 206,
-          headers: {
-            'content-type': type,
-            'content-length': String(end - start + 1),
-            'content-range': `bytes ${start}-${end}/${stat.size}`,
-            'accept-ranges': 'bytes',
-            'access-control-allow-origin': '*',
-            'cache-control': 'no-cache',
-          },
-        });
-      }
-    }
-  }
-  const stream = fs.createReadStream(filePath);
-  return new Response(Readable.toWeb(stream), {
-    status: 200,
-    headers: {
-      'content-type': type,
-      'content-length': String(stat.size),
-      'accept-ranges': 'bytes',
-      'access-control-allow-origin': '*',
-      'cache-control': 'no-cache',
-    },
-  });
-}
-
-function registerProtocol() {
-  protocol.handle('easyread', async (request) => {
-    const url = new URL(request.url);
-    let pathname;
-    try {
-      pathname = decodeURIComponent(url.pathname);
-    } catch {
-      return new Response('Bad URL', { status: 400 });
-    }
-    if (pathname.includes('\0')) return new Response('Bad URL', { status: 400 });
-    const segments = pathname.split('/').filter(Boolean);
-
-    if (!segments.length) return new Response('Not found', { status: 404 });
-
-    // App assets.
-    if (segments[0] === 'app') {
-      const relative = segments.slice(1).join('/') || 'index.html';
-      const target = path.resolve(SRC, relative);
-      if (!isPathInside(SRC, target)) return new Response('Forbidden', { status: 403 });
-      return fileResponse(target, request);
-    }
-
-    if (segments[0] === 'reader') {
-      const base = path.join(SRC, 'reader');
-      const relative = segments.slice(1).join('/');
-      const target = path.resolve(base, relative);
-      if (!isPathInside(base, target)) return new Response('Forbidden', { status: 403 });
-      return fileResponse(target, request);
-    }
-
-    // A prepared book's rendered page and its assets.
-    if (segments[0] === 'cache' && segments[1]) {
-      const entry = books.lookup(segments[1]);
-      const relative = segments.slice(2).join('/');
-      const root = books.cacheRoot();
-      const base = entry ? entry.dir : path.resolve(root, segments[1]);
-      const target = path.resolve(base, relative);
-      if (!isPathInside(root, base) || !isPathInside(base, target)) {
-        return new Response('Forbidden', { status: 403 });
-      }
-      return fileResponse(target, request);
-    }
-
-    // Comic pages are read straight out of the archive on demand.
-    if (segments[0] === 'zip' && segments[1] && segments[2] === 'page' && segments[3] !== undefined) {
-      const entry = books.lookup(segments[1]);
-      if (!entry || entry.format !== 'cbz') return new Response('Not found', { status: 404 });
-      if (!/^(?:0|[1-9]\d*)$/.test(segments[3])) return new Response('Invalid page', { status: 400 });
-      const index = Number(segments[3]);
-      if (!Number.isSafeInteger(index)) return new Response('Invalid page', { status: 400 });
-      try {
-        const { ZipFile } = require('./zip');
-        const { naturalCompare } = require('./formats/util');
-        if (!entry.zip) {
-          if (!entry.zipPromise) {
-            entry.zipPromise = ZipFile.open(entry.source)
-              .then((zip) => {
-                entry.zip = zip;
-                entry.pages = zip.names
-                  .filter((name) => /\.(jpe?g|png|gif|webp|bmp|avif)$/i.test(name) && !name.startsWith('__MACOSX'))
-                  .sort(naturalCompare);
-                return zip;
-              })
-              .catch((error) => {
-                if (entry.zip) entry.zip.close();
-                entry.zip = null;
-                entry.zipPromise = null;
-                throw error;
-              });
-          }
-          await entry.zipPromise;
-        }
-        const name = entry.pages[index];
-        if (!name) return new Response('Not found', { status: 404 });
-        const buffer = await entry.zip.read(name);
-        return new Response(buffer, {
-          status: 200,
-          headers: {
-            'content-type': mimeFor(name),
-            'access-control-allow-origin': '*',
-            'cache-control': 'max-age=3600',
-          },
-        });
-      } catch (error) {
-        return new Response(String(error), { status: 500 });
-      }
-    }
-
-    // The raw book file, used by the PDF viewer.
-    if (segments[0] === 'source' && segments[1]) {
-      const entry = books.lookup(segments[1]);
-      if (!entry) return new Response('Not found', { status: 404 });
-      return fileResponse(entry.source, request);
-    }
-
-    return new Response('Not found', { status: 404 });
-  });
-}
+// Development switches (`--capture`, `--demo-*`) only run in unpackaged builds.
+const DEV_SWITCHES = !app.isPackaged;
 
 // ------------------------------------------------------------------ window
 
@@ -277,15 +104,17 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
       webSecurity: true,
+      webviewTag: false,
     },
   });
 
   mainWindow.loadURL(APP_URL);
 
   mainWindow.once('ready-to-show', () => {
+    if (SMOKE_TEST || !mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.show();
     if (prefs.data.windowBounds && prefs.data.windowBounds.maximized) {
       mainWindow.maximize();
@@ -405,31 +234,10 @@ function createWindow() {
     mainWindow = null;
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('easyread://')) {
-      event.preventDefault();
-      if (/^https?:/i.test(url)) shell.openExternal(url);
-    }
-  });
-
-  // Links inside a book must never replace the reading pane. External links
-  // open in the system browser; internal ones are handled by the pager.
-  mainWindow.webContents.on('will-frame-navigate', (event) => {
-    const url = event.url || '';
-    if (/^https?:/i.test(url)) {
-      event.preventDefault();
-      shell.openExternal(url);
-    }
-  });
-
-  // Dropping a file on the window is handled in the renderer; this stops
-  // Chromium from navigating to it.
-  mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  // Links inside a book never replace the reading pane or enter the app origin;
+  // external http(s) links open in the system browser. Top-level main frame is
+  // pinned to APP_URL and webview attachment is denied.
+  attachNavigationGuards(mainWindow.webContents, (url) => shell.openExternal(url));
 
   return mainWindow;
 }
@@ -576,6 +384,7 @@ function buildMenu() {
       label: T('帮助', 'Help'),
       submenu: [
         { label: T('关于 EasyRead', 'About EasyRead'), click: () => send('menu:about') },
+        { label: T('隐私政策', 'Privacy Policy'), click: () => send('menu:privacy') },
         {
           label: T('爱发电支持作者', 'Support on 爱发电'),
           click: () => shell.openExternal('https://ifdian.net/a/easyread'),
@@ -590,13 +399,7 @@ function buildMenu() {
 // ------------------------------------------------------------------ IPC
 
 function isTrustedSender(event) {
-  const frame = event && event.senderFrame;
-  return !!(
-    frame &&
-    event.sender &&
-    frame === event.sender.mainFrame &&
-    frame.url === APP_URL
-  );
+  return isTrustedSenderFrame(event, APP_URL);
 }
 
 function handleIpc(channel, handler) {
@@ -795,20 +598,10 @@ function ipcHandlers() {
   });
 
   handleIpc('library:progress', (event, payload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.id !== 'string') return false;
     const book = library.data.books.find((item) => item.id === payload.id);
     if (!book) return false;
-    book.progress = payload.progress;
-    book.textProgress = payload.textProgress === undefined ? book.textProgress : payload.textProgress;
-    book.progressUpdatedAt = Date.now();
-    book.positionSource = 'local';
-    // The page number plus the layout that produced it reproduces the exact
-    // spot on the next open. Text fractions are the portable coordinate, but
-    // they are not invertible in a several-thousand-page book, so reopening by
-    // fraction drifts a few pages every time.
-    if (Number.isInteger(payload.page) && payload.page > 0) book.pageNumber = payload.page;
-    if (Number.isInteger(payload.pages) && payload.pages > 0) book.pageCount = payload.pages;
-    if (typeof payload.layoutKey === 'string' && payload.layoutKey) book.layoutKey = payload.layoutKey;
-    if (payload.snippet) book.anchorText = payload.snippet;
+    if (!applyProgressPatch(book, payload)) return false;
     library.saveSoon(900);
     return true;
   });
@@ -997,8 +790,9 @@ app.on('open-file', (event, filePath) => {
 // window that is already open; normal launches keep the single-instance lock.
 // A shipped build never honours the capture switches, so it must not drop the
 // lock for them either — two processes would write the same library file.
+// Smoke runs use their own mkdtemp userData + APPDATA and never touch user data.
 const captureRun = DEV_SWITCHES && process.argv.some((arg) => arg.startsWith('--capture='));
-const gotLock = captureRun || app.requestSingleInstanceLock();
+const gotLock = SMOKE_TEST || captureRun || app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
@@ -1013,20 +807,95 @@ if (!gotLock) {
     }
   });
 
+  let smokeFinish = null;
+  const cleanupSmokeDir = () => {
+    if (!smokeTempDir) return;
+    try {
+      fs.rmSync(smokeTempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      /* OS temp cleanup will collect any locked Chromium cache files */
+    }
+  };
+
+  if (SMOKE_TEST) {
+    const timer = setTimeout(() => {
+      if (smokeFinish) smokeFinish(2, new Error('smoke test timed out after 30s'));
+    }, 30000);
+    smokeFinish = (code, error, detail) => {
+      smokeFinish = null;
+      clearTimeout(timer);
+      if (error) {
+        console.error('[smoke-test] ' + (error && error.stack ? error.stack : String(error)));
+      } else {
+        console.log('EASYREAD_SMOKE_OK');
+        if (detail) console.log('[smoke-test] ' + JSON.stringify(detail));
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy();
+      cleanupSmokeDir();
+      app.exit(code);
+    };
+  }
+
   app.whenReady().then(async () => {
-    registerProtocol();
+    lockdownSession(session.defaultSession);
+    registerProtocolHandlers();
     ipcHandlers();
     buildMenu();
     nativeTheme.themeSource = 'light';
     createWindow();
 
+    if (SMOKE_TEST && mainWindow) {
+      const win = mainWindow;
+      win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+        if (isMainFrame && smokeFinish) smokeFinish(2, new Error(`load failed ${errorCode}: ${errorDescription}`));
+      });
+      win.webContents.once('did-finish-load', async () => {
+        try {
+          const detail = await win.webContents.executeJavaScript(
+            `(async function () {
+              var bridge = window.easyread;
+              if (!bridge || typeof bridge.bootstrap !== 'function') throw new Error('preload bridge missing');
+              var data = await bridge.bootstrap();
+              return {
+                href: location.href,
+                origin: location.origin,
+                title: document.title,
+                version: data && data.version,
+                books: data && Array.isArray(data.books) ? data.books.length : -1,
+                privacyVersion: window.EASYREAD_PRIVACY && window.EASYREAD_PRIVACY.version
+              };
+            })()`,
+            true
+          );
+          if (
+            !detail ||
+            detail.href !== APP_URL ||
+            detail.origin !== APP_ORIGIN ||
+            detail.books < 0 ||
+            typeof detail.privacyVersion !== 'string' ||
+            !detail.privacyVersion
+          ) {
+            throw new Error('self-check assertions failed: ' + JSON.stringify(detail));
+          }
+          if (smokeFinish) smokeFinish(0, null, detail);
+        } catch (error) {
+          if (smokeFinish) smokeFinish(2, error);
+        }
+      });
+      return;
+    }
+
     const initial = pathsFromArgv(process.argv.slice(1));
     if (initial.length) pendingOpenPaths.push(...initial);
 
     webdav.init({ onUpdate: (payload) => send('webdav:update', payload) });
+  }).catch((error) => {
+    if (smokeFinish) smokeFinish(2, error);
+    else console.error('[main] startup failed', error);
   });
 
   app.on('window-all-closed', () => {
+    if (SMOKE_TEST) return;
     library.flush();
     prefs.flush();
     bookmarks.flush();
@@ -1034,6 +903,7 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    if (SMOKE_TEST) return;
     library.flush();
     prefs.flush();
     bookmarks.flush();

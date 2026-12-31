@@ -2,7 +2,7 @@
 .DS_Store
 
 # macOS resource-fork junk files
-Icon*
+._Icon*
 
 # Gradle / Android Studio
 .gradle/
@@ -16,6 +16,8 @@ captures/
 *.aab
 *.keystore
 !debug.keystore
+*.jks
+keystore.properties
 
 # Node / web
 node_modules/

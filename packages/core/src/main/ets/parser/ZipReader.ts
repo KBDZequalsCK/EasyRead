@@ -17,22 +17,33 @@ export class ZipEntry {
  * milliseconds to open instead of extracting every page to disk.
  */
 export class ZipArchive {
+  static readonly DEFAULT_MAX_ENTRY_BYTES: number = 256 * 1024 * 1024;
+  static readonly DEFAULT_MAX_TOTAL_BYTES: number = 1536 * 1024 * 1024;
+
   private data: Uint8Array;
   readonly entries: ZipEntry[] = [];
   private byName: Map<string, ZipEntry> = new Map<string, ZipEntry>();
+  private maxEntryBytes: number = ZipArchive.DEFAULT_MAX_ENTRY_BYTES;
+  private maxTotalBytes: number = ZipArchive.DEFAULT_MAX_TOTAL_BYTES;
+  private totalInflatedBytes: number = 0;
 
-  private constructor(data: Uint8Array) {
+  private constructor(data: Uint8Array, maxEntryBytes: number, maxTotalBytes: number) {
+    if (!isFinite(maxEntryBytes) || maxEntryBytes < 0 || !isFinite(maxTotalBytes) || maxTotalBytes < 0) {
+      throw new Error('ZIP 解压预算参数非法');
+    }
     this.data = data;
+    this.maxEntryBytes = Math.floor(maxEntryBytes);
+    this.maxTotalBytes = Math.floor(maxTotalBytes);
   }
 
-  static open(data: Uint8Array): ZipArchive {
-    const archive = new ZipArchive(data);
+  static open(data: Uint8Array, maxEntryBytes: number = ZipArchive.DEFAULT_MAX_ENTRY_BYTES,
+    maxTotalBytes: number = ZipArchive.DEFAULT_MAX_TOTAL_BYTES): ZipArchive {
+    const archive = new ZipArchive(data, maxEntryBytes, maxTotalBytes);
     archive.readCentralDirectory();
     return archive;
   }
 
   private readCentralDirectory(): void {
-    const eocdSignature = [0x50, 0x4B, 0x05, 0x06];
     const minimum = Math.max(0, this.data.length - 66000);
     let eocd = -1;
     for (let i = this.data.length - 22; i >= minimum; i--) {
@@ -42,14 +53,18 @@ export class ZipArchive {
         break;
       }
     }
-    if (eocd < 0) {
+    if (eocd < 0 || eocd + 22 > this.data.length) {
       throw new Error('不是有效的 ZIP 文件');
     }
+    const diskNumber = Bytes.readU16LE(this.data, eocd + 4);
+    const directoryDisk = Bytes.readU16LE(this.data, eocd + 6);
+    const diskCount = Bytes.readU16LE(this.data, eocd + 8);
     let count = Bytes.readU16LE(this.data, eocd + 10);
     let directorySize = Bytes.readU32LE(this.data, eocd + 12);
     let directoryOffset = Bytes.readU32LE(this.data, eocd + 16);
+    const useZip64 = count === 0xFFFF || directorySize === 0xFFFFFFFF || directoryOffset === 0xFFFFFFFF;
 
-    if (count === 0xFFFF || directorySize === 0xFFFFFFFF || directoryOffset === 0xFFFFFFFF) {
+    if (useZip64) {
       const locator = eocd - 20;
       if (locator >= 0 && Bytes.readU32LE(this.data, locator) === 0x07064B50) {
         const zip64Offset = Bytes.readI64LE(this.data, locator + 8);
@@ -62,13 +77,27 @@ export class ZipArchive {
       }
     }
 
+    if (!useZip64 && (diskNumber !== 0 || directoryDisk !== 0 || diskCount !== count)) {
+      throw new Error('不支持分卷 ZIP 或分卷信息损坏');
+    }
+    if (!isFinite(count) || count < 0 || Math.floor(count) !== count ||
+      !isFinite(directorySize) || directorySize < 0 ||
+      !isFinite(directoryOffset) || directoryOffset < 0 ||
+      directoryOffset > this.data.length || directorySize > this.data.length - directoryOffset) {
+      throw new Error('ZIP 中央目录超出文件范围');
+    }
+    const directoryLimit = directoryOffset + directorySize;
+    if (count > Math.floor((directoryLimit - directoryOffset) / 46)) {
+      throw new Error('ZIP 条目数量超出中央目录容量');
+    }
+
     let cursor = directoryOffset;
     for (let index = 0; index < count; index++) {
-      if (cursor + 46 > this.data.length) {
-        break;
+      if (cursor < directoryOffset || cursor + 46 > directoryLimit || cursor + 46 > this.data.length) {
+        throw new Error('ZIP 中央目录条目越界');
       }
       if (Bytes.readU32LE(this.data, cursor) !== 0x02014B50) {
-        break;
+        throw new Error('ZIP 中央目录签名错误');
       }
       const entry = new ZipEntry();
       entry.flags = Bytes.readU16LE(this.data, cursor + 8);
@@ -80,12 +109,20 @@ export class ZipArchive {
       const commentLength = Bytes.readU16LE(this.data, cursor + 32);
       entry.localHeaderOffset = Bytes.readU32LE(this.data, cursor + 42);
 
+      const recordEnd = cursor + 46 + nameLength + extraLength + commentLength;
+      if (recordEnd < cursor || recordEnd > directoryLimit || recordEnd > this.data.length) {
+        throw new Error('ZIP 中央目录字段长度越界');
+      }
+
       const nameBytes = this.data.subarray(cursor + 46, cursor + 46 + nameLength);
       entry.name = ZipArchive.decodeName(nameBytes);
 
       if (entry.compressedSize === 0xFFFFFFFF || entry.uncompressedSize === 0xFFFFFFFF ||
         entry.localHeaderOffset === 0xFFFFFFFF) {
         this.applyZip64Extra(entry, cursor + 46 + nameLength, extraLength);
+      }
+      if (entry.compressedSize < 0 || entry.uncompressedSize < 0 || entry.localHeaderOffset < 0) {
+        throw new Error('ZIP 条目大小或偏移非法');
       }
       entry.isDirectory = entry.name.endsWith('/');
       this.entries.push(entry);
@@ -96,7 +133,7 @@ export class ZipArchive {
           this.byName.set(lower, entry);
         }
       }
-      cursor += 46 + nameLength + extraLength + commentLength;
+      cursor = recordEnd;
     }
   }
 
@@ -157,30 +194,55 @@ export class ZipArchive {
     if ((entry.flags & 0x0001) !== 0) {
       throw new Error('加密的 ZIP 条目暂不支持');
     }
-    let offset = entry.localHeaderOffset;
-    if (offset + 30 > this.data.length || Bytes.readU32LE(this.data, offset) !== 0x04034B50) {
+    if (!isFinite(entry.compressedSize) || entry.compressedSize < 0 ||
+      !isFinite(entry.uncompressedSize) || entry.uncompressedSize < 0) {
+      throw new Error('ZIP 条目大小非法');
+    }
+    const offset = entry.localHeaderOffset;
+    if (offset < 0 || offset + 30 > this.data.length || Bytes.readU32LE(this.data, offset) !== 0x04034B50) {
       throw new Error('ZIP 本地文件头损坏');
     }
     const nameLength = Bytes.readU16LE(this.data, offset + 26);
     const extraLength = Bytes.readU16LE(this.data, offset + 28);
     const dataStart = offset + 30 + nameLength + extraLength;
     const dataEnd = dataStart + entry.compressedSize;
-    if (dataEnd > this.data.length) {
+    if (dataStart < offset || dataEnd < dataStart || dataStart > this.data.length || dataEnd > this.data.length) {
       throw new Error('ZIP 条目超出文件范围');
     }
+
+    const remainingBudget = this.maxTotalBytes - this.totalInflatedBytes;
+    if (remainingBudget < 0) {
+      throw new Error('ZIP 累计解压预算超限');
+    }
+    const maxAllowed = Math.min(this.maxEntryBytes, remainingBudget);
+    // Pre-check the declared size before allocating or inflating anything.
+    if (entry.uncompressedSize > maxAllowed) {
+      throw new Error('ZIP 条目解压大小超出预算上限');
+    }
+
     const payload = this.data.subarray(dataStart, dataEnd);
     if (entry.method === 0) {
+      // Stored entries are not compressed, so payload.length is the true
+      // uncompressed byte count. A non-zero declared size must match it
+      // exactly; writers that leave the field 0 fall back to payload.length
+      // which is still checked against both budgets before slice() copies it.
+      if (entry.uncompressedSize > 0 && payload.length !== entry.uncompressedSize) {
+        throw new Error('ZIP 解压长度不一致');
+      }
+      if (payload.length > maxAllowed) {
+        throw new Error('ZIP 条目解压大小超出预算上限');
+      }
+      this.totalInflatedBytes += payload.length;
       return payload.slice();
     }
     if (entry.method === 8) {
-      const inflated = inflateRaw(payload);
+      const inflated = inflateRaw(payload, maxAllowed);
       if (entry.uncompressedSize > 0 && inflated.length !== entry.uncompressedSize) {
-        // Some writers leave the size as zero in the central directory. Keep
-        // the inflated bytes; a real mismatch is still caught by later parsing.
-        if (inflated.length < entry.uncompressedSize) {
-          throw new Error('ZIP 解压长度不一致');
-        }
+        // Some writers leave the size as zero in the central directory; that
+        // zero-size compatibility path is bounded by maxAllowed above.
+        throw new Error('ZIP 解压长度不一致');
       }
+      this.totalInflatedBytes += inflated.length;
       return inflated;
     }
     throw new Error('不支持的 ZIP 压缩方式：' + entry.method);

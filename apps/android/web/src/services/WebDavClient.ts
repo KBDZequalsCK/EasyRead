@@ -3,10 +3,11 @@ import {
   WebDavTransport,
   WebDavTransportResponse,
   WebDavTransportSpec,
-  utf8Decode,
   utf8Encode,
 } from 'easyread_core';
 import * as Native from './NativeBridge';
+import { FileService } from './FileService';
+import { AppPaths } from './AppPaths';
 
 export { WebDavError, SnapshotInfo } from 'easyread_core';
 
@@ -17,22 +18,83 @@ export { WebDavError, SnapshotInfo } from 'easyread_core';
  * Protocol logic is shared in packages/core; only HTTP lives here.
  */
 export class AndroidWebDavTransport implements WebDavTransport {
+  private activeIds: Set<string> = new Set<string>();
+  private cancelled: boolean = false;
+  private static bodySeq: number = 0;
+
+  resetCancel(): void {
+    this.cancelled = false;
+  }
+
+  cancel(): void {
+    this.cancelled = true;
+    const ids = Array.from(this.activeIds);
+    this.activeIds.clear();
+    for (let i = 0; i < ids.length; i++) {
+      Native.httpCancel(ids[i]);
+    }
+  }
+
   async send(spec: WebDavTransportSpec): Promise<WebDavTransportResponse> {
-    const contentType = spec.headers['Content-Type'] !== undefined ? spec.headers['Content-Type'] : '';
-    const bodyText = spec.bodyText.length > 0
-      ? spec.bodyText
-      : (spec.body !== null ? utf8Decode(spec.body) : '');
-    const response = await Native.http(spec.method, spec.url, {
-      headers: spec.headers,
-      bodyText: bodyText,
-      bodyPath: spec.bodyPath,
-      destPath: spec.destPath,
-      contentType: contentType
-    });
-    const result = new WebDavTransportResponse();
-    result.status = response.status;
-    result.bytes = spec.destPath.length > 0 ? new Uint8Array(0) : utf8Encode(response.text || '');
-    return result;
+    if (this.cancelled) {
+      throw new Error('同步已取消');
+    }
+    const headers = spec.headers || {};
+    const contentType = headers['Content-Type'] !== undefined
+      ? headers['Content-Type'] : (headers['content-type'] || '');
+
+    // Binary inline bodies (e.g. WebDavClient.putObject) must never pass through
+    // utf8Decode; stage them on disk and let OkHttp stream them via bodyPath.
+    let bodyPath = spec.bodyPath;
+    let bodyText = spec.bodyText;
+    let tempBodyPath = '';
+    if (spec.body !== null && spec.body !== undefined && bodyPath.length === 0) {
+      AndroidWebDavTransport.bodySeq += 1;
+      tempBodyPath = AppPaths.cacheRoot() + '/Tmp/webdav-body-' + Date.now() + '-' +
+        AndroidWebDavTransport.bodySeq + '.bin';
+      FileService.writeBytes(tempBodyPath, spec.body);
+      bodyPath = tempBodyPath;
+      bodyText = '';
+    }
+
+    const specTimeout = typeof spec.timeoutMs === 'number' ? spec.timeoutMs : 0;
+    try {
+      const response = await Native.http(spec.method, spec.url, {
+        headers: headers,
+        bodyText: bodyText,
+        bodyPath: bodyPath,
+        destPath: spec.destPath,
+        contentType: contentType,
+        timeoutMs: specTimeout > 0 ? specTimeout : undefined,
+        onRequestStart: (id: string): void => {
+          if (this.cancelled) {
+            Native.httpCancel(id);
+          } else {
+            this.activeIds.add(id);
+          }
+        },
+        onRequestEnd: (id: string): void => {
+          this.activeIds.delete(id);
+        }
+      });
+      if (this.cancelled) {
+        throw new Error('同步已取消');
+      }
+      const result = new WebDavTransportResponse();
+      result.status = response.status;
+      result.bytes = spec.destPath.length > 0 ? new Uint8Array(0) : utf8Encode(response.text || '');
+      const lowerHeaders: Record<string, string> = {};
+      const rawHeaders = response.headers || {};
+      for (const key of Object.keys(rawHeaders)) {
+        lowerHeaders[key.toLowerCase()] = String(rawHeaders[key]);
+      }
+      result.headers = lowerHeaders;
+      return result;
+    } finally {
+      if (tempBodyPath.length > 0) {
+        FileService.delete(tempBodyPath);
+      }
+    }
   }
 }
 

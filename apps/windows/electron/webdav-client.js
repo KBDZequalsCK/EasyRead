@@ -387,6 +387,40 @@ class WebDAVClient {
     return true;
   }
 
+  /**
+   * Deletes one entire snapshot collection `snapshots/<stamp>/`.
+   *
+   * Only direct children of snapshots/ whose name is a valid snapshot stamp
+   * match. Traversal, extra subpaths, files inside a snapshot and everything
+   * outside snapshots/ are rejected before any request is sent. Returns false
+   * on 404 (already gone), true on 2xx, and throws on other failures.
+   */
+  async deleteSnapshotCollection(relative) {
+    const raw = String(relative == null ? '' : relative).trim();
+    if (
+      !raw ||
+      raw.startsWith('/') ||
+      raw.includes('..') ||
+      raw.includes('\\') ||
+      raw.includes('%') ||
+      raw.includes('?') ||
+      raw.includes('#')
+    ) {
+      throw new Error('拒绝删除非快照目录路径');
+    }
+    const clean = raw.endsWith('/') ? raw.slice(0, -1) : raw;
+    if (!/^snapshots\/\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$/.test(clean)) {
+      throw new Error('拒绝删除非快照目录路径');
+    }
+    const target = this.url(clean) + '/';
+    const response = await this.request('DELETE', target, { allowStatus: true });
+    const status = response.status;
+    if (response.body) await response.body.cancel().catch(() => {});
+    if (status === 404) return false;
+    if (!response.ok) throw responseError('DELETE', target, status);
+    return true;
+  }
+
   async getJSONResource(relative) {
     const response = await this.request('GET', relative, { allow404: true });
     if (!response) return { value: null, etag: '', status: 404 };

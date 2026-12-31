@@ -1,5 +1,6 @@
 import { AssetBlob, ChapterLink, RenderedBook } from './BookTypes';
 import { HtmlText } from './HtmlText';
+import { HtmlSanitizer } from './HtmlSanitizer';
 import { ZipArchive, naturalCompare } from './ZipReader';
 import { XmlLite, XmlAttr, XmlTag, resolvePath, dirName, baseName, stripExtension } from './XmlLite';
 
@@ -215,7 +216,7 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
   };
 
   const rewriteCss = (css: string, cssPath: string): string => {
-    return HtmlText.rewriteCssUrls(css, (url: string): string => {
+    return HtmlSanitizer.sanitizeStylesheet(css, (url: string): string => {
       if (/^(data:|https?:|#)/i.test(url)) {
         return url;
       }
@@ -317,38 +318,17 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
       }
     }
 
-    body = body.replace(/<script[\s\S]*?<\/script>/gi, '');
-    body = body.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '');
-    body = body.replace(/href\s*=\s*("javascript:[^"]*"|'javascript:[^']*')/gi, 'href="#"');
-
-    body = body.replace(/\b(src|xlink:href|poster)\s*=\s*("([^"]*)"|'([^']*)')/gi,
-      (match: string, attrName: string, quoted: string, doubleQuoted: string, singleQuoted: string): string => {
-        const value = doubleQuoted !== undefined ? doubleQuoted : singleQuoted;
-        if (/^(data:|https?:|#)/i.test(value)) {
-          return match;
-        }
-        const resolved = resolvePath(dirName(item.path), value);
-        const asset = assetFor(resolved);
-        return attrName + '="' + asset + '"';
-      });
-
-    body = body.replace(/style\s*=\s*("([^"]*)"|'([^']*)')/gi,
-      (match: string, quoted: string, doubleQuoted: string, singleQuoted: string): string => {
-        const value = doubleQuoted !== undefined ? doubleQuoted : singleQuoted;
-        return 'style="' + rewriteCss(value, item.path) + '"';
-      });
-
-    body = body.replace(/<img\b([^>]*)>/gi, (match: string, attrs: string): string => {
-      if (/loading\s*=/i.test(attrs)) {
-        return match;
-      }
-      return '<img' + attrs + ' loading="lazy" decoding="async"/>';
-    });
+    const resolveLocalResource = (url: string): string => {
+      const resolved = resolvePath(dirName(item.path), url.trim());
+      return assetFor(resolved);
+    };
+    const rewriteInlineCss = (value: string): string => rewriteCss(value, item.path);
+    const sanitizedBody = HtmlSanitizer.sanitizeBody(body, resolveLocalResource, rewriteInlineCss);
 
     const anchorId = 'epub-h-' + i;
     const chapterText = new EpubChapterText();
-    chapterText.html = '<section class="epub-chapter" id="' + anchorId + '">' + body + '</section>';
-    chapterText.text = HtmlText.stripTags(body);
+    chapterText.html = '<section class="epub-chapter" id="' + anchorId + '">' + sanitizedBody + '</section>';
+    chapterText.text = HtmlText.stripTags(sanitizedBody);
     chapterText.title = chapterTitle.length > 0 ? chapterTitle : '第 ' + (i + 1) + ' 章';
     chapterText.level = tocEntry !== undefined ? tocEntry.level : fallbackLevel;
     if (tocEntry !== undefined) {

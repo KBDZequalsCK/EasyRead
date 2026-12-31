@@ -281,6 +281,125 @@
       }
     },
     {
+      "description": "CBZ payload in the middle of a 24 page comic",
+      "op": "payload",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 24,
+        "progress": 0.5
+      },
+      "expect": {
+        "payload": {
+          "percent": 54.166666666666664,
+          "readPage": 12,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "CBZ payload at the very first page reports readPage 0",
+      "op": "payload",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 24,
+        "progress": 0
+      },
+      "expect": {
+        "payload": {
+          "percent": 4.166666666666666,
+          "readPage": 0,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "CBZ payload at the last page",
+      "op": "payload",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 24,
+        "progress": 1
+      },
+      "expect": {
+        "payload": {
+          "percent": 100,
+          "readPage": 23,
+          "readChapter": 0,
+          "readText": ""
+        }
+      }
+    },
+    {
+      "description": "CBZ payload is null when pageCount is one",
+      "op": "payload",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 1,
+        "progress": 0.5
+      },
+      "expect": {
+        "payload": null
+      }
+    },
+    {
+      "description": "CBZ remote uses readPage over percent",
+      "op": "remote",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 12,
+        "percent": 90,
+        "readPage": 5
+      },
+      "expect": {
+        "fraction": 0.45454545454545453
+      }
+    },
+    {
+      "description": "CBZ remote treats readPage 0 as a real position",
+      "op": "remote",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 10,
+        "percent": 80,
+        "readPage": 0
+      },
+      "expect": {
+        "fraction": 0
+      }
+    },
+    {
+      "description": "CBZ remote falls back to percent when readPage is absent",
+      "op": "remote",
+      "input": {
+        "format": "CBZ",
+        "pageCount": 10,
+        "percent": 42,
+        "readPage": null
+      },
+      "expect": {
+        "fraction": 0.42
+      }
+    },
+    {
+      "description": "Markdown text payload uses chapter-weighted percent",
+      "op": "payload",
+      "input": {
+        "format": "MD",
+        "progress": 0.3,
+        "model": "threeChapters"
+      },
+      "expect": {
+        "payload": {
+          "percent": 20.138888888888886,
+          "readPage": 87,
+          "readChapter": 0,
+          "readText": "。山风拂过松林，雾气缓缓"
+        }
+      }
+    },
+    {
       "description": "text payload is chapter-weighted, not a character ratio",
       "op": "payload",
       "input": {

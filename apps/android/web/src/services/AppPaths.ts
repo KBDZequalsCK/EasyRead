@@ -58,4 +58,8 @@ export class AppPaths {
   static pdfCache(): string {
     return AppPaths.cacheRoot() + '/Pdf';
   }
+
+  static modelsCache(): string {
+    return AppPaths.cacheRoot() + '/Models';
+  }
 }

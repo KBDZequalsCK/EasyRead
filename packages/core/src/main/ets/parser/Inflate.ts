@@ -135,9 +135,14 @@ function fixedTables(): Huffman[] {
 }
 
 /** Raw DEFLATE (RFC 1951), the compression method used inside ZIP entries. */
-export function inflateRaw(input: Uint8Array): Uint8Array {
+export function inflateRaw(input: Uint8Array, maxOutputBytes: number = 256 * 1024 * 1024): Uint8Array {
+  if (!isFinite(maxOutputBytes) || maxOutputBytes < 0) {
+    throw new Error('inflate: invalid maxOutputBytes');
+  }
+  const limit = Math.floor(maxOutputBytes);
   const reader = new BitReader(input);
-  const output = new ByteBuffer(Math.max(65536, input.length * 3));
+  const initialCapacity = Math.min(limit, Math.max(65536, input.length * 3));
+  const output = new ByteBuffer(initialCapacity, limit);
 
   let finalBlock = false;
   while (!finalBlock) {
@@ -152,10 +157,13 @@ export function inflateRaw(input: Uint8Array): Uint8Array {
       if (((length ^ 0xFFFF) & 0xFFFF) !== complement) {
         throw new Error('inflate: invalid stored block length');
       }
+      if (length > limit - output.size) {
+        throw new Error('inflate: output exceeds maxOutputBytes limit (' + limit + ')');
+      }
       output.pushBytes(reader.readBytes(length));
     } else if (blockType === 1) {
       const tables = fixedTables();
-      inflateBlock(reader, output, tables[0], tables[1]);
+      inflateBlock(reader, output, tables[0], tables[1], limit);
     } else if (blockType === 2) {
       const literalCount = reader.readBits(5) + 257;
       const distanceCount = reader.readBits(5) + 1;
@@ -198,7 +206,7 @@ export function inflateRaw(input: Uint8Array): Uint8Array {
       }
       const literalLengths = lengths.subarray(0, literalCount);
       const distanceLengths = lengths.subarray(literalCount);
-      inflateBlock(reader, output, new Huffman(literalLengths), new Huffman(distanceLengths));
+      inflateBlock(reader, output, new Huffman(literalLengths), new Huffman(distanceLengths), limit);
     } else {
       throw new Error('inflate: invalid block type');
     }
@@ -206,10 +214,14 @@ export function inflateRaw(input: Uint8Array): Uint8Array {
   return output.toUint8Array();
 }
 
-function inflateBlock(reader: BitReader, output: ByteBuffer, literals: Huffman, distances: Huffman): void {
+function inflateBlock(reader: BitReader, output: ByteBuffer, literals: Huffman, distances: Huffman,
+  maxOutputBytes: number): void {
   while (true) {
     const symbol = literals.decode(reader);
     if (symbol < 256) {
+      if (output.size >= maxOutputBytes) {
+        throw new Error('inflate: output exceeds maxOutputBytes limit (' + maxOutputBytes + ')');
+      }
       output.push(symbol);
       continue;
     }
@@ -236,6 +248,9 @@ function inflateBlock(reader: BitReader, output: ByteBuffer, literals: Huffman, 
     }
     if (distance > output.size) {
       throw new Error('inflate: distance exceeds output');
+    }
+    if (length > maxOutputBytes - output.size) {
+      throw new Error('inflate: output exceeds maxOutputBytes limit (' + maxOutputBytes + ')');
     }
     for (let i = 0; i < length; i++) {
       output.push(output.byteAtFromEnd(distance));

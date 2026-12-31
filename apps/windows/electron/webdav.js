@@ -184,13 +184,118 @@ function sha256File(filePath) {
   });
 }
 
+const SNAPSHOT_NAME_RE = /^\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$/;
+const SNAPSHOT_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+
 function snapshotStamp(date = new Date()) {
   const pad = (value, width) => String(value).padStart(width, '0');
   return (
-    `${date.getFullYear()}${pad(date.getMonth() + 1, 2)}${pad(date.getDate(), 2)}-` +
-    `${pad(date.getHours(), 2)}${pad(date.getMinutes(), 2)}${pad(date.getSeconds(), 2)}-` +
-    `${pad(date.getMilliseconds(), 3)}-${crypto.randomBytes(3).toString('hex')}`
+    `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1, 2)}${pad(date.getUTCDate(), 2)}-` +
+    `${pad(date.getUTCHours(), 2)}${pad(date.getUTCMinutes(), 2)}${pad(date.getUTCSeconds(), 2)}-` +
+    `${pad(date.getUTCMilliseconds(), 3)}-${crypto.randomBytes(3).toString('hex')}`
   );
+}
+
+/** Parse a snapshot directory stamp's date-time part strictly as UTC. */
+function snapshotTimeFromName(name) {
+  const match = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})(?:-[0-9a-fA-F]+)?$/.exec(String(name || ''));
+  if (!match) return NaN;
+  const [year, month, day, hour, minute, second, ms] = match.slice(1).map(Number);
+  const time = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  const d = new Date(time);
+  if (
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== month - 1 ||
+    d.getUTCDate() !== day ||
+    d.getUTCHours() !== hour ||
+    d.getUTCMinutes() !== minute ||
+    d.getUTCSeconds() !== second ||
+    d.getUTCMilliseconds() !== ms
+  ) {
+    return NaN;
+  }
+  if (time <= 0 || year < 1970) return NaN;
+  return time;
+}
+
+/**
+ * Pure selection of snapshot directory names that are safe to prune:
+ * strict stamp names only (never `..`, nested paths or objects/), not in the
+ * protected set, and at least `maxAgeMs` old measured from UTC stamp time.
+ */
+function selectSnapshotDirsToPrune(listed, protectedSet, now = Date.now(), maxAgeMs = SNAPSHOT_MAX_AGE_MS) {
+  const protectedNames =
+    protectedSet instanceof Set
+      ? protectedSet
+      : new Set(Array.isArray(protectedSet) ? protectedSet : []);
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+  const ageLimit = Number(maxAgeMs);
+  const result = new Set();
+  if (!Number.isFinite(nowMs) || !Number.isFinite(ageLimit) || ageLimit < 0) return [];
+
+  for (const name of Array.isArray(listed) ? listed : []) {
+    if (typeof name !== 'string' || !SNAPSHOT_NAME_RE.test(name) || !Number.isFinite(snapshotTimeFromName(name))) continue;
+    if (protectedNames.has(name)) continue;
+    const stampTime = snapshotTimeFromName(name);
+    if (!Number.isFinite(stampTime)) continue;
+    if (nowMs - stampTime >= ageLimit) result.add(name);
+  }
+  return [...result].sort();
+}
+
+/** Extract one-level snapshot child directory names from PROPFIND items. */
+function snapshotChildNames(items) {
+  const names = new Set();
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || item.isCollection === false) continue;
+    const raw = typeof item === 'string' ? item : String(item.href || item.name || '');
+    if (!raw) continue;
+    let clean = raw.split(/[?#]/)[0].replace(/\/+$/, '');
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(clean)) {
+      try {
+        clean = new URL(clean).pathname.replace(/\/+$/, '');
+      } catch {
+        continue;
+      }
+    }
+    const segments = clean.split('/').filter(Boolean);
+    if (!segments.length) continue;
+    if (segments.length === 1) {
+      if (!raw.includes('/') && SNAPSHOT_NAME_RE.test(segments[0]) && Number.isFinite(snapshotTimeFromName(segments[0]))) names.add(segments[0]);
+      continue;
+    }
+    const name = segments[segments.length - 1];
+    if (segments[segments.length - 2] === 'snapshots' && SNAPSHOT_NAME_RE.test(name) && Number.isFinite(snapshotTimeFromName(name))) names.add(name);
+  }
+  return [...names];
+}
+
+async function listSnapshotCollection(client, relative) {
+  if (typeof client.list === 'function') return client.list(relative);
+  return client.propfind(relative, '1');
+}
+
+/**
+ * Best-effort GC of unreferenced snapshot directories older than maxAgeMs.
+ * Referenced directories (manifest.snapshots / snapshotRoot / current stamp)
+ * are protected regardless of age; recent orphans are left for a later run.
+ */
+async function cleanupOldSnapshots(client, protectedNames, options = {}) {
+  const now = options.now !== undefined ? options.now : Date.now();
+  const maxAgeMs = options.maxAgeMs !== undefined ? options.maxAgeMs : SNAPSHOT_MAX_AGE_MS;
+  const items = await listSnapshotCollection(client, 'snapshots');
+  const names = snapshotChildNames(items);
+  const targets = selectSnapshotDirsToPrune(names, protectedNames, now, maxAgeMs);
+  if (typeof client.deleteSnapshotCollection !== 'function') return [];
+  const deleted = [];
+  for (const name of targets) {
+    try {
+      if (await client.deleteSnapshotCollection(`snapshots/${name}/`)) deleted.push(name);
+    } catch {
+      /* one undeletable snapshot never blocks the rest or the sync */
+    }
+  }
+  return deleted;
 }
 
 function accountKey(settings) {
@@ -305,13 +410,31 @@ async function test(settingsOverride) {
   }
 }
 
-async function readSnapshotAt(client, dataPath) {
+function verifySnapshotDigest(payload, manifest, dataPath) {
+  if (!manifest || typeof manifest !== 'object') return;
+  const expectedSha = typeof manifest.dataSha256 === 'string' ? manifest.dataSha256.trim().toLowerCase() : '';
+  const hasSize = manifest.dataSize !== undefined && manifest.dataSize !== null && manifest.dataSize !== '';
+  if (!expectedSha && !hasSize) return;
+  const actual = payloadDigest(payload);
+  if (expectedSha && actual.sha256 !== expectedSha) {
+    throw new Error(`云端快照内容校验失败（SHA-256 不匹配）：${dataPath}`);
+  }
+  if (hasSize && Number(manifest.dataSize) !== actual.size) {
+    throw new Error(`云端快照大小校验失败：${dataPath}`);
+  }
+}
+
+async function readSnapshotAt(client, dataPath, expectedManifest) {
   const resource = await client.getJSONResource(dataPath);
   if (!resource.value) {
     const error = new Error(`云端快照不存在：${dataPath}`);
     error.status = 404;
     throw error;
   }
+  if (typeof resource.value !== 'object' || Array.isArray(resource.value)) {
+    throw new Error(`云端快照正文结构无效：${dataPath}`);
+  }
+  if (expectedManifest) verifySnapshotDigest(resource.value, expectedManifest, dataPath);
   return { payload: resource.value, dataPath, etag: resource.etag };
 }
 
@@ -322,18 +445,37 @@ async function loadRemoteSnapshot(client) {
   if (manifest !== null && (typeof manifest !== 'object' || Array.isArray(manifest))) {
     throw new Error('云端 manifest.json 结构无效');
   }
-  let dataPath = manifest && manifest.dataPath;
+  const dataPath = manifest && typeof manifest.dataPath === 'string' ? manifest.dataPath : '';
   if (!dataPath) {
-    const items = await client.list('snapshots');
-    const dirs = items
-      .filter((item) => item.isCollection)
-      .map((item) => item.href.replace(/\/$/, '').split('/').pop())
-      .filter((name) => /^\d{8}-\d{6}-\d{3}(?:-[a-f0-9]+)?$/.test(name))
-      .sort();
-    if (dirs.length) dataPath = `snapshots/${dirs[dirs.length - 1]}/readerzen.json`;
+    // No dataPath in manifest: pick by snapshot payload createdAt, never by
+    // directory-name sort order (UTC stamp names can disagree with createdAt).
+    const items = await listSnapshotCollection(client, 'snapshots');
+    const names = snapshotChildNames(items);
+    let best = null;
+    for (const name of names) {
+      const candidatePath = `snapshots/${name}/readerzen.json`;
+      let candidate;
+      try {
+        candidate = await readSnapshotAt(client, candidatePath);
+      } catch (error) {
+        if (error && error.status === 404) continue;
+        throw error;
+      }
+      const createdAt = Number(candidate.payload.createdAt) || 0;
+      if (!best || createdAt > best.createdAt) {
+        best = { createdAt, snapshot: candidate };
+      }
+    }
+    if (!best) return { payload: null, manifest: manifest || null, manifestEtag: resource.etag, dataPath: '' };
+    return {
+      payload: best.snapshot.payload,
+      manifest: manifest || null,
+      manifestEtag: resource.etag,
+      dataPath: best.snapshot.dataPath,
+      dataEtag: best.snapshot.etag,
+    };
   }
-  if (!dataPath) return { payload: null, manifest: manifest || null, manifestEtag: resource.etag, dataPath: '' };
-  const snapshot = await readSnapshotAt(client, dataPath);
+  const snapshot = await readSnapshotAt(client, dataPath, manifest && manifest.dataPath === dataPath ? manifest : null);
   return {
     payload: snapshot.payload,
     manifest: manifest || null,
@@ -482,7 +624,7 @@ async function remoteLocalFractionFor(book, entry) {
   const percent = positionRules.zenPercent(entry);
   if (percent < 0) return 0;
   let model = null;
-  if (format !== 'PDF' && percent > 0 && percent < 100 && book && book.path) {
+  if (format !== 'PDF' && format !== 'CBZ' && percent > 0 && percent < 100 && book && book.path) {
     model = await textModelFor(book);
   }
   return positionRules.remotePosition(format, pageCountOf(book), entry, percent, model);
@@ -492,7 +634,7 @@ async function remoteLocalFractionFor(book, entry) {
 async function localPushPositionFor(book) {
   const format = String(book.format || '').toUpperCase();
   const local = localCharFraction(book);
-  const model = format === 'PDF' ? null : await textModelFor(book);
+  const model = format === 'PDF' || format === 'CBZ' ? null : await textModelFor(book);
   const locatorText = book.positionSource === 'local' && typeof book.anchorText === 'string' ? book.anchorText : '';
   const locatorProgress = typeof book.textProgress === 'number' && Number.isFinite(book.textProgress)
     ? book.textProgress
@@ -514,7 +656,7 @@ async function localPushPositionFor(book) {
 function writePositionToEntry(entry, posInfo, now, id) {
   if (posInfo.payload !== null) {
     entry.progress = positionRules.percentString(posInfo.payload.percent);
-    if (posInfo.format === 'PDF') {
+    if (posInfo.format === 'PDF' || posInfo.format === 'CBZ') {
       entry.readPage = posInfo.payload.readPage;
     } else {
       entry.readChapter = posInfo.payload.readChapter;
@@ -1512,6 +1654,27 @@ async function publish(client, files, previousDataPath, options = {}) {
         throw new Error('云端 manifest 缺少 ETag，无法安全发布；请使用支持条件请求的 WebDAV 服务');
       }
       await client.put('manifest.json', Buffer.from(written.manifestText, 'utf8'), conditions);
+      // Best-effort snapshot GC after the new manifest is durable. Protect
+      // everything referenced by the committed manifest and only prune
+      // unreferenced directories at least 7 days old.
+      try {
+        const protectedNames = new Set([written.stamp]);
+        const committed = JSON.parse(written.manifestText);
+        const roots = [];
+        if (committed && typeof committed.snapshotRoot === 'string') roots.push(committed.snapshotRoot);
+        if (committed && Array.isArray(committed.snapshots)) {
+          for (const entry of committed.snapshots) {
+            if (entry && typeof entry.snapshotRoot === 'string') roots.push(entry.snapshotRoot);
+          }
+        }
+        for (const rootPath of roots) {
+          const name = rootPath.replace(/\/+$/, '').split('/').pop();
+          if (name) protectedNames.add(name);
+        }
+        await cleanupOldSnapshots(client, protectedNames);
+      } catch {
+        /* GC failure must never fail an already-committed publish */
+      }
       return written.stamp;
     } catch (error) {
       if (!isPreconditionFailed(error) || attempt === MAX_PUBLISH_ATTEMPTS - 1) throw error;
@@ -1718,17 +1881,26 @@ function removeBook(id) {
 }
 
 module.exports = {
+  snapshotTimeFromName,
   init,
   test,
   save,
   sync,
   publicSettings,
   removeBook,
+  snapshotStamp,
+  selectSnapshotDirsToPrune,
+  cleanupOldSnapshots,
   _test: {
     matchLocalBook,
     applyCloudPosition,
     loadRemoteSnapshot,
+    readSnapshotAt,
     publish,
+    snapshotStamp,
+    selectSnapshotDirsToPrune,
+    cleanupOldSnapshots,
+    snapshotChildNames,
     rebaseEntries,
     entryObjectPath,
     entrySha256,
