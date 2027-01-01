@@ -113,8 +113,12 @@ final class LibraryFileStore {
         }
         guard !suppressAutoSave else { return }
 
-        let newData = try JSONEncoder().encode(books)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let newData = try encoder.encode(books)
         if let existingData = try? Data(contentsOf: fileURL), !existingData.isEmpty {
+            // Identical content needs neither a write nor a backup rotation.
+            guard existingData != newData else { return }
             // Rotate previous bytes into .bak atomically before replacing main.
             try? existingData.write(to: backupURL, options: .atomic)
         }
