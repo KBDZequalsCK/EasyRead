@@ -91,32 +91,22 @@ function sha256(buffer) {
 }
 
 /**
- * Every source file below packages/core, with its content digest.
+ * The files that actually feed the core bundle: `Index.ts` and `src/**`.
  *
- * The hash covers the whole source tree and not only `Index.ts`: a change in
- * `packages/core/src/**` that leaves the entry point alone changes the
- * bundle, and the old fingerprint did not notice it.
- *
- * Build artifacts and installed dependencies are not part of the source tree:
- * `build/`, `dist/`, `coverage/` and `node_modules/` are ignored by git, and
- * they change whenever somebody builds the kernel.
+ * Only these files participate: ignored local artifacts (`BuildProfile.ets`,
+ * `build/`, `node_modules/`) do not exist on a clean CI checkout, and edits to
+ * tests or README do not change `core.js`. Hashing them caused clean-checkout
+ * drift failures in CI.
  */
 function collectCoreSourceFiles(root) {
-  const ignored = new Set(['node_modules', 'build', 'dist', 'coverage']);
-  const files = [];
+  const files = ['Index.ts'];
   const walk = (dir, prefix) => {
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-      return;
-    }
+    const entries = fs.readdirSync(dir, { withFileTypes: true })
+      .slice()
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
-      const name = entry.name;
-      if (name.startsWith('.')) continue;
-      if (ignored.has(name)) continue;
-      const full = path.join(dir, name);
-      const relative = prefix ? prefix + '/' + name : name;
+      const full = path.join(dir, entry.name);
+      const relative = prefix + '/' + entry.name;
       if (entry.isDirectory()) {
         walk(full, relative);
       } else if (entry.isFile()) {
@@ -124,7 +114,7 @@ function collectCoreSourceFiles(root) {
       }
     }
   };
-  walk(root, '');
+  walk(path.join(root, 'src'), 'src');
   files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return files;
 }

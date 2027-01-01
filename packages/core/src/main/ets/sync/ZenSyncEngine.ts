@@ -1580,7 +1580,11 @@ export class ZenSyncEngine {
   }
 
   private isCloudCachePath(path: string): boolean {
-    return path.indexOf(this.host.cloudBooksDir() + '/') === 0;
+    // Normalize separators and trailing slashes: Windows hosts return paths
+    // with backslashes while this engine joins suffixes with forward slashes.
+    const dir = this.host.cloudBooksDir().split('\\').join('/').replace(/\/+$/, '');
+    const target = path.split('\\').join('/');
+    return dir.length > 0 && target.indexOf(dir + '/') === 0;
   }
 
   /**

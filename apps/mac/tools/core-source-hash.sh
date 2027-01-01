@@ -16,26 +16,16 @@
 #
 # Sourced by build.sh, so the functions are used directly there.
 
-# Every source file below the kernel, with its content digest.
+# The files that feed the bundle: Index.ts and src/**, with content digests.
 #
-# Build artifacts and installed dependencies are not part of the source tree:
-# `build/`, `dist/`, `coverage/` and `node_modules/` are ignored by git, and
-# they change whenever somebody builds the kernel.
+# Only files compiled into the bundle are hashed: git-ignored local artifacts
+# (BuildProfile.ets, build/, node_modules/) and docs/tests do not exist or do
+# not affect core.js on a clean CI checkout, so they must not move the hash.
 core_source_entries() {
   local core_dir="$1"
   (
     cd "$core_dir" || exit 1
-    find . -type f \
-      -not -path "*/node_modules/*" \
-      -not -path "*/build/*" \
-      -not -path "*/dist/*" \
-      -not -path "*/coverage/*" \
-      -not -name "node_modules" \
-      -not -name "build" \
-      -not -name "dist" \
-      -not -name "coverage" \
-      -not -name ".*" \
-      | sed 's|^\./||' \
+    { print -r -- "Index.ts"; find ./src -type f -not -name ".*" | sed 's|^\./||'; } \
       | LC_ALL=C sort \
       | while IFS= read -r rel; do
           printf '%s %s\n' "$rel" "$(shasum -a 256 "$rel" | cut -d' ' -f1)"

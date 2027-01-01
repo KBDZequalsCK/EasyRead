@@ -670,13 +670,21 @@ struct JSCBridgeTest {
 
             // The main thread stays responsive while the background call runs.
             var spins = 0
+            var maxLoopGap: TimeInterval = 0
+            var lastTick = Date()
             let responsivenessStart = Date()
             while Date().timeIntervalSince(responsivenessStart) < 0.3 {
                 if finished.wait(timeout: .now()) != .timedOut { break }
+                let nowTick = Date()
+                maxLoopGap = max(maxLoopGap, nowTick.timeIntervalSince(lastTick))
+                lastTick = nowTick
                 spins += 1
                 Thread.sleep(forTimeInterval: 0.0005)
             }
-            check("后台线程调用时主线程没有被卡住", spins > 100, "主线程自旋 \(spins) 次")
+            // A blocked main thread shows a single ~300ms pause; OS sleep granularity
+            // on loaded CI runners only stretches individual short sleeps slightly.
+            check("后台线程调用时主线程没有被卡住", maxLoopGap < 0.05,
+                  "循环 \(spins) 次，最大间隔 \(Int(maxLoopGap * 1000)) ms")
 
             if finished.wait(timeout: .now()) == .timedOut {
                 finished.wait()

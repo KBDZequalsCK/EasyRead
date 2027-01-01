@@ -14021,7 +14021,9 @@ var ZenSyncEngine = class _ZenSyncEngine {
     return primary;
   }
   isCloudCachePath(path) {
-    return path.indexOf(this.host.cloudBooksDir() + "/") === 0;
+    const dir = this.host.cloudBooksDir().split("\\").join("/").replace(/\/+$/, "");
+    const target = path.split("\\").join("/");
+    return dir.length > 0 && target.indexOf(dir + "/") === 0;
   }
   /**
    * The index of the cloud entry this book matches.
