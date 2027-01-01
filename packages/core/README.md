@@ -23,6 +23,10 @@ packages/core/
                                   #   HtmlSanitizer（白名单 HTML/CSS 消毒）、ZenJson（严格解析 + 规范序列化）、
                                   #   Bytes（WHATWG UTF-8 解码与编码降级标记）、HtmlText、BookTypes、
                                   #   ParserVersion（CORE_PARSER_VERSION，渲染/模型缓存键的一部分）
+    reader/                       # 阅读器脚本与 HTML 文档外壳唯一来源：
+                                  #   ReaderScriptBundle.ts（Harmony/Android）、MacPagerScript.ts（macOS）、
+                                  #   WindowsPagerScript.ts（Windows）、ReaderDocumentShell.ts（wrapReaderHtml / CSP）
+    storage/                      # LibraryRecovery.ts（书库 JSON 损坏恢复纯规则）
     sync/
       WebDavUrl.ts                # 服务器地址归一化、两个根（accountUrl / rootUrl）的规则
       WebDavClient.ts             # WebDAV 协议客户端 + WebDavTransport 接口（超时/重试退避/ETag 透传、
@@ -75,7 +79,7 @@ npm test                 # 跑 tests/ 下全部 *.test.mjs
 npm test -- parsers      # 可选：按文件名子串过滤套件（可传多个过滤词）
 ```
 
-## 两端怎么接入
+## 四端怎么接入
 
 **HarmonyOS**：本地 HAR 模块，模块名 `easyread_core`。
 
@@ -93,6 +97,20 @@ npm test -- parsers      # 可选：按文件名子串过滤套件（可传多�
   映射到 `packages/core/Index.ts`。
 - `apps/android/web/tsconfig.json` 的 `paths` 做了同样的映射。
 
+**Windows**：esbuild 打成 CommonJS，在 Electron 主进程 `require`。
+
+- `node apps/windows/tools/build-shared-core.mjs` 生成 `apps/windows/electron/shared-core.cjs`
+  （已提交进仓库，`--check` 做漂移检查；`npm test` / `npm run pack` / `npm run dist` 会自动重打）。
+- 生产同步/解析/阅读器脚本都通过 `shared-core.cjs` 调用；平台壳是 `electron/core-sync-host.js`（`SyncHost`）、
+  `electron/core-transport.js`（`WebDavTransport`）、`electron/books.js` 与 `electron/text-model-core.js`。
+
+**macOS**：esbuild 打成 IIFE 包，由系统 JavaScriptCore 执行。
+
+- `node apps/mac/tools/build-core-bundle.mjs` 生成并提交到 `apps/mac/Contents/Resources/shared-core/`
+  （`core.js`、`bridge.js`、`polyfills.js`、`manifest.json`，`--check` 做漂移检查）。
+- Swift 底座是 `SharedCoreRuntime.swift`，同步桥 `SharedCoreSyncBridge.swift`、解析桥 `SharedCoreParserBridge.swift`、
+  位置与阅读文档薄桥 `ReaderCoreBridge.swift`（`CorePositionBridge` / `ReaderDocumentBuilder`）。
+
 ## 往这里加代码的规则
 
 1. **不能 import 任何平台的包**（`@kit.*`、应用私有模块、Node 内置模块、`window`）。
@@ -109,8 +127,8 @@ npm test -- parsers      # 可选：按文件名子串过滤套件（可传多�
 
 ## 平台壳怎么复用这些纯规则
 
-两端的 `ZenSyncService` 里不写第二份匹配/进度换算/JSON 字段逻辑，而是**薄委托**调用
-`SyncRules` / `ZenSyncEngine`。涉及本机状态的参数（PDF 或 CBZ 页数、文本模型、书架上显示的云端
+HarmonyOS 与 Android 的 `ZenSyncService`（macOS 的 `ZenReaderSync`、Windows 的 `webdav.js` 同理）不写第二份
+进度换算/JSON 字段/同步编排逻辑，而是**薄委托**调用 `SyncRules` / `ZenSyncEngine`。涉及本机状态的参数（PDF 或 CBZ 页数、文本模型、书架上显示的云端
 百分比、持久化的 `objectID`）由调用方从本端 `BookService` / `LibraryBook` 取来传进去——core 从不
 直接调用平台服务。取消同步调用 `engine.cancel()`（以及平台 transport 的 `cancel()`）。
 
@@ -123,7 +141,7 @@ npm test -- parsers      # 可选：按文件名子串过滤套件（可传多�
   返回漫画总页数）、文件大小/存在性与目录路径、原生文件哈希（平台侧已做分块流式/LRU 缓存）、
   设置读写、`yieldUi()`（让出事件循环）。
 
-## 两端已知差异
+## HarmonyOS 与 Android 已知差异
 
 - `objectID`：Harmony 与 Android 都把 `objectID` 持久化在 `LibraryBook.objectID` 上（core 引擎
   经 `SyncHost.objectIdOf/setObjectIdOf` 读写），重启后墓碑匹配一致。

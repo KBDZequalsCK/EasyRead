@@ -11,16 +11,17 @@ EasyRead 是一款本地电子书阅读器，支持 macOS、Windows、HarmonyOS 
 | macOS | Swift / AppKit 原生 | [`apps/mac`](apps/mac) |
 | Windows | Electron | [`apps/windows`](apps/windows) |
 | HarmonyOS | ArkTS / ArkUI 原生 | [`apps/harmony`](apps/harmony) |
-| Android | Java WebView 壳 + TypeScript 阅读内核 | [`apps/android`](apps/android) |
+| Android | WebView 壳（Java/Kotlin）+ Web 前端（TypeScript） | [`apps/android`](apps/android) |
 
 共享的有三样东西：
 
-1. **客户端内核** [`packages/core`](packages/core) —— 解析器（EPUB / TXT / MOBI /
-   FB2 / CBZ / RTF / DOCX / MD）、`ZenJson` 编解码器、**WebDAV 协议客户端**、**同步引擎**
-   （墓碑与删除传播、进度冲突规则、下载/上传与快照/manifest 发布）。HarmonyOS 与 Android
-   直接引用**同一份源码**，用同一个包名 `easyread_core` 导入；Windows 把同一份源码编译成
-   CommonJS 包在 Electron 主进程里运行。各端只保留网络传输适配器
-   和本地服务适配器（书库、书签、设置、文件）。
+1. **客户端内核** [`packages/core`](packages/core) —— 非 PDF/CBZ 书籍解析器（EPUB / TXT / MOBI / AZW / AZW3 /
+   FB2 / RTF / DOCX / MD，另有 CBZ 元信息与页数解析）、HTML 白名单消毒 `HtmlSanitizer` 与文档外壳 `wrapReaderHtml`、
+   四端阅读器脚本源码（`ReaderScriptBundle` / `MacPagerScript` / `WindowsPagerScript`）、`ZenJson` 编解码器、
+   **WebDAV 协议客户端**与**同步引擎**（墓碑与删除传播、进度冲突规则、下载/上传与快照/manifest 发布）。HarmonyOS 与 Android
+   直接以包名 `easyread_core` 导入**同一份 TS 源码**；Windows 用 esbuild 把同一份源码打成 CommonJS
+   （`electron/shared-core.cjs`）在 Electron 主进程运行；macOS 打成 IIFE 包由系统 JavaScriptCore 运行。
+   各端只保留网络传输适配器（`WebDavTransport`）、本地能力适配器（`SyncHost`：书库、页数/文本模型、文件）与原生 UI 壳。
 2. **协议规范** [`packages/spec/PROTOCOL.md`](packages/spec/PROTOCOL.md) ——
    云端 WebDAV 目录结构、快照格式、校验和算法与删除语义的唯一权威定义。
 3. **黄金测试向量** [`packages/spec/fixtures/`](packages/spec/fixtures) ——
@@ -28,7 +29,7 @@ EasyRead 是一款本地电子书阅读器，支持 macOS、Windows、HarmonyOS 
 
 ## 哪些共用代码，哪些不共用
 
-能共用的部分已经共用：**解析层**、**WebDAV 协议客户端**、**同步引擎**、以及**协议规范与测试向量**。
+能共用的部分已经共用：**解析与消毒层（非 PDF/CBZ 主渲染）**、**WebDAV 协议客户端**、**同步引擎**、**四端阅读器脚本与阅读文档外壳源码**、以及**协议规范与测试向量**。
 这部分逻辑与 UI 无关，是各端最容易写歪的地方（解析结果、进度换算、JSON 序列化、
 快照结构、云端目录规则）。
 
@@ -77,22 +78,27 @@ core，网络请求通过 `WebDavTransport` 接口交给各端——HarmonyOS �
   - 同步走 `SharedCoreSyncBridge.swift`（JS 侧 `SyncHost` + `WebDavTransport` 适配器 + core `ZenSyncEngine` / `deleteCloudBook` /
     `cleanupOrphanBlobs`），由 `ZenReaderSync` 薄封装映射回原有类型；所有 `LibraryStore` 书架读写仍在主线程按
     「先导入 → 再更新进度 → 后移除」执行，密码只从钥匙串取出后瞬时传入 JSC 内存、绝不落盘；
-  - 非 PDF 文本/书籍格式（EPUB / MOBI / AZW / AZW3 / TXT / Markdown / FB2 / RTF / DOCX）的解析走
-    `SharedCoreParserBridge.swift`（core 解析器 + `assets` 落盘 + `ReaderHtmlSanitizer` 白名单/nonce CSP 外壳），
-    目录直接使用 core 返回的 `chapters`（随阅读缓存持久化为 `chapters.json`，锚点与 HTML 同源）；**PDF 继续用原生 PDFKit**、
+  - 非 PDF/CBZ 文本与书籍格式（EPUB / MOBI / AZW / AZW3 / TXT / Markdown / FB2 / RTF / DOCX）的解析走
+    `SharedCoreParserBridge.swift`（core 解析器 + `assets` 落盘，正文与文档经 core `HtmlSanitizer` + `wrapReaderHtml`
+    消毒包装并加 nonce CSP，由 `ReaderDocumentBuilder` 薄桥组装），目录直接使用 core 返回的 `chapters`
+    （随阅读缓存持久化为 `chapters.json`，锚点与 HTML 同源）；**PDF 继续用原生 PDFKit**、
     **CBZ 继续用原生漫画阅读器**，iCloud 目录形式的 EPUB 会先打包成 ZIP 再交给 core。
 
 四端共用同一份解析器、WebDAV 协议客户端与同步引擎，界面与壳各自原生/原生 Web 实现。各端的共同约束如下：
 
-- **共享的是「内核」，不包括「阅读器」**：`packages/core` 的 `ReaderScriptBundle.ts`（分页/滚动阅读脚本）只被
-  HarmonyOS 与 Android 使用。**macOS 的阅读器脚本是独立实现**（`apps/mac/Sources/EasyRead/ReaderPagerScript.swift`，
-  Swift 里内嵌的一份 JS），**Windows 的解析器与阅读器也仍是自有实现**（`apps/windows/electron/formats/*` 与
-  `apps/windows/src/reader/*`，Windows 只在同步侧调用共享内核 `electron/shared-core.cjs`）。
-  因此改 core 的阅读器脚本**不会**影响 macOS 与 Windows；要改这两端的阅读行为，得改它们各自的实现。
-  macOS 的 PDF/CBZ 阅读器（PDFKit / `ComicReaderView`）同样不在 core 里。
-- **纯规则单源**：Windows 的 `electron/position-rules.js` / `tombstone-rules.js` / `deletion-rules.js` 只是薄转发壳，实际实现由
-  `apps/windows/tools/sync-shared-rules.mjs` 从 `packages/spec` 参考实现生成到 `electron/shared-rules/*.cjs`
-  （可直接打进安装包而不跨目录 `require`），`position-rules`、`tombstone-rules` 与 `deletion-rules` 都是这套生成产物。`npm test` 首步 `--check`、CI 漂移检查与随机输入等价测试三重防漂移。
+- **阅读器脚本也已单源在 core**：`packages/core` 导出三份脚本源码——`ReaderScriptBundle.ts`（HarmonyOS / Android 的
+  章节窗口化阅读器，两端 `ReaderScript.ts` 只是传平台开关的薄转发）、`MacPagerScript.ts`（macOS 连续文档分页脚本，
+  经 JSC `buildMacPagerScript` 返回 Swift 注入 WKWebView，原 `ReaderPagerScript.swift` 已删除）与
+  `WindowsPagerScript.ts`（Windows 分页脚本 `WINDOWS_PAGER_SCRIPT`，由 `electron/protocols.js` 在 `/reader/pager.js`
+  直接返回，磁盘上已无 `src/reader/pager.js`）。三者源码集中在 core，但分页交互模型仍按平台各自设计，未合并成同一套算法。
+  原生保留的阅读器部分只有 PDF 渲染（mac PDFKit / Windows pdf.js / Android PdfService）与 CBZ 原生漫画视图/按页流式读取
+  （mac `ComicReaderView` / `ZipArchive`、Android `ComicService` 等）。
+- **纯规则单源与测试参考副本分开**：四端生产路径的进度换算、位置定位、墓碑与删除规则全部在 core（`SyncRules`、
+  `ZenTextLocator`、`DeletionRule`、`TombstoneRule` 等）执行；Windows 生产代码经 `electron/shared-core.cjs` 调用，
+  旧的 `electron/position-rules.js` / `tombstone-rules.js` / `deletion-rules.js` 薄转发壳已删除。`packages/spec/*-rule.mjs`
+  是协议参考实现，`apps/windows/tools/shared-rules/`（由 `node apps/windows/tools/sync-shared-rules.mjs` 生成 `.cjs`
+  及对应 `.js` 入口）只供 `apps/windows/tools/*-test.js` 做参考对照，不被 `electron/` 生产代码引用，也不在
+  `package.json` 的打包 `files` 列表里。`npm test` 首步 `--check`、CI 漂移检查与向量/等价测试三重防漂移。
 - **并发发布一致**：支持 ETag 的 WebDAV 服务端上，四端发布根 `manifest.json` 都用 `If-Match`（根清单 404 时用
   `If-None-Match: *`），收到 HTTP `412` 时做三方 rebase（保留远端新增条目、墓碑 `mergeTombstones` 取并集、删除不被
   进度编辑顶活），且每轮先算 rebase 结果再上传快照正文保证 `dataSha256` 一致，最多尝试 4 次。**四端在服务端无
@@ -144,7 +150,8 @@ cd .. && ./gradlew assembleDebug
   `@JavascriptInterface` keep 规则。正式签名从环境变量 `EASYREAD_KEYSTORE_FILE`、`EASYREAD_STORE_PASSWORD`、
   `EASYREAD_KEY_ALIAS`、`EASYREAD_KEY_PASSWORD` 或 gitignored 的 `keystore.properties` 读取；未提供时
   `./gradlew assembleRelease` 产出未签名的 `app-release-unsigned.apk`，不会提交或内置任何密钥。CI 会同时编译
-  release（验证 R8）与 debug 并上传 debug APK；tag 发布由 Windows/macOS 对应 release workflow 处理。
+  release（验证 R8）与 debug 并上传 debug APK。tag 触发的 GitHub Release 目前只配置在 `macos.yml`（`macos-v*`）与
+  `windows.yml`（`windows-v*`）；`android.yml` 与 `harmony.yml` 只在 push/PR 跑 CI 构建，不自动发 tag Release。
 - **Windows**：Electron `app.isPackaged` 后忽略 `EASYREAD_DEV` 与 `--capture` 任意路径写入；CI 用隔离临时目录的
   `--smoke-test` 对便携产物做真实启动自检。
 
@@ -190,11 +197,12 @@ node scripts/harmony-signing.mjs clean-template   # 恢复干净跟踪模板并�
 
 ### 跑测试
 
-协议向量、解析器、WebDAV 协议、同步规则与同步引擎测试在两端（HarmonyOS、Android）跑的是同一组共享测试；
+协议向量、解析器、WebDAV 协议、同步规则与同步引擎测试在 `packages/core`、HarmonyOS 与 Android 跑的是同一组共享测试
+（macOS 与 Windows 另有针对各自 core 桥接层的向量/JSC 测试）；
 `packages/core`、HarmonyOS、Android 的测试运行器会**自动发现** `packages/core/tests/*.test.mjs` 和本端
 `tests/*.test.mjs`；Windows（`apps/windows/tools/run-tests.mjs`）也会**自动发现** `tools/*-test.js`（已有套件按固定
 顺序跑以免固定端口冲突，新增测试文件无需登记）；macOS（`apps/mac/tests/run-protocol-vectors.sh`）仍是**显式脚本清单**
-（新增测试脚本或 `tests/support/` 参考副本时需同步登记到该脚本）。macOS 侧新增测试时请同步登记到脚本清单：
+（macOS 侧新增测试脚本时需同步登记到该脚本）。
 
 ```sh
 node packages/spec/run-vectors.mjs                                  # spec 参考执行器与契约自检
@@ -233,7 +241,7 @@ JAVA_HOME="$DEVECO/jbr/Contents/Home" DEVECO_SDK_HOME="$DEVECO/sdk" \
 
 | Workflow | 触发路径 | 内容 |
 |---|---|---|
-| `protocol.yml` | `packages/spec/**`、`packages/core/**`、`docs/**`、`packages/design-tokens/**`、两端共享内核打包脚本与产物等 | 参考向量 + 重生成向量防手改 diff 检查 + Windows 共享规则漂移检查 + 隐私四端生成文件一致性检查 + 签名脚本单测 + 设计令牌/Windows `shared-core.cjs`/macOS `shared-core` bundle 漂移检查（在 `packages/core` 下 `npm ci` 取 esbuild） |
+| `protocol.yml` | `packages/spec/**`、`packages/core/**`、`docs/**`、`packages/design-tokens/**`、Windows/macOS 共享内核打包脚本与产物、`apps/windows/tools/shared-rules/**` 等 | 参考向量 + 重生成向量防手改 diff 检查 + Windows 测试对照共享规则漂移检查 + 隐私四端生成文件一致性检查 + 签名脚本单测 + 设计令牌/Windows `shared-core.cjs`/macOS `shared-core` bundle 漂移检查（在 `packages/core` 下 `npm ci` 取 esbuild） |
 | `core.yml` | `packages/core/**`、`packages/spec/**` | 独立 `packages/core` `npm ci && npm test` + 参考向量 |
 | `macos.yml` | `apps/mac/**`、`packages/spec/**`、`packages/core/**`、`packages/design-tokens/**` | 在 `packages/core` 下 `npm ci` 装 esbuild；跑全套向量/策略/安全/JS 索引/隐私测试 + JSC 底座/解析桥/同步桥测试 + universal 构建（无 esbuild 时退回预提交 bundle）+ DMG 打包上传；`macos-v*` tag 触发 Release |
 | `windows.yml` | `apps/windows/**`、`packages/spec/**`、`packages/core/**`、`packages/design-tokens/**` | `npm run check:core` 漂移检查 + `npm test`（含共享向量、UI 与跨源 Electron 测试、开发态冒烟）+ NSIS/便携打包 + 便携 `EasyRead.exe --smoke-test`；`windows-v*` tag Release |
@@ -268,9 +276,9 @@ android-v1.0.0
 
 | 旧仓库的 release | 现在的 tag |
 |---|---|
-| `EasyRead-Mac` v0.9.6 | [`macos-v0.9.6`](releases/tag/macos-v0.9.6) |
-| `EasyRead-Harmony` v1.1.0 | [`harmony-v1.1.0`](releases/tag/harmony-v1.1.0) |
-| `EasyRead-Windows` v1.0.1 | [`windows-v1.0.1`](releases/tag/windows-v1.0.1) |
+| `EasyRead-Mac` v0.9.6 | [`macos-v0.9.6`](https://github.com/KBDZequalsCK/EasyRead/releases/tag/macos-v0.9.6) |
+| `EasyRead-Harmony` v1.1.0 | [`harmony-v1.1.0`](https://github.com/KBDZequalsCK/EasyRead/releases/tag/harmony-v1.1.0) |
+| `EasyRead-Windows` v1.0.1 | [`windows-v1.0.1`](https://github.com/KBDZequalsCK/EasyRead/releases/tag/windows-v1.0.1) |
 
 每个平台的完整来历都能追溯：
 
@@ -312,7 +320,7 @@ EasyRead 的目标形态与 YepMusicPlayer 一致：**一份业务逻辑核心�
   token）；token 只由 `LocalContent` 动态注入主入口并在主 bundle 加载时立即从 `window` 和 DOM 中移除；阅读 iframe 有
   `sandbox` 与 nonce CSP；密码经 Android Keystore AES/GCM 加密存放；文件桥改分块读取；HTTP 拒绝 HTTPS→HTTP 降级与跨源携带
   `Authorization`，有超时/取消与 `onDestroy` 清理。
-- **macOS**：所有格式正文经 `ReaderHtmlSanitizer` 白名单清洗并加 nonce CSP；Keychain 正式签名用受限应用 ACL、仅本地
+- **macOS**：非 PDF/CBZ 正文经 core `HtmlSanitizer` 白名单清洗并由 `ReaderDocumentBuilder`（JSC `__macWrapReaderDocument`）包装加 nonce CSP（PDF 走原生 PDFKit、CBZ 走原生漫画视图）；Keychain 正式签名用受限应用 ACL、仅本地
   ad-hoc 开发用开放 ACL；`library.json` 有 `.bak` 与 `.corrupt-<时间戳>` 备份且损坏时不静默用空书架覆盖。
 - **Windows**：渲染进程 `sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`；书正文在独立的
   `easyread-book://local` origin（preload 对该 origin 不暴露任何 IPC bridge，session-token RPC 校验 `event.origin`、

@@ -1,28 +1,23 @@
-# 新对话开场提示
+# 历史交接提示与变更日志（归档，仅备查）
 
-请继续优化这个 Mac 阅读 App（Apple 芯片与 Intel 芯片都支持）。
+> **注意：本文件是 0.4–0.9.x 时期的历史交接记录归档，不是当前工程指引。**
+> 下面日志中提到的许多 Swift 文件（如 `MarkdownRenderer.swift`、`MOBIParser.swift`、`RTFRenderer.swift`、`FB2Renderer.swift`、`ReaderPagerScript.swift` 等）和 `ebook-convert` 调用链已经删除或迁移到 `packages/core`；旧钥匙串 service、旧进度规则与旧分页脚本描述也已被现行实现取代。
+> **开始新会话请阅读仓库根目录 `AGENTS.md`、`README.md` 与 `apps/mac/README.md`**，不要照抄下方历史路径或历史规则改代码。
 
-项目目录：
-`/Users/kbdz/Documents/EasyRead`
+## 当前有效的 macOS 新会话开场提示（可直接复制）
 
-GitHub 公开仓库：
-`https://github.com/KBDZequalsCK/EasyRead/tree/main/apps/mac`（2026-11-26 由 `EasyRead` 改名而来，旧链接自动跳转）
+请继续优化 EasyRead 的 macOS 客户端（Apple 芯片与 Intel 芯片都支持）。
 
-请先阅读：
+- 仓库根目录（单仓四端）：`/Users/kbdz/Documents/EasyRead`（macOS 代码在 `apps/mac/`，GitHub 仓库 `https://github.com/KBDZequalsCK/EasyRead`）。
+- 请先阅读：根目录 `AGENTS.md`（尤其第 4、5、7 节协议红线与 macOS/本机测试安全红线）、根目录 `README.md`、`apps/mac/README.md`。
+- 共享内核在 `packages/core`（解析、消毒、阅读器脚本、同步协议都已单源）；macOS 生产通过 JavaScriptCore 跑 `apps/mac/Contents/Resources/shared-core/` 里的 bundle，改了 core 必须跑 `node apps/mac/tools/build-core-bundle.mjs` 更新预提交 bundle。`apps/mac/Sources/EasyRead/` 下只保留原生 UI、PDFKit/CBZ 原生壳与 JSC 桥接薄层；`apps/mac/tests/support/*.swift` 只是测试参考副本，不进 App。
+- 当前 App 构建产物：`/Users/kbdz/Documents/EasyRead/apps/mac/outputs/EasyRead.app`。在 `apps/mac/` 下执行 `ARCH=universal ./build.sh` 默认产出 `x86_64 + arm64` 双架构并做 ad-hoc 签名（`./package-dmg.sh` 产出 `outputs/EasyRead-Mac-Universal.dmg`）；同一时间只跑一个构建，中途失败会按 trap 自动清理半成品。
+- 测试入口：在 `apps/mac/` 跑 `./tests/run-protocol-vectors.sh`，或在仓库根跑 `node scripts/verify-all.mjs --only=mac`。
+- 不要删除或覆盖用户的 iCloud 原书文件，不要在自动化测试里启动 `outputs/EasyRead.app` 或使用默认真实书库/缓存目录。
 
-- `README.md`
-- `NEXT_CHAT_PROMPT.md`
-- `Sources/EasyRead/main.swift`
-- `Sources/EasyRead/MarkdownRenderer.swift`
-- `Info.plist`
-- `build.sh`
+## 历史背景与变更日志（以下为归档原文，部分路径与实现已过时）
 
-当前最新 App：
-`/Users/kbdz/Documents/EasyRead/outputs/EasyRead.app`
-
-请先检查现有功能和代码，再根据我后续提出的问题修改源码、重新构建并验证 App 可以启动。默认 `./build.sh` 产出未签名的 Intel `x86_64` 版（在 Apple 芯片上走 Rosetta 2）；`ARCH=arm64 ./build.sh` 或 `ARCH=universal ./build.sh` 可构建 Apple 芯片原生/双架构版本，这两种会做 ad-hoc 签名。不要删除或覆盖我的 iCloud 原书文件。
-
-当前重要背景：
+当前重要背景（历史原文）：
 
 - 这个 App 是面向 macOS 的原生阅读器项目，Apple 芯片（M 系列）与 Intel 芯片的 Mac 都能运行。
 - `~/Library/Application Support/IntelReader/` 和 Bundle Identifier `local.codex.intelreader` 是项目最早期的内部命名，**故意保持不改**：一旦改名，老用户的书架、阅读进度、书签和偏好会全部丢失。它们与 CPU 架构无关，不要再“顺手清理”

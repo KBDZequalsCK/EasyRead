@@ -4,8 +4,9 @@
 
 HarmonyOS 与 Android 直接共用 `packages/core` 的 TypeScript 源码；Windows 在 Electron 主进程运行
 由 esbuild 打出的 `shared-core.cjs`（同一内核）；macOS 通过 JavaScriptCore 运行同一内核的 IIFE 包
-（平台原生薄桥接把结果映射回 `LibraryStore`）。此外 macOS 与 Windows 仍保留纯 Swift/CJS 规则文件
-跑向量对照。**四端都必须跑通同一组黄金向量**——任何一端把协议改歪了，CI 立刻红。
+（平台原生薄桥接把结果映射回 `LibraryStore`）。此外 macOS 与 Windows 在测试目录保留纯 Swift/CJS
+参考副本跑向量对照（`apps/mac/tests/support/*.swift` 与 `apps/windows/tools/shared-rules/`，
+**不进生产包、生产协议逻辑全走 core**）。**四端都必须跑通同一组黄金向量**——任何一端把协议改歪了，CI 立刻红。
 
 ## 内容
 
@@ -23,9 +24,9 @@ HarmonyOS 与 Android 直接共用 `packages/core` 的 TypeScript 源码；Windo
 | `fixtures/snapshot-names.json` | 快照名正则兼容、UTC 时间戳解析与非法日历日期拒绝（§1.1） | 生成（`build-contract-vectors.mjs`） |
 | `fixtures/sync-formats.json` | 四端同步格式扩展名唯一集合（§4.6） | 生成（`build-contract-vectors.mjs`） |
 | `run-vectors.mjs` | 参考执行器（只用 Node 内置能力，自检向量与参考实现一致） | 手写 |
-| `deletion-rule.mjs` | 删除文件规则的参考实现 | 手写 |
-| `position-rule.mjs` | 进度换算规则的参考实现（Windows 据此生成 vendored `.cjs`） | 手写 |
-| `tombstone-rule.mjs` | 墓碑数组规则的参考实现（Windows 据此生成 vendored `.cjs`） | 手写 |
+| `deletion-rule.mjs` | 删除文件规则的参考实现（也用于生成 Windows 测试对照 `.cjs`） | 手写 |
+| `position-rule.mjs` | 进度换算规则的参考实现（据此生成 Windows 测试对照 `.cjs`） | 手写 |
+| `tombstone-rule.mjs` | 墓碑数组规则的参考实现（据此生成 Windows 测试对照 `.cjs`） | 手写 |
 | `snapshot-name-rule.mjs` | 快照目录名规范与 UTC 解析参考实现 | 手写 |
 | `build-vectors.mjs` | 用参考实现重新生成 `position-semantics.json` 与 `tombstone-semantics.json` | 手写（生成器） |
 | `build-contract-vectors.mjs` | 生成 `snapshot-names.json` 与 `sync-formats.json` | 手写（生成器） |
@@ -92,8 +93,9 @@ node scripts/verify-all.mjs --quick --only=spec
 3. 与 `expect` 逐字段比对。
 
 向量里同时存 `inputText`（原始 JSON 文本）和期望的规范形式。
-存原始文本是有原因的：`JSON.stringify(-0)` 会输出 `"0"`，符号就丢了，
-而规范序列化必须区分 `0` 和 `-0`。
+存原始文本是为了固定输入的字节形状（键顺序、空白、数字写法等），避免各端先解析成原生对象再序列化时提前改写输入。
+注意规范序列化本身**不区分** `-0` 与 `0`：按 `PROTOCOL.md` §3.1 规定，负零统一归一化为正零输出 `"0"`
+（`JSON.stringify(-0)` 也是 `"0"`，`fixtures/canonical-payload.json` 里的 `negative zero is normalized to positive zero` 用例钉死了这一点）。
 
 ## 改动协议的正确姿势
 
@@ -105,9 +107,10 @@ node scripts/verify-all.mjs --quick --only=spec
    - `snapshot-names.json` 与 `sync-formats.json` 在 `build-contract-vectors.mjs` 中维护；
    - 统一在 `packages/spec` 下执行 `npm run build`（或在仓库根执行
      `node packages/spec/build-vectors.mjs && node packages/spec/build-contract-vectors.mjs`）；
-   - 若改了 `position-rule.mjs` 或 `tombstone-rule.mjs`，再执行
-     `node apps/windows/tools/sync-shared-rules.mjs` 刷新 Windows 的 vendored `.cjs`
-     （Windows `npm test` 首步 `--check` 与 CI 会拒绝未刷新的副本）；
+   - 若改了 `position-rule.mjs`、`tombstone-rule.mjs` 或 `deletion-rule.mjs`，再执行
+     `node apps/windows/tools/sync-shared-rules.mjs` 刷新 Windows 测试对照副本
+     `apps/windows/tools/shared-rules/*.cjs`（仅供 `tools/*-test.js` 对照，生产走 core；
+     Windows `npm test` 首步 `--check` 与 CI 会拒绝未刷新的副本）；
 4. 让四端测试全绿（所有 core 测试文件都会被本包、Harmony 与 Android 的运行器自动发现）：
    - `node packages/spec/run-vectors.mjs`；
    - `(cd packages/core && npm test)`；

@@ -317,11 +317,11 @@ Android 的解析器保留符号。同一份 JSON 在两端的规范形式因此
 
 各端的现有实现：
 
-| 端 | 实现 |
+| 路径 | 实现 |
 |---|---|
-| macOS | `JSONSerialization.data(withJSONObject:options:[.sortedKeys])` |
-| HarmonyOS / Android | `packages/core` 的 `ZenJson` 模块（`canonical()`） |
-| Windows | `electron/zen-json.js`（CommonJS 实现，跑同一组向量） |
+| 四端生产路径 | 统一走 `packages/core` `ZenJson.ts` 的 `JsonCodec.canonical`（HarmonyOS / Android 直接 import TS；Windows 经 `electron/shared-core.cjs`；macOS 在 JSC 内由 core `WebDavClient` 计算快照摘要与做快照校验） |
+| macOS 测试对照 | `apps/mac/tests/support/CanonicalJSON.swift`（Foundation `.sortedKeys` 参考实现，**仅供 Swift 向量测试**，在 `tests/support/` 下、不进 App） |
+| Windows 测试对照 | `apps/windows/tools/shared-rules/zen-json.js`（CommonJS 测试参考实现，跑同一组向量；**只被 `tools/*-test.js` 使用**，不在 `electron/` 生产路径） |
 
 `fixtures/canonical-payload.json` 给出规范序列化的黄金输入输出。
 

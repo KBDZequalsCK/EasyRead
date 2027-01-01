@@ -20,14 +20,14 @@ EasyRead 是一个四端阅读器：支持 TXT / MD / EPUB / PDF / MOBI / AZW / 
 
 ## 2. 核心原则：四端共享一份内核，不允许四端各写一份业务逻辑
 
-跨端同步、WebDAV 协议、删除/墓碑/进度规则、非 PDF 书籍解析、移动端阅读器脚本**都在 `packages/` 单源维护**。修一个跨端行为时，默认改 `packages/core` 或 `packages/spec`，再核对四端桥接层与测试执行器，**不要只在某一端修完就收尾**。
+跨端同步、WebDAV 协议、删除/墓碑/进度规则、非 PDF/CBZ 解析与 HTML 消毒、四端阅读器脚本与阅读器 HTML 外壳**都在 `packages/` 单源维护**。修一个跨端行为时，默认改 `packages/core` 或 `packages/spec`，再核对四端桥接层与测试执行器，**不要只在某一端修完就收尾**。
 
-> 前提是这件事**真的**在 `packages/` 里单源维护。**阅读器（以及 Windows 的解析器）并不在单源范围内**，
-> 本节末尾有一张表说明哪一端用什么实现——改之前先看一眼那张表，别默认「改 core 四端都生效」。
+> 前提是这件事**真的**在 `packages/` 里单源维护。现在解析（非 PDF/CBZ 主渲染）、消毒、四端阅读器脚本与文档外壳都已单源；
+> **不在单源范围内**的是 PDF 渲染、CBZ 原生按页解码、原生能力适配器（`SyncHost`/`WebDavTransport`/安全存储）与 UI——改之前先看下方两张表与 §2.1。
 
 | 包 | 职责 | 谁在用 |
 |---|---|---|
-| `packages/core`（`easyread_core`，入口 `Index.ts`） | 解析器（EPUB/TXT/MOBI/FB2/CBZ/RTF/DOCX/MD）、`HtmlSanitizer`、解压安全、`WebDavClient` 与 `WebDavTransport`、`ZenSyncEngine` 与 `SyncHost`、`DeletionRule`、`TombstoneRule`、`SyncRules`、`ReaderScriptBundle.ts` | 四端全部在运行这份代码（见下表）；其中 `ReaderScriptBundle.ts` **只**被 HarmonyOS 与 Android 使用，macOS/Windows 的阅读器与（Windows 的）解析器是自有实现，见本节末尾的表 |
+| `packages/core`（`easyread_core`，入口 `Index.ts`） | 解析器（EPUB/TXT/MOBI/AZW/AZW3/FB2/RTF/DOCX/MD，CBZ 元信息/页数）、`HtmlSanitizer`、`wrapReaderHtml`、`DomTextModel`、`LibraryRecovery`、解压安全、`WebDavClient` 与 `WebDavTransport`、`ZenSyncEngine` 与 `SyncHost`、`DeletionRule`、`TombstoneRule`、`SyncRules`、`ReaderScriptBundle.ts`、`MacPagerScript.ts`、`WindowsPagerScript.ts` | 四端全部在运行这份代码（接入方式见下表）；`ReaderScriptBundle.ts` 供 HarmonyOS 与 Android，`MacPagerScript.ts` 供 macOS，`WindowsPagerScript.ts` 供 Windows，源码都在 core 内 |
 | `packages/spec` | 唯一协议权威 `PROTOCOL.md` + 黄金测试向量 `fixtures/*.json` + 参考执行器 `run-vectors.mjs` 与参考规则 `*-rule.mjs` | 四端向量执行器与 CI 漂移检查 |
 | `packages/design-tokens` | 四套主题色板 `tokens.json` 与生成器 `build.mjs` | 四端主题色 |
 
@@ -35,7 +35,7 @@ EasyRead 是一个四端阅读器：支持 TXT / MD / EPUB / PDF / MOBI / AZW / 
 
 | 平台 | 如何执行 `packages/core` | 平台适配点（各端只需维护这层壳） |
 |---|---|---|
-| HarmonyOS | ArkTS 直接依赖本地 HAR `easyread_core` 源码（`Index.ts`） | `entry/src/main/ets/service/SyncHost.ets`、网络用 NetworkKit 实现 `WebDavTransport`；`ReaderScript.ts` 只是 21 行薄转发 |
+| HarmonyOS | ArkTS 直接依赖本地 HAR `easyread_core` 源码（`Index.ts`） | `entry/src/main/ets/service/SyncHost.ets`、网络用 NetworkKit 实现 `WebDavTransport`（`WebDavClient.ets`）；`reader/ReaderScript.ts` 只是传平台开关的薄转发 |
 | Android | WebView TypeScript 直接 import `easyread_core` | `apps/android/web/src/services/SyncHost.ts`；`ReaderScript.ts` 是薄转发；原生桥 `Native.pdfInfo` / `comicInfo` 提供页数 |
 | Windows | `tools/build-shared-core.mjs` 用 esbuild 把 `Index.ts` 打成 CommonJS `electron/shared-core.cjs`（已提交进仓库并打包进 Electron `files`），在 Electron 主进程 `require` | `electron/core-sync-host.js`（`SyncHost`）、`electron/core-transport.js`（`WebDavTransport`）；`electron/webdav.js` 调用 core 引擎 |
 | macOS | 系统自带 **JavaScriptCore** 运行 `Index.ts` 的 esbuild IIFE 包（`Contents/Resources/shared-core/core.js`），底座 `Sources/EasyRead/SharedCoreRuntime.swift` | `SharedCoreSyncBridge.swift`（JS 侧 `SyncHost` + transport）由 `ZenReaderSync.swift` 薄封装；`SharedCoreParserBridge.swift` 由 `BookImporter.swift` 薄封装 |
@@ -62,7 +62,7 @@ EasyRead 是一个四端阅读器：支持 TXT / MD / EPUB / PDF / MOBI / AZW / 
 
 **macOS 的测试参考副本（不进 App）**：`apps/mac/tests/support/*.swift`（`DeletionRule.swift` 含 `TombstoneRule`、`CanonicalJSON.swift`、`ZenSnapshotRules.swift`、`WebDavPathRule.swift`、`ZenSyncPolicy.swift`、`ZenPositionRules.swift`、`ZenTextModelStore.swift`）是**仅供 Swift 向量/策略测试编译的参考副本**，放在 `tests/support/` 是因为 `build.sh` 只 glob `Sources/EasyRead/*.swift`（因此绝不会打进 App 二进制）。生产路径的删除/墓碑/进度/规范序列化/路径白名单**全部走 JSC 里的 core 实现**。
 
-**阅读器脚本模型的说明**：core `reader/` 下现在有三个导出脚本：`ReaderScriptBundle.ts`（Harmony/Android 的窗口化/手势阅读器）、`MacPagerScript.ts`（macOS 的分页滚动阅读器）、`WindowsPagerScript.ts`（Windows 的分页阅读器）。三者的**源码都集中在 `packages/core`**（不再散落在 Swift 字符串或 `apps/*/src/reader/` 下），但脚本内的分页算法仍是两套/三套模型。若以后想进一步合成「一个脚本 + `model` 开关」，属于阅读器交互层的重构，需要先补各端翻页/进度一致性的自动化对比测试再做。
+**阅读器脚本模型的说明**：core `reader/` 下现在有三个导出脚本：`ReaderScriptBundle.ts`（Harmony/Android 的窗口化/手势阅读器）、`MacPagerScript.ts`（macOS 的分页滚动阅读器）、`WindowsPagerScript.ts`（Windows 的分页阅读器）。三者的**源码都集中在 `packages/core`**（不再散落在 Swift 字符串或 `apps/*/src/reader/` 下），但三者内部的分页算法仍按各自交互模型实现，尚未合并成同一套分页引擎。若以后想进一步合成「一个脚本 + `model` 开关」，属于阅读器交互层的重构，需要先补各端翻页/进度一致性的自动化对比测试再做。
 
 **新代码铁律**：任何跨端业务规则（删除、墓碑、进度换算、文本索引模型、消毒、编码、书库恢复、格式白名单）一律进 `packages/core`（或 `packages/spec` 参考实现 + core 同步），平台目录下**禁止再新增协议/解析/消毒规则的独立实现**。
 
@@ -94,9 +94,9 @@ docs/
 
 - `packages/core` 产物：`apps/windows/electron/shared-core.cjs`、`apps/mac/Contents/Resources/shared-core/{core.js,manifest.json,bridge.js,polyfills.js}`（分别用 `node apps/windows/tools/build-shared-core.mjs` 和 `node apps/mac/tools/build-core-bundle.mjs` 重打）；
 - 设计令牌生成物：`packages/design-tokens/build.mjs` 生成的 `ThemeTokens.generated.ts`（Android）、`ThemeTokens.generated.ets`（Harmony）、`DesignTokens.generated.swift`（mac）与各端 `tokens.css`；
-- Windows vendored 规则 `apps/windows/electron/shared-rules/*.cjs`（源在 `packages/spec/*-rule.mjs`，用 `node apps/windows/tools/sync-shared-rules.mjs` 重新生成，`--check` 检查漂移；注意 `electron/position-rules.js` 等只是薄转发壳）；
+- Windows 测试对照用共享规则 `apps/windows/tools/shared-rules/`（其中 `position-rules.cjs` / `tombstone-rules.cjs` / `deletion-rules.cjs` 由 `node apps/windows/tools/sync-shared-rules.mjs` 从 `packages/spec/{position,tombstone,deletion}-rule.mjs` 生成，`--check` 检查漂移；同名 `.js` 是引用对应 `.cjs` 的小入口，`zen-json.js` 是测试用手写参考序列化器）。**它们仅供 `apps/windows/tools/*-test.js` 做参考对照**：不被 `electron/` 生产代码引用，也不在 `package.json` `build.files` 打包范围内；旧 `electron/position-rules.js` / `tombstone-rules.js` / `deletion-rules.js` 转发壳已删除，生产全部走 core `shared-core.cjs`；
 - 隐私政策生成物（源 `docs/privacy-policy.md`，跑 `node docs/build-privacy-page.mjs && node docs/build-privacy-resources.mjs`）；只做只读漂移检查用 `node docs/build-privacy-page.mjs --check`（只查网页）与 `node docs/build-privacy-resources.mjs --check`（查网页 + 四端应用内文件），两者都**不写文件**，不一致时打印逐行差异并以非 0 退出；
-- 向量生成物：`packages/spec/fixtures/position-semantics.json` 与 `tombstone-semantics.json` 由 `build-vectors.mjs` 生成，`snapshot-names.json` 与 `sync-formats.json` 由 `build-contract-vectors.mjs` 生成（`packages/spec` 下 `npm run build` 一次全跑）。`deletion-semantics.json` 等是手写的规范用例文件，由参考执行器与各端执行器对照参考实现执行校验。
+- 向量生成物：`packages/spec/fixtures/position-semantics.json` 与 `tombstone-semantics.json` 由 `build-vectors.mjs` 生成，`snapshot-names.json` 与 `sync-formats.json` 由 `build-contract-vectors.mjs` 生成（`packages/spec` 下 `npm run build` 一次全跑）。`deletion-semantics.json` 等是手写的规范用例文件，由参考执行器与各端执行器对照参考实现执行校验。`sync-formats.json` 对应 core `BookFormats.SYNCABLE_EXTENSIONS`（12 个扩展名、11 种格式，`md`/`markdown` 都映射 `MD`），四端同步上传与下载都用它过滤；`BookFormats.isPhoneSyncable` 是历史命名，实现已等同 `isSyncable`（同样按 `SYNCABLE_EXTENSIONS`），不要再按名字理解成「手机端只同步部分格式」。
 
 ## 4. 协议与安全红线（不可为了「通过测试」而放宽）
 
@@ -304,7 +304,7 @@ ANDROID_HOME=$HOME/Library/Android/sdk \
 
 | 文件 | 内容要点 |
 |---|---|
-| `protocol.yml` | `ubuntu-latest`；先在 `packages/core` 跑 `npm ci` 装 esbuild；参考向量 + 重生成向量后 `git diff --exit-code packages/spec/fixtures`、Windows 共享规则 `--check`、隐私生成文件重生成后 `git diff --exit-code`、签名脚本单测 + 隐私生成脚本单测、设计令牌 `--check`、Windows `shared-core.cjs` 与 macOS `shared-core` bundle `--check`；push/pull_request 的 paths 覆盖 `packages/spec/**`、`packages/core/**`、`docs/**`、`packages/design-tokens/**`、`scripts/**`、Windows 共享规则与薄转发壳、两端共享内核打包脚本与产物 |
+| `protocol.yml` | `ubuntu-latest`；先在 `packages/core` 跑 `npm ci` 装 esbuild；参考向量 + 重生成向量后 `git diff --exit-code packages/spec/fixtures`、Windows 测试对照共享规则 `--check`、隐私生成文件重生成后 `git diff --exit-code`、签名脚本单测 + 隐私生成脚本单测、设计令牌 `--check`、Windows `shared-core.cjs` 与 macOS `shared-core` bundle `--check`；push/pull_request 的 paths 覆盖 `packages/spec/**`、`packages/core/**`、`docs/**`、`packages/design-tokens/**`、`scripts/**`、Windows `tools/shared-rules/**` 与 `tools/sync-shared-rules.mjs`、Windows/macOS 共享内核打包脚本与产物 |
 | `core.yml` | `packages/core` `npm ci && npm test` + 协议向量 |
 | `macos.yml` | `macos-latest`；`vectors` job 与 `build` job 都在 `packages/core` 跑 `npm ci` 装 esbuild；`vectors` 跑 `./apps/mac/tests/run-protocol-vectors.sh`（已串入三个 JSC 测试脚本）；`build` 跑 `ARCH=universal ./build.sh` + `./package-dmg.sh` + `codesign --verify --strict` 并上传 DMG；`macos-v*` tag 触发 GitHub Release 上传 |
 | `windows.yml` | `windows-latest`；`npm ci` → `npm run check:core` → `npm test`；`package` job 跑 `npm run dist`（NSIS）和 `npm run pack`（便携）+ `EasyRead.exe --smoke-test`；`windows-v*` tag Release |
@@ -312,13 +312,13 @@ ANDROID_HOME=$HOME/Library/Android/sdk \
 | `android.yml` | web `npm ci` / typecheck / 测试 / `build` + JVM 单测 + `assembleDebug` 与 `assembleRelease`（R8） |
 | `privacy-page.yml` | 隐私网页与四端文件重生成后 diff 检查并部署 Pages |
 
-发布 tag 格式（各端版本号独立，带平台前缀）：`macos-v0.9.6`、`windows-v1.0.1`、`harmony-v1.1.0`、`android-v1.0.0`。
+发布 tag 命名带平台前缀（各端版本号独立）：例如 `macos-v0.9.6`、`windows-v1.0.1`、`harmony-v1.1.0`、`android-v1.0.0`。其中**只有 `macos-v*` 与 `windows-v*` 在对应 workflow 里配置了 tag 触发 GitHub Release**；`harmony.yml` 与 `android.yml` 只监听 `main` 分支 push/PR，`harmony-v*` / `android-v*` 前缀仅作版本标记约定，不会自动发 Release。
 
 ## 10. 代码风格与协作习惯
 
 - **先读懂现有代码再改，贴合所在文件的命名和结构风格**。不要顺手引入新第三方依赖（core 测试与脚本只用 Node 内置能力；macOS 纯系统 framework；Android/前端 esbuild+typescript；Windows electron / electron-builder）。如果确缺库能力，先说明而不是悄悄加依赖。
 - macOS 代码注释/变量命名用英文，UI 文案一律用 `L("中文", "English")` 走本地化。Windows 文案键走 `data-i18n` / `i18n.js`。四端同步按钮文案统一为「双向同步」「上传到云端」「从云端下载」（mac 侧栏空间紧凑处用「上传」「下载」，主按钮为「双向同步」），同步弹窗统一叫「WebDAV 同步」，书架页签叫「书库」「WebDAV 书库」。
 - 少写解释性的废话注释；代码改动后同步更新附近已过时的注释和 docstring（以及本文件与 README 中描述对应行为的部分）。
-- 新增了跨端规则或纯逻辑模块：优先放进 `packages/core`（或纯规则参考实现放 `packages/spec` 并跑 `sync-shared-rules.mjs`），让四端通过桥接共用；为规则补黄金向量或 `packages/core/tests/*.test.mjs`（core 测试自动发现 `tests/*.test.mjs`，不用改 `package.json`）。
+- 新增了跨端规则或纯逻辑模块：优先放进 `packages/core`（协议参考规则放 `packages/spec`；若改了 `position/tombstone/deletion` 三个参考规则，跑 `node apps/windows/tools/sync-shared-rules.mjs` 刷新 Windows 测试对照副本），让四端通过桥接共用；为规则补黄金向量或 `packages/core/tests/*.test.mjs`（core 测试自动发现 `tests/*.test.mjs`，不用改 `package.json`）。
 - 给 macOS 加新测试脚本时，把脚本接进 `apps/mac/tests/run-protocol-vectors.sh`（`macos.yml` 只跑这一个入口）；脚本内部自包含临时目录、本地假服务器和超时看门狗。
 - 向用户汇报要诚实：区分「我亲自重跑验证过的」「子智能体报告但我已独立核对的」「只做了静态检查未实测的」；真机、真实 WebDAV 账号、Windows 系统安装包等没实测过的要明确说没实测，不要包装成已验证。

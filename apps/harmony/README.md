@@ -4,9 +4,9 @@ EasyRead 是一款面向 HarmonyOS 平板、2-in-1 与手机的本地电子书�
 
 EasyRead is an independent, native HarmonyOS ebook reader. Every feature is free, including the WebDAV library and sync. This repository and its releases contain source code only.
 
-> **没有可直接下载安装的 HAP。** HarmonyOS 目前不支持 HAP 侧载，安装包必须使用华为开发者证书和匹配的 profile 签名。GitHub Release 仅提供源码；请在 DevEco Studio 中按「构建与安装」自行签名构建。仓库内不包含任何证书、签名 profile 或签名口令。
+> **没有可免配置直接安装的通用 HAP。** HarmonyOS 安装包必须使用华为开发者证书和匹配的 profile 签名（真机调试 profile 需包含目标设备 UDID），不能像 Android APK 那样任意签名后直接安装。用调试证书签名的 HAP 可以通过 DevEco Studio 或 `hdc install` 安装到已授权设备。仓库与 GitHub Release 仅提供源码，不包含任何证书、签名 profile 或签名口令。
 
-同一作者的 macOS 版：[KBDZequalsCK/EasyRead](https://github.com/KBDZequalsCK/EasyRead)
+同一仓库内的其他客户端与共享内核：[macOS](../mac) · [Windows](../windows) · [Android](../android) · [共享内核 `packages/core`](../../packages/core)
 
 第一次使用？安装、书架导入、阅读操作、WebDAV 同步和常见问题见 **[使用说明](docs/user-guide.md)**。
 
@@ -30,7 +30,7 @@ EasyRead is an independent, native HarmonyOS ebook reader. Every feature is free
 
 ## 构建与安装
 
-> 本仓库只提供源码，**不提供预签名 HAP**，也不提供签名服务。HarmonyOS 不允许像 Android APK 那样自由侧载：安装包必须使用华为开发者证书和匹配的 profile 签名，且真机调试通常需要把设备加入调试 profile。
+> 本仓库只提供源码，**不提供预签名 HAP**，也不提供签名服务。HarmonyOS 对 HAP 签名校验严格：安装包必须使用华为开发者证书和匹配的 profile 签名，且真机调试需要把设备 UDID 加入调试 profile，不能拿任意签名的包直接安装。
 
 ### 环境
 
@@ -60,27 +60,42 @@ EasyRead is an independent, native HarmonyOS ebook reader. Every feature is free
 
 仓库中的 `build-profile.json5` 特意不包含任何 `signingConfigs`、证书路径或口令，请勿把自己的签名材料提交到公开仓库。
 
+已经用调试证书签好的 HAP（默认输出在 `entry/build/default/outputs/default/entry-default-signed.hap`）可以通过数据线覆盖安装到已加入 profile 的设备，`-r` 保留应用原有数据：
+
+```bash
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc install -r \
+  entry/build/default/outputs/default/entry-default-signed.hap
+```
+
 正式对外分发 HarmonyOS 应用仍需通过华为应用市场，或使用华为允许的测试、企业内部渠道。
 
 ## 项目结构
+
+共享的解析器、HTML 消毒、WebDAV 协议客户端、同步引擎与阅读器脚本都在仓库根目录 [`packages/core`](../../packages/core)，本模块以本地 HAR `easyread_core` 依赖它（`entry/oh-package.json5`），不再自带独立的解析器目录。
 
 ```text
 AppScope/                         应用级配置与图标
 entry/src/main/ets/
   pages/Index.ets                 书架、阅读器与设置界面
   service/
-    BookService.ets               书籍导入、解析与缓存
+    BookService.ets               书籍导入与书库记录（解析委托 core / RenderService）
+    RenderService.ets             调 core 解析器生成阅读正文与渲染缓存
     FolderService.ets             本地文件夹书库
-    WebDavClient.ets              WebDAV 协议客户端
-    ZenSyncService.ets            书库与阅读进度同步
+    WebDavClient.ets              core WebDavClient 的 NetworkKit WebDavTransport 与 HTTP 适配
+    SyncHost.ets                  core SyncHost 接口的本机实现
+    ZenSyncService.ets            core ZenSyncEngine 薄外壳（含手动清理入口）
+    ReaderDocument.ets            阅读文档封装（委托 core wrapReaderHtml）
     SettingsStore.ets             设置、隐私同意与同步配置
-  parser/                         EPUB/TXT/PDF/MOBI/FB2/CBZ/RTF/DOCX/Markdown
-  components/                     主题与隐私政策
+  reader/ReaderScript.ts          阅读器脚本薄转发（调 core buildReaderScript 传平台开关）
+  components/                     主题令牌与隐私政策等通用组件
+tests/                            Node 本地测试 + 自动并入的 core 共享测试
 docs/user-guide.md                使用说明
 docs/privacy-policy.md            隐私政策
 docs/screenshots/                 README 截图
 samples/                          可用于试用的公有领域样书
 ```
+
+本地跨端测试与 ArkTS 严格编译可跑根目录的 `node scripts/verify-all.mjs --only=harmony`（只需 Node 测试时可跑 `cd tests && npm ci && npm test`）。
 
 ## 样例书籍
 
