@@ -314,7 +314,16 @@ ANDROID_HOME=$HOME/Library/Android/sdk \
 | `android.yml` | web `npm ci` / typecheck / 测试 / `build` + JVM 单测 + `assembleDebug` 与 `assembleRelease`（R8） |
 | `privacy-page.yml` | 隐私网页与四端文件重生成后 diff 检查并部署 Pages |
 
-发布 tag 命名带平台前缀（各端版本号独立）：例如 `macos-v0.9.6`、`windows-v1.0.1`、`harmony-v1.1.0`、`android-v1.0.0`。其中**只有 `macos-v*` 与 `windows-v*` 在对应 workflow 里配置了 tag 触发 GitHub Release**；`harmony.yml` 与 `android.yml` 只监听 `main` 分支 push/PR，`harmony-v*` / `android-v*` 前缀仅作版本标记约定，不会自动发 Release。
+发布 tag 命名带平台前缀（各端版本号独立）：例如 `macos-v0.9.7`、`windows-v1.0.2`、`harmony-v1.1.1`、`android-v1.0.1`。其中**只有 `macos-v*` 与 `windows-v*` 在对应 workflow 里配置了 tag 触发 GitHub Release**；`harmony.yml` 与 `android.yml` 只监听 `main` 分支 push/PR，`harmony-v*` / `android-v*` 前缀仅作版本标记约定，不会自动发 Release。
+
+**tag 必须一个一个单独推**（`git push origin macos-v0.9.7` 逐个来）：一次 `git push` 带多个 tag 时，GitHub 不会为这些 tag 触发对应 workflow（实测 2027-01-01 一次推四个 tag，macOS/Windows workflow 都没有跑）。万一没触发，用手动派发顶上（ref 用 tag，release job 靠 `startsWith(github.ref, 'refs/tags/...')` 判定）：
+
+```bash
+gh workflow run macos.yml --ref macos-v0.9.7
+gh workflow run windows.yml --ref windows-v1.0.2
+```
+
+**删过 tag 又推回来会把 Release 变成 Draft**（GitHub 会把失去 tag 的 release 降级为草稿），推回 tag 后要 `gh release edit <tag> --draft=false` 转正，否则它不会出现在 Releases 列表里。
 
 ## 10. 代码风格与协作习惯
 
