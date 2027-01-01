@@ -21,6 +21,11 @@ SERVER_PID=""
 cleanup() {
   if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -9 "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   rm -rf "$WORKSPACE"
@@ -356,6 +361,8 @@ class ThreadedServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def main():
+    sys.stderr.write("fake_dav.py main entered\n")
+    sys.stderr.flush()
     os.makedirs(ROOT, exist_ok=True)
     server = ThreadedServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
@@ -371,17 +378,22 @@ if __name__ == "__main__":
 PYTHON
 
 PORT_FILE="$WORKSPACE/port.txt"
-python3 "$WORKSPACE/fake_dav.py" "$WORKSPACE/dav" "$PORT_FILE" 2> "$WORKSPACE/server.log" &
+python3 -u "$WORKSPACE/fake_dav.py" "$WORKSPACE/dav" "$PORT_FILE" 2> "$WORKSPACE/server.log" &
 SERVER_PID=$!
-for _ in $(seq 1 100); do
-  [[ -s "$PORT_FILE" ]] && break
-  sleep 0.05
+WAIT_START=$SECONDS
+while [[ ! -s "$PORT_FILE" ]]; do
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "the fake server exited before writing its port" >&2
+    cat "$WORKSPACE/server.log" >&2
+    exit 1
+  fi
+  if (( SECONDS - WAIT_START >= 45 )); then
+    echo "the fake server did not start within 45s" >&2
+    cat "$WORKSPACE/server.log" >&2
+    exit 1
+  fi
+  sleep 0.1
 done
-if [[ ! -s "$PORT_FILE" ]]; then
-  echo "the fake server did not start" >&2
-  cat "$WORKSPACE/server.log" >&2
-  exit 1
-fi
 PORT="$(cat "$PORT_FILE")"
 SERVER="http://127.0.0.1:$PORT"
 echo "  listening on $SERVER (root $WORKSPACE/dav)"
