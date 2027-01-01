@@ -67,8 +67,24 @@ export class BookmarkStore {
         createdAt: item.createdAt
       });
     }
-    FileService.writeTextAtomic(AppPaths.bookmarksFile(),
-      JSON.stringify({ version: 1, items: list }, null, 2));
+    if (!FileService.writeTextAtomic(AppPaths.bookmarksFile(),
+      JSON.stringify({ version: 1, items: list }, null, 2))) {
+      BookmarkStore.reportSaveError('书签保存失败：' + AppPaths.bookmarksFile());
+    }
+  }
+
+  /** Called when the bookmark file could not be written. */
+  static onSaveError: ((message: string) => void) | null = null;
+
+  private static reportSaveError(message: string): void {
+    const handler = BookmarkStore.onSaveError;
+    if (handler === null) {
+      return;
+    }
+    try {
+      handler(message);
+    } catch (error) {
+    }
   }
 
   forBook(bookId: string): BookmarkItem[] {

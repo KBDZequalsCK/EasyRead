@@ -98,9 +98,34 @@ export class AndroidWebDavTransport implements WebDavTransport {
   }
 }
 
+/** The addresses plain HTTP is still allowed for: the machine itself. */
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1', '10.0.2.2'];
+
+/**
+ * Explains why a server address cannot be used on Android.
+ *
+ * The shared URL rules only allow plain HTTP for the local machine, and the
+ * Android platform blocks cleartext traffic as well, so the other three
+ * clients can talk to a NAS over http:// while this one cannot. The message
+ * has to say that instead of showing a plain network error.
+ */
+export function explainServerUrl(server: string): string {
+  const value = server.trim().toLowerCase();
+  if (!value.startsWith('http://')) {
+    return '';
+  }
+  const rest = value.substring('http://'.length);
+  const host = rest.split('/')[0].split('?')[0].split('#')[0];
+  const name = host.startsWith('[') ? host : host.split(':')[0];
+  if (LOOPBACK_HOSTS.indexOf(name) >= 0 || LOOPBACK_HOSTS.indexOf(host) >= 0) {
+    return '';
+  }
+  return 'Android 出于安全默认禁止明文 HTTP（其他平台允许局域网地址），请改用 https:// 的服务器地址。';
+}
+
 /** WebDAV client backed by the Android native bridge. */
 export class WebDavClient extends CoreWebDavClient {
-  constructor(server: string, username: string, password: string, namespace: string = 'zenreader') {
+  constructor(server: string, username: string, password: string, namespace: string = 'easyread') {
     super(new AndroidWebDavTransport(), server, username, password, namespace, 'EasyRead-Android/1.0');
   }
 }

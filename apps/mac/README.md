@@ -26,7 +26,7 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 - Both libraries are completely free: the folder library and the WebDAV library, with no license, purchase, account, or activation code
 - The folder library reads one folder on this Mac or in iCloud Drive. The old separate iCloud and local shelves are merged into it automatically, and the chooser remembers the last folder
 - Switch libraries from the bar above the book list; switching never mixes the two shelves
-- **清理书架** next to the 简阅 title clears only the active library's shelf records; book files and cloud snapshots stay untouched
+- **清理书架** next to the EasyRead title clears only the active library's shelf records; book files and cloud snapshots stay untouched
 - Store the bookshelf at `~/Library/Application Support/IntelReader/library.json`
 - Automatically discover and scan the `极简阅读` folder in iCloud Drive as the default folder library
 - WebDAV is a full cloud library that works with Jianguoyun, Nextcloud, InfiniCLOUD, Synology, and any custom WebDAV server. **上传** pushes Mac books and this Mac's reading positions; **下载** pulls cloud books and their positions. Each action writes one new snapshot and never overwrites older ones
@@ -61,11 +61,11 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 - Markdown (`.md` / `.markdown`) reading with rendered headings, lists, task lists, quotes, code blocks, tables, links, and local images
 - Continuous PDF reading with automatic zoom
 - EPUB rendering through WebKit after merging the spine chapters
-- MOBI, AZW, and AZW3 support through the built-in `MOBIParser.swift` decoder (PalmDOC, HUFF/CDIC, and KF8), with no external tools
-- FB2 support through `FB2Renderer.swift` (sections, titles, poems, quotes, tables, and base64-embedded images)
+- MOBI, AZW, and AZW3 support through the shared `packages/core` MOBI parser (running in JavaScriptCore), with no external tools
+- FB2 support through core `renderFB2` (sections, titles, poems, quotes, tables, and embedded images)
 - CBZ comic support through `ComicRenderer.swift` (natural page order, page list in the contents popover)
-- RTF support through `RTFRenderer.swift` (paragraphs, emphasis, Chinese code pages)
-- DOCX support through `DOCXRenderer.swift` (headings, runs, tables flattened to paragraphs, inline images)
+- RTF support through core `renderRTF`
+- DOCX support through core `renderDOCX`
 - Optional EPUB publisher layout from the View menu; book CSS is inlined and resource URLs are rewritten
 - Bookmarks and notes per book (`⌘D`, `⌘⇧N`, `⌘⇧B`), stored in `~/Library/Application Support/IntelReader/bookmarks.json`
 - Lazy image loading for EPUB, MOBI, FB2, DOCX, and CBZ
@@ -85,26 +85,19 @@ Application data (shelf, bookmarks, caches, downloaded WebDAV books) lives in `~
 - `Sources/EasyRead/main.swift`: application bootstrap, `MainViewController`, and `AppDelegate`
 - `Sources/EasyRead/LibraryModels.swift`: localization helper, `BookSource`, `LibraryShelf`, `LibraryBook` (with persisted `zenObjectID`), `ReaderChapter`, `ZenBookCache` and orphan-cache cleanup
 - `Sources/EasyRead/LibraryFileStore.swift`: Foundation-only `LibraryFileStore` (atomic writes, `.bak` rotation, `.corrupt-<timestamp>` preservation, recovery and auto-save suppression) plus `LibraryStore`
-- `Sources/EasyRead/CanonicalJSON.swift`: canonical JSON serializer (`%.17g` numbers, `-0` to `0`, escaped `/`, UTF-8 byte-sorted keys) and `dataSha256`/`dataSize` verification
-- `Sources/EasyRead/ZenSnapshotRules.swift`: UTC snapshot naming (`yyyyMMdd-HHmmss-SSS-<6hex>`), snapshot date parsing, manifest builder and 7-day GC rules
-- `Sources/EasyRead/ZenSyncPolicy.swift`: pure progress conflict decisions, tombstone shelf/download/upload rules, anchor-guarded vanished sweep and 3-way `rebaseFiles`
-- `Sources/EasyRead/DeletionRule.swift` and `Sources/EasyRead/ZenPositionRules.swift`: shared deletion/tombstone rules and position conversion rules (with optional `localTextAnchor` parameter used by production)
-- `Sources/EasyRead/ZenReaderSync.swift`: WebDAV sync orchestration (`ZenReaderSync`), ETag conditional publish + 412 rebase + history GC, text models and background `zenProgress` computation with LRU cache
-- `Sources/EasyRead/WebDAVClient.swift`: `ZenReaderWebDAVClient` (conditional GET/PUT, ETag retrieval, `deleteSnapshotFolder`, `objects/` delete whitelist), server/layout/provider settings and `ZenReaderSyncError`
+- `Sources/EasyRead/ZenReaderSync.swift`: production sync facade over `SharedCoreSyncBridge` (keychain read, parameter/result mapping, main-thread `LibraryStore` application) plus `ZenSyncMode`, the UI/shell direction enum mapped to core `sync`/`upload`/`download`
+- `tests/support/` (test-only Swift rule references, **not** compiled into the app by `build.sh`): `DeletionRule.swift` (`DeletionRule` and `TombstoneRule`), `CanonicalJSON.swift`, `ZenSnapshotRules.swift`, `ZenSyncPolicy.swift`, `WebDavPathRule.swift`, `ZenPositionRules.swift`, and the legacy `ZenTextModelStore.swift` cache test fixture. Production sync, deletion/tombstone, canonical JSON and WebDAV path rules all execute in `packages/core` inside JavaScriptCore.
+- `Sources/EasyRead/SharedCoreRuntime.swift` / `SharedCoreSyncBridge.swift` / `SharedCoreParserBridge.swift`: JavaScriptCore runtime and bridges executing the shared `packages/core` (sync engine, WebDAV client, non-PDF parsers, reader pager script, chapters and covers); PDF uses native PDFKit and CBZ uses the native comic reader
+- `Sources/EasyRead/ReaderCoreBridge.swift`: `CorePositionBridge` (position conversions via core `SyncRules`/`ZenTextLocator` with JS-side bounded text-model cache) and `ReaderDocumentBuilder` (core `HtmlSanitizer.sanitizeBody` + `wrapReaderHtml` with the macOS nonce CSP template)
+- `Sources/EasyRead/SharedCorePathPolicy.swift`: the gate that limits the native operations of the shared kernel to the app's own directories, the paths a call declares and the hosts the account names
+- `Sources/EasyRead/WebDAVClient.swift`: `ZenReaderWebDAVClient` (account settings check), server/layout/provider settings and `ZenReaderSyncError`; the WebDAV traffic itself runs through the shared kernel
 - `Sources/EasyRead/KeychainStore.swift`: silent Keychain read/write; restricted self-only ACL on Developer ID / non-ad-hoc builds, open ACL only on ad-hoc/unsigned dev builds
-- `Sources/EasyRead/ReaderHtmlSanitizer.swift`: linear-time whitelist HTML sanitizer, strict CSP and `wrapDocument` used by all HTML book builders
-- `Sources/EasyRead/BookImporter.swift`: book import and HTML document builders (EPUB, MOBI, plain text, Markdown), backed by the EPUB XML parsers in the same file
+- `Sources/EasyRead/BookImporter.swift`: book import and HTML document builders delegating non-PDF formats to `SharedCoreParserBridge` and wrapping them in the core-sanitized nonce-CSP document (persisted under `BookCache` with `contentCacheVersion` = `"9"`, plus `chapters.json`)
 - `Sources/EasyRead/FolderLibrary.swift`: `CloudFolderSync`, `FolderBookScanner`, `FolderLibraryStore`
 - `Sources/EasyRead/ReaderViewController.swift`, `SidebarViewController.swift`, `ZenSyncSettingsWindowController.swift`, `ShelfButtons.swift`: AppKit reader, sidebar, sync settings window and shelf controls
-- `Sources/EasyRead/MarkdownRenderer.swift`: dependency-free Markdown-to-HTML renderer used by the reader
-- `Sources/EasyRead/MOBIParser.swift`: dependency-free MOBI/AZW/AZW3 decoder (PalmDOC, HUFF/CDIC, KF8 reconstruction, images)
-- `Sources/EasyRead/ZipArchive.swift`: in-process ZIP reader for EPUB, using the macOS system zlib
-- `Sources/EasyRead/FB2Renderer.swift`: FictionBook (FB2) to HTML renderer
+- `Sources/EasyRead/ZipArchive.swift`: in-process ZIP reader used by native CBZ/comic flows and metadata lookup, using the macOS system zlib
 - `Sources/EasyRead/ComicRenderer.swift`: CBZ page-image comic renderer
 - `Sources/EasyRead/ComicReaderView.swift`: native single/two-page comic reader with on-demand page loading
-- `Sources/EasyRead/RTFRenderer.swift`: RTF text renderer
-- `Sources/EasyRead/DOCXRenderer.swift`: DOCX (WordprocessingML) renderer
-- `Sources/EasyRead/ChapterHeading.swift`: shared chapter-heading heuristic
 - `Sources/EasyRead/BookmarkStore.swift`: bookmark/note persistence (`bookmarks.json`)
 - `Info.plist`: app metadata, all 12 supported filename extensions and matching UTIs (`CFBundleDocumentTypes` plus `UTImportedTypeDeclarations`)
 - `build.sh`: builds `universal` (default), `arm64`, or `x86_64`; local builds ad-hoc sign the whole bundle for all architectures, `CODESIGN_IDENTITY` enables Developer ID + hardened runtime
@@ -172,7 +165,7 @@ The standard iCloud Drive folder is also supported:
 
 On first launch, EasyRead checks both paths. You can also choose a location from the library bar; the chooser reopens at the folder you used last time. Book metadata edits only affect the Mac bookshelf; removing a book from the bookshelf does not delete the original, while the explicit “Delete from iCloud” or “Delete from Library Folder” action does after confirmation.
 
-The library bar above the book list switches between two shelves: **书库** (the folder library) and **WebDAV 书库**. The folder library is one chosen folder; it replaces the old separate iCloud and local libraries, and existing records from either are migrated on first launch. Each shelf keeps its own records, and switching never mixes the lists. **清理书架** next to the 简阅 title removes only the active shelf's records, and is handy when changing folders; book files and WebDAV snapshots are left untouched. The folder button at the right of the bar opens the chooser at the folder you used last time.
+The library bar above the book list switches between two shelves: **书库** (the folder library) and **WebDAV 书库**. The folder library is one chosen folder; it replaces the old separate iCloud and local libraries, and existing records from either are migrated on first launch. Each shelf keeps its own records, and switching never mixes the lists. **清理书架** next to the EasyRead title removes only the active shelf's records, and is handy when changing folders; book files and WebDAV snapshots are left untouched. The folder button at the right of the bar opens the chooser at the folder you used last time.
 
 ## WebDAV Library
 
@@ -207,7 +200,7 @@ Deleting a book:
 
 - Right-click a WebDAV shelf book and choose **Delete from WebDAV & Remove**. EasyRead writes a new snapshot with `isRemove = 1`, `deleteDate`, and a matching `file` tombstone, then removes this Mac's shelf record and downloaded cache copy.
 - When a book is deleted on the phone or another device, the next sync on this Mac removes its WebDAV shelf record and downloaded cache copy via `isRemove` or top-level `tombstones`. Unexplained "vanished" cleanup only removes `ZenBookCache` mirror files and only when the non-empty snapshot still anchors at least one local cloud book; foreign/empty snapshots never wipe the shelf. Folder-imported books (`.local` / `.iCloud`) are never removed by cloud tombstones.
-- Cloud deletion follows PROTOCOL.md §4.4: first write a tombstone snapshot and commit root `manifest.json` (`If-Match`/`If-None-Match`), then `DELETE` only `objects/` paths that no other live entry in the committed snapshot references (`DeletionRule.resolveDeletions`). Old snapshot folders are not edited, but a deleted `objects/` blob can no longer be fetched from them.
+- Cloud deletion follows PROTOCOL.md §4.4: first write a tombstone snapshot and commit root `manifest.json` (`If-Match`/`If-None-Match`), then `DELETE` only `objects/` paths that no other live entry in the committed snapshot references (core `DeletionRule.resolveDeletions`). Old snapshot folders are not edited, but a deleted `objects/` blob can no longer be fetched from them.
 
 Limits:
 
@@ -216,18 +209,43 @@ Limits:
 - Another device must run its own sync to pick up a snapshot created on this Mac.
 - The WebDAV password is stored only in the macOS Keychain; HTTPS is required except for localhost testing. All reads are silent (`SecKeychainSetUserInteractionAllowed(false)`). On Developer ID / non-ad-hoc signed builds the keychain item has a restricted ACL trusting this app only; on ad-hoc/unsigned local dev builds it has an open ACL so rebuilds with changing cdhashes can still read it silently.
 - PDF positions are synced by page. TXT and EPUB positions are synced by chapter plus character offset. MOBI/AZW/AZW3 positions are approximate because the built-in parser may split chapters differently from the phone app.
-- Markdown, FB2, CBZ, RTF, and DOCX are Mac-side reading formats. WebDAV upload skips `.md` / `.markdown` / `.fb2` / `.cbz` / `.rtf` / `.docx` files because the ZenReader-compatible clients have no renderer for them, so they stay on this Mac's shelf and are never written into a cloud snapshot.
+- The cross-client WebDAV format whitelist follows `packages/spec/fixtures/sync-formats.json` (all 12 extensions, including Markdown, FB2, CBZ, RTF, and DOCX); the upload filter runs in the sync kernel via core `BookFormats.isPhoneSyncable`.
 
 ## Reader Security, Storage and Performance Safety
 
-- **HTML whitelist + CSP**: `ReaderHtmlSanitizer` scans HTML linearly (no backtracking regex on book markup). `script`, `iframe`, `object`, `embed`, `form`, `link`, `meta`, `base`, `style`, `svg`, `math`, `template`, `noscript`, `input` and related elements are removed with their contents (void elements dropped alone); unknown tags are unwrapped keeping text. All `on*` and `srcdoc` attributes are stripped; `href` allows only relative/`#`/`http`/`https`/`mailto`/`tel`; `img src` allows relative workspace paths, `file:`, `easyread-comic:` and safe raster `data:image/...`; inline `style` rejects `expression(`, `javascript:`, `@import` and remote `url(...)`. All rendered formats (EPUB, MOBI, FB2, RTF, DOCX, Markdown, CBZ scroll, TXT) pass through `wrapDocument` with `default-src 'none'`, nonce-only `script-src`, locked-down `connect-src`/`object-src`/`frame-src`/`base-uri`/`form-action`, and local `img-src`/`font-src`. The render cache version was bumped so pre-CSP cached HTML is never reused. `WKWebView` uses public `underPageBackgroundColor`, disables automatic `javaScriptCanOpenWindowsAutomatically`, blocks subframe/remote navigation in the reader and opens clicked external links in `NSWorkspace`.
+- **HTML whitelist + CSP**: body fragments are sanitized inside JavaScriptCore by core `HtmlSanitizer.sanitizeBody` (linear-time tokenizer, single-pass entity decoding for attribute checks), then assembled into a full document by core `wrapReaderHtml` with the macOS CSP template (`ReaderDocumentBuilder`). `script`, `iframe`, `object`, `embed`, `form`, `link`, `meta`, `base`, `style`, `svg`, `math`, `template`, `noscript`, `input` and related elements are removed; unknown tags are unwrapped keeping text. All `on*` and `srcdoc` attributes are stripped; `href` allows relative/`#`/`http`/`https`/`mailto`/`tel`; `img src` allows relative workspace paths, safe raster base64 `data:image/...`, `https:` URLs and loopback-only `http:` URLs (and `easyread-comic:` only for the native CBZ wrapper's trusted page tags); inline `style` rejects `expression(`, `javascript:`, `@import` and remote `url(...)`. The document loads with `default-src 'none'`, nonce-only `script-src`, locked-down `connect-src`/`object-src`/`frame-src`/`base-uri`/`form-action`, `img-src 'self' file: data: blob: easyread-comic: https:` and local `font-src 'self' file: data:`. Render cache version `contentCacheVersion` is `"9"` so older cached markup is never reused. `WKWebView` uses public `underPageBackgroundColor`, disables automatic `javaScriptCanOpenWindowsAutomatically`, blocks subframe/remote navigation in the reader and opens clicked external links in `NSWorkspace`.
 - **ZIP decompression budgets**: `ZipArchive` enforces a 256 MB single-entry uncompressed limit (before allocation), a 1.5 GB cumulative session budget (`maxEntrySize`/`maxSessionSize` configurable, `resetSessionBudget()`), a 200x compression-ratio guard above 32 MB, and strict `produced == expectedSize` verification.
 - **Shelf file safety**: `library.json` remains a top-level array. Saves rotate existing non-empty main file to `library.json.bak` before atomic replacement. If main decoding fails, original bytes are preserved as `library.json.corrupt-<timestamp>` and the library recovers from `.bak`; if backup also fails the shelf stays empty, shows a startup alert with `loadErrorMessage`, and suppresses background overwrites until a real user change. `ZenBookCache` removes only orphan files not referenced by any `books` path, leaving referenced mirror files for offline reading.
-- **Reader performance**: `ReaderPagerScript` `anchorRect` locates needles through the shared text index (`indexOf` on cached strings plus `O(log N)` binary search on text nodes) with no `innerText` layout scans; shelf `zenProgress` chapter lookups run on a background serial queue with a 256-entry LRU cache and apply results only if the book is still open and its anchor has not moved.
+- **Reader performance**: core `buildMacPagerScript`'s `anchorRect` locates needles through the shared text index (`indexOf` on cached strings plus `O(log N)` binary search on text nodes) with no `innerText` layout scans; shelf `zenProgress` conversions run on a background serial queue through `CorePositionBridge` (core `TextModel` cached in JS, bounded LRU) with a 256-entry Swift result cache, applied only if the book is still open and its anchor has not moved.
+
+## Hardening of the shared-kernel bridge
+
+- **Native operations are gated**: the shared kernel reaches the file system through the native operations of `SharedCoreRuntime`. `SharedCorePathPolicy` decides what a call may touch: writes, directory creation and deletes are limited to `~/Library/Application Support/IntelReader` and the temporary directory; reads are limited to the same two roots plus the book paths the caller declared for that call; HTTP is limited to `http`/`https` and to the hosts the WebDAV account names. A refused operation answers with a structured error and never crashes the app. The parser bridge declares the book it opens and its workspace, the sync bridge declares the shelf, the cloud book directory and the server host.
+- **Every pass ends with empty caches**: the kernel's text model holds a whole book. The JavaScript side clears the per-pass caches on success *and* on failure, and the Swift side clears them again when the call returns, so a pass that timed out cannot leave a book in the JavaScriptCore heap.
+- **A cancel belongs to its pass**: every kernel call runs in its own round with its own token, and the kernel reports the token back when it asks whether the pass was cancelled. A cancel therefore only ever reaches the pass it was issued for; the plan, the cleanup and the connection test keep working after a sync was cancelled. The WebDAV sync window has a "Cancel Sync" button that calls `ZenReaderSync.cancelSync()`.
+- **The build cannot ship a stale kernel**: `manifest.json` records `coreSourceSha256`, the fingerprint of the whole `packages/core` source tree (sorted relative paths plus the SHA-256 of every file). `tools/build-core-bundle.mjs --check` compares it with the current tree and also reports files in the committed bundle that a fresh build does not know about. When `build.sh` has to fall back to the committed bundle because esbuild is missing, it verifies the fingerprint first and stops the build when the bundle is older than the kernel.
+- **A sync writes the shelf once**: applying a sync result used to rewrite `library.json` once per book, each time encoding every record and rotating the backup, on the main thread. The whole pass is now one batch and the file is written once, with the same bytes. The sidebar reuses the buttons of the books that stay on the shelf instead of rebuilding the whole table, and the on-disk text model cache is bounded by a total number of bytes as well as by the number of entries.
+- **Base64 without a scan per character**: the polyfill decodes with a lookup table and builds strings in chunks of 0x2000 characters, and the uploads stream from disk instead of reading the whole book into memory.
+
+### Checking a reader page
+
+`tools/reader-snapshot/main.swift` renders an HTML document in a `WKWebView` and writes a PNG of what WebKit really drew (`WKWebView.takeSnapshot`, not `cacheDisplay`, which cannot see the remote rendering layer):
+
+```sh
+swiftc -O -framework WebKit -framework AppKit \
+  apps/mac/tools/reader-snapshot/main.swift -o /tmp/reader-snapshot
+/tmp/reader-snapshot page.html /tmp/page.png --width 900 --height 1200
+```
+
+It reads the file it is given and writes the PNG it is asked for; it touches neither the user's library nor the network.
+
+## Scope of the reader script
+
+The macOS reader script lives in `packages/core/src/main/ets/reader/MacPagerScript.ts` (`buildMacPagerScript(options)`), separate from the phone windowed reader script `ReaderScriptBundle.ts`: the Mac paginates a continuous scroll over the full document, while phones use a window of the document. Swift calls it through `SharedCoreParserBridge.macPagerScript` (JSC `bridge.js` `__macBuildPagerScript`), and `ReaderPagerScript.swift` has been deleted. Non-PDF/CBZ parsers, chapter tables, text models, MOBI/FB2 covers, position conversions (`SyncRules`/`ZenTextLocator`), HTML body sanitization (`HtmlSanitizer`) and document shell assembly (`wrapReaderHtml`) are also single-sourced in core. What stays native on macOS is PDFKit (PDF), the comic view and page streaming (CBZ), EPUB author metadata/cover XML lookups, and AppKit/WebKit UI.
 
 ## Tests and CI
 
-`./tests/run-protocol-vectors.sh` compiles and runs the shared spec vectors plus standalone suites for canonical serialization/verification (`canonical-payload*.json`), sync policy/tombstones/anchor guard/rebase/UTC snapshot naming/GC/manifest fixture shape, `LibraryFileStore` backup/corruption recovery & cache orphans, ZIP bomb limits, HTML sanitizer + CSP, and a Node (`node:vm`) test of the real extracted `ReaderPagerScript` JS (`tests/reader-script-test.mjs`) asserting zero `innerText` reads and O(log N) anchor lookup.
+`./tests/run-protocol-vectors.sh` compiles and runs the shared spec vectors plus standalone suites for canonical serialization/verification (`canonical-payload*.json`), deletion/tombstones, WebDAV relative paths, sync policy/anchor guard/rebase/UTC snapshot naming/GC/manifest fixture shape, and position vectors (position vectors run against both the test-only reference in `tests/support/ZenPositionRules.swift` and production `CorePositionBridge` in JSC; the other pure-rule suites compile the test-only Swift reference copies under `tests/support/` listed above). Production sync and position execution themselves run in core via JSC, covered end-to-end by the JSC bridge suites below. The script also covers `LibraryFileStore` backup/corruption recovery & cache orphans, ZIP bomb limits, bridge + core HTML sanitizer + CSP (`tests/reader-security-test.swift`), and a Node (`node:vm`) test of core `buildMacPagerScript` output (`tests/reader-script-test.mjs`) asserting zero `innerText` reads and O(log N) anchor lookup. It also runs the suites for the native-operation path gate (`tests/run-native-path-policy-test.sh`), the base64 polyfill (`tests/run-base64-test.sh`), the legacy text-model cache pruning helper kept under `tests/support/` (`tests/run-text-model-cache-test.sh`), the position bridge cross-check (`tests/run-position-rules-cross-test.sh`) and the fingerprint of the kernel (`tests/core-source-hash-test.sh`).
 
 GitHub Actions `macos.yml` has top-level `contents: read` permissions, runs the full vector script on `macos-latest`, builds `ARCH=universal` and packages a DMG uploaded as a 30-day build artifact, and on `macos-v*` tags runs a `release` job (`contents: write`) that uploads the DMG with `gh release`.
 
@@ -274,9 +292,9 @@ ARCH=universal ./build.sh   # 显式指定 universal，两种芯片都原生运�
 - 0.4.16 起坚果云传输明显加快：书籍上传/下载最多 3 本并发，用 `uploadTask`/`downloadTask` 在磁盘与网络之间流式传输，不再把整本书读进内存；每次同步只列一次 `objects/books`，不再逐个对象探测。提取出的章节模型新增磁盘缓存 `~/Library/Application Support/IntelReader/TextModelCache`（按路径、大小、修改时间失效，最多 24 本），启动和同步不再重复解析每本 TXT/EPUB，也不会重复解码 MOBI。连接被服务器悄悄关闭时会自动重试一次。localhost mock（0.2 秒延迟、9 本约 630 KB）实测首次下载 3.1 秒，串行基线 8.2 秒；热缓存启动 0.1 秒。真实网络的下限仍取决于坚果云账号自身的带宽与延迟
 - 0.4.17 起坚果云书库栏和同步设置窗口都会显示实时同步状态，而不再只有笼统的“正在同步”：转动的进度指示器，加上“正在下载 2/5…”“正在整理阅读进度…”“正在写入云端快照…”等阶段文字。同步期间“上传 / 下载”按钮会禁用；完成后状态保留为“同步完成 · …”；空闲时若以前同步过，会显示“上次同步 14:32”，而不是只显示“准备同步”。日间和夜间主题使用同一套状态行
 - 0.4.18 起 Mac 上传的快照终于能被极简阅读校验通过。极简阅读并不是对 `readerzen.json` 的原始字节算 `dataSize`/`dataSha256`，而是先去掉顶层 `createdAt`，再用 Foundation 默认转义、排序键、紧凑 JSON 重新序列化后计算；旧版对上传字节做哈希，于是 Mac 新建的每个快照都被手机判为“WebDAV数据校验失败”。新版本按该规范写入摘要，并用五份手机已有快照重算大小与 SHA-256 逐一精确命中验证。同时修复上传后回写：推送结果不再伪装成云端更新（旧逻辑会把 `textProgress` 覆盖成滚动比例并清掉句子锚点），本机没有真实位置的书也不再覆盖手机已有的位置。旧的 Mac 快照仍是原始字节摘要，无法通过校验；需要从 0.4.18 再上传一次来更新根清单
-- WebDAV 设置窗口提供服务商、服务器账号根目录、账号、密码、云端目录（EasyRead（默认）/ ZenReader（兼容））、自动同步、上次同步，并在底部提供“上传到云端 / 从云端下载”；自动同步会自动下载云端新书、上传本机缺少的书籍并交换阅读进度，底部两个按钮用于立即手动同步
+- WebDAV 设置窗口提供服务商、服务器账号根目录、账号、密码、云端目录（EasyRead（默认）/ ZenReader（兼容））、自动同步、上次同步，并在底部提供“双向同步 / 上传到云端 / 从云端下载”三个方向按钮（以及维护按钮“清理残留文件”）；自动同步会自动下载云端新书、上传本机缺少的书籍并交换阅读进度，三个方向按钮用于立即手动同步（双向同步按更新时间合并进度，上传/下载单向覆盖对应一侧进度）；WebDAV 书库卡片在「上传 / 下载」正下方也提供「双向同步」按钮（与「上传 + 下载」等宽对齐），菜单“书库 → 双向同步”（`⌘R`）直接执行双向同步
 - WebDAV 书库右键“从 WebDAV 删除并移出书架”会写入删除快照（`isRemove` 与文件墓碑），同时移除本机书架与下载缓存，旧快照仍保留
-- 标题“简阅”旁的“清理书架”只清除当前书架记录，不删除所选文件夹中的书籍文件，也不删除 WebDAV 云端快照；更换文件夹后可借此避免重复书籍
+- 标题“EasyRead”旁的“清理书架”只清除当前书架记录，不删除所选文件夹中的书籍文件，也不删除 WebDAV 云端快照；更换文件夹后可借此避免重复书籍
 - 0.5.0 起 MOBI、AZW、AZW3 不再依赖 Calibre。`MOBIParser.swift` 直接读取 Palm 数据库、PalmDOC 与 HUFF/CDIC 压缩、KF8 的骨架/片段表、FDST 文本流和图片资源，因此一台什么都没安装的 Mac 只要装上 EasyRead 就能读全部支持的格式。四本真实书籍的提取文本与 Calibre 生成的 EPUB 逐字符一致，解析耗时 0.15–0.95 秒，而不是原来的分钟级。带 DRM 的 Kindle 书仍会明确提示无法解码。渲染页缓存与章节模型缓存的版本号已提升，旧的 Calibre 结果不会被复用
 - 0.5.1 起 EPUB 也完全进程内解析：`ZipArchive.swift` 直接读取 ZIP 中央目录，并用 macOS 自带的系统 zlib 解压，不再启动 `/usr/bin/unzip`；章节直接从内存读取，只把图片和字体写入阅读目录。合并章节时会重写 `../images/…` 这类相对资源路径，修复了 EPUB 插图此前在单页阅读器中不显示的问题（用真实 77 条目 EPUB 验证，全部图片引用均可解析）。阅读进度最多每 0.8 秒合并写入一次 `library.json`（退出前强制 flush），坚果云书架百分比只在滚动停止后重算，不再每 1% 触发一次全表搜索
 - 0.6.0 起阅读器有真正的目录与全书搜索：目录按钮用同步同一份缓存章节表生成 TXT/EPUB/MOBI/AZW 目录，Markdown 用标题锚点，PDF 用大纲，FB2 用章节标题，CBZ 用页码；点击任意一行即可跳转。搜索按钮（或 ⌘F）会显示查找条，HTML 书籍用 `WKWebView.find`，PDF 用 `PDFDocument.findString` 并高亮匹配。新增内置 FB2 与 CBZ 格式；同步会按“路径 + 大小 + 修改时间”缓存 SHA-256；MOBI 首次打开与首次同步共用同一份解析结果；窗口失焦时也会落盘阅读进度
@@ -296,11 +314,11 @@ ARCH=universal ./build.sh   # 显式指定 universal，两种芯片都原生运�
 - Markdown 阅读：支持 `.md` / `.markdown`，渲染标题、列表、任务列表、引用、代码块、表格、链接和本地图片
 - PDF 阅读：连续页面、自动缩放
 - EPUB 阅读：解压并按 spine 合并章节后使用 WebKit 渲染
-- MOBI、AZW、AZW3：由内置 `MOBIParser.swift` 解码（PalmDOC、HUFF/CDIC、KF8），不依赖任何外部工具，也不修改 iCloud 原文件
-- FB2：由 `FB2Renderer.swift` 渲染章节、标题、诗歌、引用、表格和内嵌 base64 图片
+- MOBI、AZW、AZW3：由共享内核 `packages/core` 的 MOBI 解析器在 JavaScriptCore 中解码（PalmDOC、HUFF/CDIC、KF8），不依赖任何外部工具，也不修改 iCloud 原文件
+- FB2：由共享内核 `renderFB2` 渲染章节、标题、诗歌、引用、表格和内嵌 base64 图片
 - CBZ 漫画：由 `ComicRenderer.swift` 按自然文件名顺序显示页面，目录中可直接选页
-- RTF：由 `RTFRenderer.swift` 渲染段落、强调和中文编码
-- DOCX：由 `DOCXRenderer.swift` 渲染标题、加粗斜体、内嵌图片；表格按段落顺次显示
+- RTF：由共享内核 `renderRTF` 渲染段落、强调和中文编码
+- DOCX：由共享内核 `renderDOCX` 渲染标题、加粗斜体、内嵌图片；表格按段落顺次显示
 - EPUB 可选出版方排版：菜单“显示 → 使用出版方排版”，内联书内 CSS 并重写资源路径
 - 书签与笔记：⌘D 加书签、⌘⇧N 加笔记、⌘⇧B 打开面板；面板中选中条目后可用“编辑”修改笔记（也可为书签补写笔记），保存在 `~/Library/Application Support/IntelReader/bookmarks.json`
 - 图片懒加载：EPUB、MOBI、FB2、DOCX、CBZ 的图片接近视口时才解码
@@ -324,25 +342,19 @@ ARCH=universal ./build.sh   # 显式指定 universal，两种芯片都原生运�
 - `Sources/EasyRead/main.swift`：程序入口、`MainViewController` 与 `AppDelegate`（约 2,000 行，其余模块拆到下列独立文件）
 - `Sources/EasyRead/LibraryModels.swift`：本地化 `L`、`BookSource`、`LibraryShelf`、`LibraryBook`（新增持久化 `zenObjectID`）、`ReaderChapter`、`ZenBookCache` 与孤儿缓存清理
 - `Sources/EasyRead/LibraryFileStore.swift`：纯 Foundation 的 `LibraryFileStore`（原子写、`.bak` 备份轮换、`.corrupt-<时间戳>` 保留损坏原件、失败恢复与禁止自动覆盖保护）与 `LibraryStore`
-- `Sources/EasyRead/CanonicalJSON.swift`：规范 JSON 序列化（`%.17g` 数字、`-0` 归一为零、`/` 转义、按 UTF-8 字节序排键）与 `dataSha256`/`dataSize` 校验
-- `Sources/EasyRead/ZenSnapshotRules.swift`：UTC 快照命名 `yyyyMMdd-HHmmss-SSS-<6hex>`、快照时间解析、`manifest` 构建与 7 天 GC 纯规则
-- `Sources/EasyRead/ZenSyncPolicy.swift`：纯进度冲突决策（含回退 0% 上传）、墓碑下载/上传/书架移除规则、锚定护栏与三方合并 `rebaseFiles`
-- `Sources/EasyRead/ZenReaderSync.swift`：同步主流程、ETag 条件发布 + 412 rebase + 历史快照 GC、文本模型与后台 `zenProgress` 计算缓存
-- `Sources/EasyRead/WebDAVClient.swift`：`ZenReaderWebDAVClient`（条件 PUT、ETag 读取、`deleteSnapshotFolder`、保留 `objects/` 删除白名单）、远端目录/服务商配置与错误类型
+- `Sources/EasyRead/ZenReaderSync.swift`：薄封装 `SharedCoreSyncBridge` 与 `CorePositionBridge`，负责钥匙串读取、参数转换与结果映射回主线程 `LibraryStore`（先导入再更新后移除），并定义 UI/壳层同步方向枚举 `ZenSyncMode`（映射为 core 的 `sync`/`upload`/`download`）；目录表优先读缓存 `chapters.json` 再回退 core 桥接目录，PDF 走 PDFKit、CBZ 走原生漫画页表
+- `tests/support/`（**仅供测试编译**的 Swift 规则参考副本，不进 App 二进制，`build.sh` 不会编译）：`DeletionRule.swift`（含 `DeletionRule` 与 `TombstoneRule`）、`CanonicalJSON.swift`、`ZenSnapshotRules.swift`、`ZenSyncPolicy.swift`、`WebDavPathRule.swift`、`ZenPositionRules.swift` 与仅供缓存测试的旧 `ZenTextModelStore.swift`。生产同步、删除/墓碑、规范 JSON 与路径校验规则全部在 JavaScriptCore 中运行 `packages/core`。
+- `Sources/EasyRead/SharedCoreRuntime.swift` / `SharedCoreSyncBridge.swift` / `SharedCoreParserBridge.swift`：通过系统 JavaScriptCore 运行共享内核 `packages/core` 的桥接层（同步引擎、WebDAV 客户端与非 PDF 解析器）；`SharedCoreSyncBridge` 只维护同步会话内工作书架，密码只驻留内存不落盘
+- `Sources/EasyRead/SharedCorePathPolicy.swift`：原生操作闸门，把共享内核限制在本 App 自己的目录、调用方声明的路径与账号服务器主机内
+- `Sources/EasyRead/ReaderCoreBridge.swift`：`CorePositionBridge`（在 JSC 内用 core `SyncRules`/`ZenTextLocator` 与 JS 侧有界 `TextModel` 缓存做位置换算）与 `ReaderDocumentBuilder`（core `HtmlSanitizer.sanitizeBody` + `wrapReaderHtml` 加 macOS 严格 nonce CSP 模板）
+- `Sources/EasyRead/WebDAVClient.swift`：`ZenReaderWebDAVClient`（只做账号地址与凭据格式校验）、远端目录/服务商配置与错误类型；实际 WebDAV 流量由共享内核发起
 - `Sources/EasyRead/KeychainStore.swift`：静默钥匙串读写；正式非 ad-hoc 签名用仅信任自身的受限 ACL，仅 ad-hoc/未签名本地开发构建用开放 ACL
-- `Sources/EasyRead/ReaderHtmlSanitizer.swift`：线性扫描白名单 HTML 清洗、严格 CSP 与文档包装 `wrapDocument`
-- `Sources/EasyRead/BookImporter.swift`：书籍导入与 HTML 文档构建（EPUB、MOBI、TXT、Markdown）及同文件内 EPUB XML 解析器
+- `Sources/EasyRead/BookImporter.swift`：书籍导入与阅读页构建（非 PDF 文本格式走共享内核解析并写入持久缓存与 `chapters.json` 目录侧车文件，`contentCacheVersion` 为 `"9"`，PDF 原生 PDFKit、CBZ 原生漫画视图）
 - `Sources/EasyRead/FolderLibrary.swift`：`CloudFolderSync`、`FolderBookScanner`、`FolderLibraryStore`
 - `Sources/EasyRead/ReaderViewController.swift`、`SidebarViewController.swift`、`ZenSyncSettingsWindowController.swift`、`ShelfButtons.swift`：阅读器、侧栏、同步设置窗口与书架控件
-- `Sources/EasyRead/MarkdownRenderer.swift`：阅读器使用的轻量 Markdown → HTML 渲染器，不依赖第三方库
-- `Sources/EasyRead/MOBIParser.swift`：内置的 MOBI/AZW/AZW3 解码器（PalmDOC、HUFF/CDIC、KF8 重组、图片），不依赖第三方库
-- `Sources/EasyRead/ZipArchive.swift`：内置的 EPUB ZIP 读取器，使用 macOS 系统 zlib，不依赖第三方库
-- `Sources/EasyRead/FB2Renderer.swift`：FB2（FictionBook）转 HTML 渲染器
+- `Sources/EasyRead/ZipArchive.swift`：内置的 ZIP 读取器（供原生 CBZ 漫画流式读取与封面元数据查询使用），使用 macOS 系统 zlib，不依赖第三方库
 - `Sources/EasyRead/ComicRenderer.swift`：CBZ 漫画页面渲染器
 - `Sources/EasyRead/ComicReaderView.swift`：原生单页/双页漫画阅读视图，页面按需加载
-- `Sources/EasyRead/RTFRenderer.swift`：RTF 文本渲染器
-- `Sources/EasyRead/DOCXRenderer.swift`：DOCX（WordprocessingML）渲染器
-- `Sources/EasyRead/ChapterHeading.swift`：共用的章节标题判断
 - `Sources/EasyRead/BookmarkStore.swift`：书签/笔记持久化（`bookmarks.json`）
 - `Info.plist`：App 元数据与全部 12 种扩展名的文档类型及 UTI 声明（`CFBundleDocumentTypes` + `UTImportedTypeDeclarations`）
 - `build.sh`：构建 `universal`（默认）、`arm64` 或 `x86_64` 的脚本；本地默认整包 ad-hoc 签名，设置 `CODESIGN_IDENTITY` 时使用 Developer ID + hardened runtime 签名
@@ -385,12 +397,37 @@ DMG 内含 App、“应用程序”文件夹快捷方式和双语安装说明。
 
 - **快照命名与选最新**：新快照目录名为 UTC `yyyyMMdd-HHmmss-SSS-<6位小写hex>`（避免两台设备同毫秒撞目录），解析兼容旧 `yyyyMMdd-HHmmss-SSS` 与 `-<hex>` 后缀；`latestSnapshotIfExists` 优先按根 `manifest.json` 的 `dataPath` 读取，并在 manifest 带 `dataSha256`/`dataSize` 时按规范载荷（去掉顶层 `createdAt`）重算校验——校验不符直接报错停止同步，绝不当成“空快照”回退覆盖；仅根 manifest/`dataPath` 缺失（404）或所指正文 404 时回退列目录，按正文 `createdAt` 最大选最新且同样校验候选 manifest 摘要。
 - **ETag 条件发布与并发合并**：写新快照目录与目录内 `manifest.json` 后，用 `If-Match`（有 ETag）或 `If-None-Match: *`（根 manifest 404）条件 PUT 根 `manifest.json`；收到 HTTP 412 最多重试 4 次，每轮重新 GET 根 manifest 与最新快照正文（先校验摘要）后用 `rebaseFiles` + `mergeTombstones` 三方合并（远端删除墓碑不被本机进度编辑顶活）并退避 0.3/0.8/1.5 秒。服务器 GET 200 不返回 ETag 时退化为重读后立即合并 PUT。云端删书同样走这条安全发布路径，且**先提交墓碑快照与根 manifest 成功，再删除 `objects/` 中无其他存活条目引用的文件**（`deleteObject` 仍严格限制 `objects/` 路径）。
-- **墓碑与防清架护栏**：同步在下载前先收集 `tombstones`，下载候选、书架移除、上传候选过滤与上传预览使用同一套 `isRemove`/`isTombstoned` 规则（本机 `LibraryBook.zenObjectID` 持久化保存，匹配到 entry 或上传成功后自动回写）。无理由“消失清理”（vanished sweep）只清 `ZenBookCache` 镜像，且要求快照非空并满足锚定护栏（至少一个本机云端书架身份仍在快照中出现）；空快照或外来布局快照绝不清空书架。显式 `isRemove` 与 `tombstones` 精确删除不受锚定限制。进度冲突统一走 `ZenSyncPolicy.progressDecision`（与 core 一致，本机较新的时间戳即使回退到 0% 也允许 push）。
+- **墓碑与防清架护栏**：同步在下载前先收集 `tombstones`，下载候选、书架移除、上传候选过滤与上传预览使用同一套 `isRemove`/`isTombstoned` 规则（本机 `LibraryBook.zenObjectID` 持久化保存，匹配到 entry 或上传成功后自动回写）。无理由“消失清理”（vanished sweep）只清 `ZenBookCache` 镜像，且要求快照非空并满足锚定护栏（至少一个本机云端书架身份仍在快照中出现）；空快照或外来布局快照绝不清空书架。显式 `isRemove` 与 `tombstones` 精确删除不受锚定限制。进度冲突统一由 JSC 中 core `ZenSyncEngine` 处理（本机较新的时间戳即使回退到 0% 也允许 push）；旧 Swift `ZenSyncPolicy` 仅作为测试参考副本保留在 `tests/support/`。
 - **历史快照与本地书架安全**：根 manifest 提交成功后仅 best-effort 清理不在最新历史保护集合中、且时间戳距今满 7 天的合法快照目录（复用 `deleteSnapshotFolder` 严格校验名称，单个失败忽略）。`library.json` 保持顶层数组格式，覆盖前把旧文件轮换成 `library.json.bak`；主文件损坏时保留 `library.json.corrupt-<时间戳>` 原件并从 `.bak` 恢复，双坏时保留原件、弹窗提示用户，并在用户做出真实更改前禁止后台用空书架覆盖。`ZenBookCache` 只清理没有任何书架 `path` 引用的孤儿文件，不动离线仍需阅读的被引用缓存。
-- **渲染与解压安全**：所有 HTML 渲染路径统一过 `ReaderHtmlSanitizer` 白名单清洗并带每次文档随机 nonce 的 CSP（书内 `<script>` 无执行机会，阅读器脚本由 `evaluateJavaScript` 注入可在此 CSP 下正常执行）；本地相对图片、`file:`、`data:image/...`、`easyread-comic:` 正常显示，远程图片被 CSP 拦截；阅读器已改用公开 `underPageBackgroundColor` 替代私有 KVC。`ZipArchive` 限制单条目解压上限默认 256MB、单次解压会话累计预算默认 1.5GB 和超大压缩比炸弹，解压前检查不盲目预分配。
+- **渲染与解压安全**：所有 HTML 阅读文档的正文统一在 JSC 内过 core `HtmlSanitizer.sanitizeBody` 白名单清洗并由 `wrapReaderHtml` 组装带每次文档随机 nonce 的严格 CSP（书内 `<script>` 无执行机会，阅读器脚本由 `evaluateJavaScript` 注入可在此 CSP 下正常执行）；本地相对路径图片、`https:` 图片与安全的位图 `data:image/...` 正常显示（原生 CBZ 滚动页通过专用包装参数保留 `easyread-comic:` 页地址），非回环 `http:` 图片仍被 sanitizer 剥除且 CSP `img-src` 不放行 `http:`；阅读器已改用公开 `underPageBackgroundColor` 替代私有 KVC。`ZipArchive` 限制单条目解压上限默认 256MB、单次解压会话累计预算默认 1.5GB 和超大压缩比炸弹，解压前检查不盲目预分配。
 - **性能**：翻页脚本 `anchorRect` 改为在共享文本索引上用原生 `indexOf` + 二分查找文本节点定位（O(log N)，不再遍历全部块元素读 `innerText` 触发强制 reflow）；书架 `zenProgress` 文本定位放到后台串行队列并加 256 条 LRU 缓存，回主线程写回前校验该书仍在打开且锚点未过期。
 
-MOBI、AZW、AZW3 文件由内置解析器在后台线程解码，图片只写入临时目录，不再启动任何外部转换程序。带 DRM 的 Kindle 电子书无法解码，会显示明确提示。
+### 共享内核桥接的加固（当前版本）
+
+- **原生操作有闸门**：共享内核通过 `SharedCoreRuntime` 的原生操作访问文件系统，`SharedCorePathPolicy` 决定这一轮调用能碰什么——写、mkdir 与删除只允许 `~/Library/Application Support/IntelReader` 与临时目录；读允许这两个根目录加上调用方为本轮声明的书路径；HTTP 只允许 `http`/`https` 且主机必须在 WebDAV 账号声明的主机集合内。被拒绝的操作返回结构化错误，不会崩溃。解析桥声明要打开的书与工作目录，同步桥声明书架、云端书目录与服务器主机。
+- **每轮同步结束缓存必清**：内核的文本模型含全书文本。JavaScript 侧在成功与失败两条路径上都清空本轮缓存，Swift 侧在调用返回时再清一次（`defer` 双保险），因此超时的同步也不会把整本书留在 JavaScriptCore 堆里。
+- **取消按轮次隔离**：每次内核调用都是一个独立轮次（带 token），内核询问“本轮是否被取消”时会把 token 带回来，所以取消只会命中发起它的那一轮；同步被取消后，计划、清理残留与测试连接照常工作。WebDAV 同步窗口新增“取消同步”按钮，调用 `ZenReaderSync.cancelSync()`。
+- **构建不会用旧内核**：`manifest.json` 记录 `coreSourceSha256`——`packages/core` 整棵源码树的指纹（排序后的相对路径 + 每个文件的 SHA-256 聚合哈希）。`tools/build-core-bundle.mjs --check` 会校验该哈希与当前源码树一致，并发现预构建目录里多余的陈旧文件；`build.sh` 在无 esbuild 回退到预构建副本之前先校验指纹，不一致直接报错退出（提示先跑 `node tools/build-core-bundle.mjs`）。
+- **一次同步只写一次书架**：过去一次同步导入/更新 N 本书会在主线程做 N 次全量 `library.json` 编码 + `.bak` 轮换 + 原子写；现在整轮同步是一个批次，文件只写一次且字节一致。侧栏刷新复用仍在书架上的书按钮，不再整表重建；磁盘文本模型缓存同时受条目数与总字节数限制，按 LRU 淘汰。
+- **base64 不再逐字符扫描**：polyfill 改用查表解码，按 0x2000 字符分块拼字符串；上传改为从磁盘流式发送，整本书不再一次性读进内存。
+
+### 检查阅读页渲染
+
+`tools/reader-snapshot/main.swift` 用 `WKWebView` 渲染 HTML 文档并把 WebKit 真正画出的内容写成 PNG（用 `takeSnapshot`，不用 `cacheDisplay`——后者看不到 WKWebView 的远程渲染层，只会截出白页）：
+
+```sh
+swiftc -O -framework WebKit -framework AppKit \
+  apps/mac/tools/reader-snapshot/main.swift -o /tmp/reader-snapshot
+/tmp/reader-snapshot page.html /tmp/page.png --width 900 --height 1200
+```
+
+它只读取传入的文件并写出指定路径的 PNG，不碰用户书库，也不访问网络。
+
+### 阅读器脚本与解析器的单源范围
+
+macOS 阅读器分页脚本单源在 `packages/core/src/main/ets/reader/MacPagerScript.ts`（`buildMacPagerScript(options)`），与手机端窗口化脚本 `ReaderScriptBundle.ts` 各自对应不同分页模型；Swift 侧通过 `SharedCoreParserBridge.macPagerScript` 调 JSC 桥生成并注入，原来的 `ReaderPagerScript.swift` 已删除。非 PDF/CBZ 解析、目录章节表、`textModel` 与位置换算、MOBI/FB2 封面提取、HTML 白名单消毒（`HtmlSanitizer`）与文档外壳包装（`wrapReaderHtml`）也全部单源在 core；原生保留 PDFKit（PDF）、CBZ 漫画视图与页流式读取、`ZipArchive`（原生漫画/元数据用）以及 AppKit/WebKit UI。
+
+自共享内核桥接接入后，同步主流程（含墓碑先发布再删 blob、ETag 条件发布 + 412 rebase、7 天历史快照 GC、`isRemove` 孤儿文件清理与 7 天安全期深度清理、缺本地副本自愈补下载）由 JavaScriptCore 中的共享 `packages/core` `ZenSyncEngine` 执行，并通过 `SharedCoreSyncBridge` 的工作书架映射回主线程 `LibraryStore`；MOBI/AZW/AZW3、EPUB、TXT、Markdown、FB2、RTF、DOCX 的解析同样由共享内核在后台线程解码，图片写入阅读缓存目录，不启动任何外部转换程序（目录模式下 iCloud EPUB 文件夹先打包成临时 ZIP）。PDF 与 CBZ 保持原生阅读器。带 DRM 的 Kindle 电子书无法解码，会显示明确提示。源码说明详见 `tools/SHARED_CORE_BRIDGE.md`；测试新增 `tests/run-jsc-bridge-test.sh`、`tests/run-parser-jsc-bridge-test.sh`、`tests/run-sync-jsc-bridge-test.sh`，以及本轮加固的 `tests/run-native-path-policy-test.sh`（原生操作闸门）、`tests/run-base64-test.sh`（base64 polyfill）、`tests/run-text-model-cache-test.sh`（文本模型缓存上限）与 `tests/core-source-hash-test.sh`（内核指纹，全部已接入 `tests/run-protocol-vectors.sh`）。
 
 ## 免费使用
 
@@ -464,6 +501,6 @@ EasyRead 读取最新的 `readerzen.json` 快照，下载的书籍保存在 `~/L
 - 其他设备需要自行执行一次同步，才能读到 Mac 新建的快照。
 - WebDAV 密码只保存在 macOS 钥匙串；除本机测试用的 localhost 外只接受 HTTPS。读取全程静默，不弹系统钥匙串授权窗口。
 - PDF 按页码同步；TXT、EPUB 按章节号加章内字符位置同步；MOBI、AZW、AZW3 因内置解析器的章节划分可能与手机不同，位置为近似值。
-- Markdown、FB2、CBZ、RTF、DOCX 是 Mac 本机阅读格式。ZenReader 兼容端没有对应渲染器，因此 WebDAV 上传会跳过 `.md` / `.markdown` / `.fb2` / `.cbz` / `.rtf` / `.docx` 文件：它们只留在本机书架，不会写入云端快照。
+- 跨端 WebDAV 同步的格式白名单以 `packages/spec/fixtures/sync-formats.json` 为准（共 12 种扩展名，含 Markdown、FB2、CBZ、RTF、DOCX），上传过滤由同步内核中的 core `BookFormats.isPhoneSyncable` 执行。
 
 “书库”就是所选的一个文件夹：可以是 iCloud Drive 中的“极简阅读”，也可以是这台 Mac 上的任意文件夹。点文件夹按钮选择，点“扫描”刷新书籍列表；iCloud Drive 中的文件夹会被扫描并读取，普通 Mac 文件夹则直接引用原文件，不会上传到任何地方。

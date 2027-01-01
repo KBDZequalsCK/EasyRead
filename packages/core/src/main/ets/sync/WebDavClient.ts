@@ -1,6 +1,7 @@
 import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
-import { normalizeWebDavRoots, WebDavUrlError, webDavUrl } from './WebDavUrl';
-import { base64Utf8, propfindHrefs, utf8Decode, utf8Encode } from './Encoding';
+import { isDeletableObjectPath } from './ObjectPathRule';
+import { isSafeRelativePath, normalizeWebDavRoots, WebDavUrlError, webDavUrl } from './WebDavUrl';
+import { base64Utf8, parsePropfindEntryInfos, propfindHrefs, PropfindEntryInfo, utf8Decode, utf8Encode } from './Encoding';
 import { SyncRules } from './SyncRules';
 import { sha256Text } from './Sha256';
 
@@ -74,6 +75,8 @@ const PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?>' +
   '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>';
 const SNAPSHOT_NAME_PATTERN = /^\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$/;
 const SEVEN_DAYS_MS = 7 * 24 * 3600 * 1000;
+const PROPFIND_LIST_BODY =
+  '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getlastmodified/></D:prop></D:propfind>';
 
 /**
  * WebDAV client for the ZenReader snapshot protocol.
@@ -256,6 +259,9 @@ export class WebDavClient {
     }
     const spec = new WebDavTransportSpec();
     spec.method = method;
+    if (!isSafeRelativePath(relativePath)) {
+      throw new WebDavError('拒绝请求无效的云端路径');
+    }
     spec.url = webDavUrl(baseUrl, relativePath);
     spec.headers = headers;
     spec.bodyText = bodyText;
@@ -361,6 +367,19 @@ export class WebDavClient {
     names.sort();
     names.reverse();
     return names;
+  }
+
+  /** Lists non-collection entries below a folder together with server mtimes. */
+  async fileEntriesWithDates(folder: string): Promise<PropfindEntryInfo[]> {
+    const result = await this.requestWithRetry(this.rootUrl, 'PROPFIND', folder + '/', '1',
+      'application/xml; charset=utf-8', PROPFIND_LIST_BODY, null, '', '');
+    if (result.status === 404) {
+      return [];
+    }
+    if (result.status !== 207 && result.status !== 200) {
+      throw new WebDavError('无法列出云端文件（HTTP ' + result.status + '）', result.status);
+    }
+    return parsePropfindEntryInfos(utf8Decode(result.bytes)).filter((e: PropfindEntryInfo) => !e.isFolder);
   }
 
   async fileNames(folder: string): Promise<string[]> {
@@ -580,11 +599,11 @@ export class WebDavClient {
    * error.
    */
   async deleteObject(relativePath: string): Promise<boolean> {
-    // Only blobs below objects/ may be deleted. A snapshot comes from another
-    // device and could name any path; a ".." segment would let it reach
-    // outside the library folder.
+    // Only a named blob file below objects/ may be deleted. A snapshot comes
+    // from another device and could name any path; a collection would take
+    // everything below it with it.
     const clean = relativePath.trim();
-    if (clean.indexOf('objects/') !== 0 || clean.indexOf('..') >= 0) {
+    if (!isDeletableObjectPath(clean)) {
       throw new WebDavError('拒绝删除 objects/ 之外的路径');
     }
     const result = await this.requestWithRetry(this.rootUrl, 'DELETE', clean, '', '', '', null, '', '');
@@ -847,12 +866,14 @@ export class WebDavClient {
    * Priority:
    * 1. Root manifest `dataPath` (verified against dataSha256/dataSize when the
    *    manifest supplies them). Hash/size mismatch or corrupt/truncated JSON
-   *    throws WebDavError and NEVER falls back to another snapshot. Only a 404
-   *    on `dataPath` or a missing root manifest falls back.
-   * 2. Up to 12 newest snapshot folders from directory listing: each candidate
-   *    uses its own `manifest.json` checksums when present (else legacy strict
-   *    parse), and the candidate with the largest body `createdAt` wins (folder
-   *    timestamp when body `createdAt` is missing/0; ties broken by larger name).
+   *    throws WebDavError and NEVER falls back to another snapshot. A root
+   *    manifest without a `dataPath` is an error as well: only a 404 on the
+   *    root manifest or on the body its `dataPath` names may fall back.
+   * 2. Every snapshot folder of the directory listing, newest folder
+   *    timestamp first: each candidate uses its own `manifest.json` checksums
+   *    when present (else legacy strict parse), and the candidate with the
+   *    largest body `createdAt` wins (folder timestamp when body `createdAt`
+   *    is missing/0; ties broken by larger name).
    */
   async latestSnapshotOrNull(): Promise<SnapshotInfo | null> {
     await this.ensureRoot();
@@ -888,6 +909,12 @@ export class WebDavClient {
       expectedSha = SyncRules.str(manifest, 'dataSha256', '');
       const sizeNode = manifest.get('dataSize');
       expectedSize = sizeNode !== null ? Math.trunc(sizeNode.asNumber(0)) : 0;
+      if (preferredPath.length === 0) {
+        // The root manifest exists but names no snapshot body. Falling back to
+        // the directory listing would silently read a different snapshot than
+        // the server committed, so this is an error.
+        throw new WebDavError('云端清单缺少 dataPath，无法读取云端快照');
+      }
     }
 
     if (preferredPath.length > 0) {
@@ -911,14 +938,26 @@ export class WebDavClient {
     if (names.length === 0) {
       return null;
     }
-    const limit = Math.min(names.length, 12);
+    // Every valid snapshot folder is a candidate: the folder name only says
+    // when a folder was created, not which body is the newest one. The
+    // candidates are visited newest folder timestamp first so that the
+    // usual case needs the fewest requests.
+    const candidates = names.slice();
+    candidates.sort((a: string, b: string): number => {
+      const left = SyncRules.dateFromSnapshot(a);
+      const right = SyncRules.dateFromSnapshot(b);
+      if (left !== right) {
+        return right - left;
+      }
+      return a < b ? 1 : (a > b ? -1 : 0);
+    });
     let bestInfo: SnapshotInfo | null = null;
     let bestTime = -1;
     let bestName = '';
     let lastError: WebDavError | null = null;
 
-    for (let i = 0; i < limit; i++) {
-      const name = names[i];
+    for (let i = 0; i < candidates.length; i++) {
+      const name = candidates[i];
       const defaultBodyPath = 'snapshots/' + name + '/readerzen.json';
       let bodyPath = defaultBodyPath;
       let sha = '';

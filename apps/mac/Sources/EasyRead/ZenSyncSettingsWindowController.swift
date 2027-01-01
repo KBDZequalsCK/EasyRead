@@ -6,6 +6,7 @@ final class ZenSyncSettingsWindowController: NSWindowController {
     var onCleared: (() -> Void)?
     var onRequestUpload: (() -> Void)?
     var onRequestDownload: (() -> Void)?
+    var onRequestBidirectional: (() -> Void)?
 
     private let sync = ZenReaderSync.shared
     private let serverField = NSTextField()
@@ -23,10 +24,14 @@ final class ZenSyncSettingsWindowController: NSWindowController {
     private let testButton = NSButton()
     private let saveButton = NSButton()
     private let clearButton = NSButton()
+    private let bidirectionalNowButton = NSButton()
     private let uploadNowButton = NSButton()
     private let downloadNowButton = NSButton()
+    private let cleanupButton = NSButton()
+    private let cancelButton = NSButton()
     private let closeButton = NSButton()
     private var isTesting = false
+    private var isCleaning = false
     private var isManualSyncing = false
     private var lastSelectedProvider: ZenWebDAVProvider?
     private weak var settingsRootView: NSView?
@@ -177,34 +182,62 @@ final class ZenSyncSettingsWindowController: NSWindowController {
         saveButton.image = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)
         saveButton.keyEquivalent = "\r"
 
+        bidirectionalNowButton.title = L("双向同步", "Sync Both Ways")
+        bidirectionalNowButton.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        bidirectionalNowButton.keyEquivalent = ""
         uploadNowButton.title = L("上传到云端", "Upload to Cloud")
         uploadNowButton.image = NSImage(systemSymbolName: "icloud.and.arrow.up", accessibilityDescription: nil)
-        uploadNowButton.bezelColor = .controlAccentColor
         uploadNowButton.keyEquivalent = ""
         downloadNowButton.title = L("从云端下载", "Download from Cloud")
         downloadNowButton.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: nil)
 
-        for button in [clearButton, testButton, saveButton, uploadNowButton, downloadNowButton] {
+        for button in [clearButton, testButton, saveButton, bidirectionalNowButton, uploadNowButton, downloadNowButton] {
             button.bezelStyle = .rounded
             button.imagePosition = .imageLeading
             button.target = self
         }
-        for button in [clearButton, testButton, saveButton] {
+        cleanupButton.title = L("清理残留文件", "Clean Leftovers")
+        cleanupButton.bezelStyle = .rounded
+        cleanupButton.font = NSFont.systemFont(ofSize: 12)
+        cleanupButton.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+        cleanupButton.imagePosition = .imageLeading
+        cleanupButton.target = self
+        cleanupButton.action = #selector(cleanupClicked)
+        cleanupButton.toolTip = L(
+            "清理已标记删除且无人引用的孤儿文件，以及满 7 天且无活记录引用的残留；不会删除仍在书架上的书。",
+            "Removes orphan files of deleted entries and unreferenced leftovers older than 7 days; never removes books on your shelf."
+        )
+
+        cancelButton.title = L("取消同步", "Cancel Sync")
+        cancelButton.image = NSImage(systemSymbolName: "stop.circle", accessibilityDescription: nil)
+        cancelButton.bezelStyle = .rounded
+        cancelButton.font = NSFont.systemFont(ofSize: 12)
+        cancelButton.imagePosition = .imageLeading
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelClicked)
+        cancelButton.toolTip = L(
+            "停止正在进行的同步。已经开始的请求会先结束。",
+            "Stops the running sync. A request that already started finishes first."
+        )
+        cancelButton.isHidden = true
+
+        for button in [clearButton, testButton, saveButton, cleanupButton] {
             button.font = NSFont.systemFont(ofSize: 12)
         }
-        for button in [uploadNowButton, downloadNowButton] {
+        for button in [bidirectionalNowButton, uploadNowButton, downloadNowButton] {
             button.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         }
         clearButton.action = #selector(clearClicked)
         testButton.action = #selector(testClicked)
         saveButton.action = #selector(saveClicked)
+        bidirectionalNowButton.action = #selector(bidirectionalNowClicked)
         uploadNowButton.action = #selector(uploadNowClicked)
         downloadNowButton.action = #selector(downloadNowClicked)
         clearButton.contentTintColor = .systemRed
 
         let footerLabel = NSTextField(wrappingLabelWithString: L(
-            "WebDAV 密码仅保存在 macOS 钥匙串。自动同步也会上传本机书籍，只新建快照；手动上传前仍会再次确认；删除书籍请在书库中右键操作。",
-            "The WebDAV password lives only in the macOS Keychain. Automatic sync also uploads local books and only creates new snapshots; manual uploads still ask for confirmation; to delete a book, right-click it in the library."
+            "双向同步按最后阅读时间合并两端进度，较新的一方优先；上传 / 下载是单向覆盖对应一侧的进度，适合明确以某一端为准时手动对齐。密码仅保存在 macOS 钥匙串；删除书籍请在书库中右键操作。",
+            "Sync Both Ways merges positions by last-read time (newer wins). Upload and Download overwrite one side's positions for manual one-way alignment. Password stays in macOS Keychain; right-click a book in the shelf to delete it."
         ))
         footerLabel.font = NSFont.systemFont(ofSize: 10)
         footerLabel.textColor = .secondaryLabelColor
@@ -238,12 +271,15 @@ final class ZenSyncSettingsWindowController: NSWindowController {
          autoSyncCheckbox, autoHint, lastSyncLabel].forEach { add($0, to: card) }
         add(statusLabel, to: root)
         add(syncSpinner, to: root)
+        add(cancelButton, to: root)
         add(testButton, to: root)
         add(saveButton, to: root)
         add(clearButton, to: root)
         add(actionDivider, to: root)
+        add(bidirectionalNowButton, to: root)
         add(uploadNowButton, to: root)
         add(downloadNowButton, to: root)
+        add(cleanupButton, to: root)
         add(footerLabel, to: root)
 
         NSLayoutConstraint.activate([
@@ -340,12 +376,15 @@ final class ZenSyncSettingsWindowController: NSWindowController {
 
             statusLabel.topAnchor.constraint(equalTo: card.bottomAnchor, constant: 10),
             statusLabel.leadingAnchor.constraint(equalTo: syncSpinner.trailingAnchor, constant: 6),
-            statusLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -26),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: cancelButton.leadingAnchor, constant: -8),
             statusLabel.heightAnchor.constraint(equalToConstant: 16),
             syncSpinner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
             syncSpinner.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
             syncSpinner.widthAnchor.constraint(equalToConstant: 12),
             syncSpinner.heightAnchor.constraint(equalToConstant: 12),
+            cancelButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -26),
+            cancelButton.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
+            cancelButton.heightAnchor.constraint(equalToConstant: 22),
 
             testButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 10),
             testButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
@@ -356,14 +395,22 @@ final class ZenSyncSettingsWindowController: NSWindowController {
             clearButton.centerYAnchor.constraint(equalTo: testButton.centerYAnchor),
             clearButton.leadingAnchor.constraint(equalTo: saveButton.trailingAnchor, constant: 10),
             clearButton.heightAnchor.constraint(equalToConstant: 26),
+            cleanupButton.centerYAnchor.constraint(equalTo: testButton.centerYAnchor),
+            cleanupButton.leadingAnchor.constraint(equalTo: clearButton.trailingAnchor, constant: 10),
+            cleanupButton.heightAnchor.constraint(equalToConstant: 26),
+            cleanupButton.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -26),
 
             actionDivider.topAnchor.constraint(equalTo: testButton.bottomAnchor, constant: 14),
             actionDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
             actionDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -26),
             actionDivider.heightAnchor.constraint(equalToConstant: 1),
 
-            uploadNowButton.topAnchor.constraint(equalTo: actionDivider.bottomAnchor, constant: 12),
-            uploadNowButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
+            bidirectionalNowButton.topAnchor.constraint(equalTo: actionDivider.bottomAnchor, constant: 12),
+            bidirectionalNowButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 26),
+            bidirectionalNowButton.heightAnchor.constraint(equalToConstant: 30),
+            bidirectionalNowButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 136),
+            uploadNowButton.centerYAnchor.constraint(equalTo: bidirectionalNowButton.centerYAnchor),
+            uploadNowButton.leadingAnchor.constraint(equalTo: bidirectionalNowButton.trailingAnchor, constant: 10),
             uploadNowButton.heightAnchor.constraint(equalToConstant: 30),
             uploadNowButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 136),
             downloadNowButton.centerYAnchor.constraint(equalTo: uploadNowButton.centerYAnchor),
@@ -386,21 +433,25 @@ final class ZenSyncSettingsWindowController: NSWindowController {
         }
     }
 
+    private var theme: String = ReaderTheme.defaultTheme
+
     func applyAppearance(_ appearance: NSAppearance?) {
         window?.appearance = appearance
+        window?.backgroundColor = DesignTokens.bg(theme)
         refreshLayerColors()
     }
 
+    func applyTheme(_ theme: String) {
+        self.theme = theme
+        applyAppearance(NSAppearance(named: ReaderTheme.isDark(theme) ? .darkAqua : .aqua))
+    }
+
     private func refreshLayerColors() {
-        let appearance = window?.appearance ?? NSApp.effectiveAppearance
-        appearance.performAsCurrentDrawingAppearance { [weak self] in
-            guard let self else { return }
-            self.settingsRootView?.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            self.settingsCardView?.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-            self.settingsCardView?.layer?.borderColor = NSColor.separatorColor.cgColor
-            self.settingsDividerView?.layer?.backgroundColor = NSColor.separatorColor.cgColor
-            self.settingsActionDividerView?.layer?.backgroundColor = NSColor.separatorColor.cgColor
-        }
+        self.settingsRootView?.layer?.backgroundColor = DesignTokens.bg(theme).cgColor
+        self.settingsCardView?.layer?.backgroundColor = DesignTokens.card(theme).cgColor
+        self.settingsCardView?.layer?.borderColor = DesignTokens.line(theme).cgColor
+        self.settingsDividerView?.layer?.backgroundColor = DesignTokens.line(theme).cgColor
+        self.settingsActionDividerView?.layer?.backgroundColor = DesignTokens.line(theme).cgColor
     }
 
     func focusInitialField() {
@@ -531,6 +582,14 @@ final class ZenSyncSettingsWindowController: NSWindowController {
         onSaved?()
     }
 
+    @objc private func bidirectionalNowClicked() {
+        startManualAction(
+            unavailable: L("双向同步入口不可用，请关闭窗口后重试。", "Bidirectional sync handler is unavailable. Close this window and try again."),
+            checking: L("正在双向合并书籍与阅读进度…", "Merging books and reading positions…"),
+            request: onRequestBidirectional
+        )
+    }
+
     @objc private func uploadNowClicked() {
         startManualAction(
             unavailable: L("上传入口不可用，请关闭窗口后重试。", "The upload handler is unavailable. Close this window and try again."),
@@ -548,7 +607,7 @@ final class ZenSyncSettingsWindowController: NSWindowController {
     }
 
     private func startManualAction(unavailable: String, checking: String, request: (() -> Void)?) {
-        guard !isTesting, !isManualSyncing else { return }
+        guard !isTesting, !isManualSyncing, !isCleaning else { return }
         guard persistSettings() else { return }
         guard let request else {
             setStatus(unavailable, color: .systemOrange)
@@ -581,22 +640,74 @@ final class ZenSyncSettingsWindowController: NSWindowController {
     }
 
     private func setManualBusy(_ busy: Bool) {
+        bidirectionalNowButton.isEnabled = !busy
         uploadNowButton.isEnabled = !busy
         downloadNowButton.isEnabled = !busy
         testButton.isEnabled = !busy
         saveButton.isEnabled = !busy
         clearButton.isEnabled = !busy
+        cleanupButton.isEnabled = !busy
         if busy {
             syncSpinner.isHidden = false
             syncSpinner.startAnimation(nil)
+            cancelButton.isHidden = false
+            cancelButton.isEnabled = true
         } else {
             syncSpinner.stopAnimation(nil)
             syncSpinner.isHidden = true
+            cancelButton.isHidden = true
+        }
+    }
+
+    /// Stops the running sync pass.
+    ///
+    /// The kernel checks the flag between batches, so the pass ends after the
+    /// request that is already on the wire.
+    @objc private func cancelClicked() {
+        sync.cancelSync()
+        cancelButton.isEnabled = false
+        setStatus(L("正在取消同步…", "Cancelling the sync…"), color: .secondaryLabelColor)
+    }
+
+    @objc private func cleanupClicked() {
+        guard !isCleaning, !isTesting, !isManualSyncing else { return }
+        guard persistSettings() else { return }
+        guard sync.hasServerAndAccount, sync.isConfigured else {
+            setStatus(L("请先保存 WebDAV 账号和应用密码，再清理残留文件。",
+                        "Save the WebDAV account and app password first, then clean leftovers."),
+                      color: .systemOrange)
+            return
+        }
+        isCleaning = true
+        setManualBusy(true)
+        setStatus(L("正在清理云端残留文件…", "Cleaning leftover cloud files…"), color: .secondaryLabelColor)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let removed = try ZenReaderSync.shared.cleanupOrphanCloudFiles()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isCleaning = false
+                    self.setManualBusy(false)
+                    self.setStatus(
+                        removed > 0
+                            ? L("已清理 \(removed) 个云端残留文件", "Removed \(removed) leftover cloud files")
+                            : L("没有需要清理的云端残留文件", "No leftover cloud files to clean"),
+                        color: removed > 0 ? .systemGreen : .secondaryLabelColor
+                    )
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.isCleaning = false
+                    self.setManualBusy(false)
+                    self.setStatus(error.localizedDescription, color: .systemOrange)
+                }
+            }
         }
     }
 
     @objc private func testClicked() {
-        guard !isTesting, !isManualSyncing else { return }
+        guard !isTesting, !isManualSyncing, !isCleaning else { return }
         isTesting = true
         testButton.isEnabled = false
         saveButton.isEnabled = false

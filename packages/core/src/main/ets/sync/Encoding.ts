@@ -97,3 +97,64 @@ export function propfindHrefs(xml: string): string[] {
   }
   return result;
 }
+
+export class PropfindEntryInfo {
+  name: string = '';
+  isFolder: boolean = false;
+  modifiedAtMs: number = 0;
+}
+
+function unescapeXml(value: string): string {
+  return value
+    .split('&amp;').join('&')
+    .split('&lt;').join('<')
+    .split('&gt;').join('>')
+    .split('&quot;').join('"')
+    .split('&apos;').join("'");
+}
+
+/**
+ * Parses a PROPFIND multistatus response into file entries with their server
+ * modification time. Missing or unparseable `getlastmodified` yields 0, which
+ * callers treat as "unknown age, never delete".
+ */
+export function parsePropfindEntryInfos(xml: string): PropfindEntryInfo[] {
+  const result: PropfindEntryInfo[] = [];
+  const responsePattern = /<(?:[\w]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w]+:)?response>/gi;
+  let match = responsePattern.exec(xml);
+  while (match !== null) {
+    const body = match[1];
+    const hrefMatch = /<(?:[\w]+:)?href\b[^>]*>([\s\S]*?)<\/(?:[\w]+:)?href>/i.exec(body);
+    if (hrefMatch === null) {
+      match = responsePattern.exec(xml);
+      continue;
+    }
+    let href = unescapeXml(hrefMatch[1].trim());
+    try {
+      href = decodeURIComponent(href);
+    } catch (error) {
+      // Keep the raw href when it is not percent-encoded.
+    }
+    const isFolder = href.endsWith('/') || /<(?:[\w]+:)?collection\s*\/?>/i.test(body);
+    while (href.endsWith('/')) {
+      href = href.substring(0, href.length - 1);
+    }
+    const slash = href.lastIndexOf('/');
+    const name = slash >= 0 ? href.substring(slash + 1) : href;
+    if (name.length > 0) {
+      const info = new PropfindEntryInfo();
+      info.name = name;
+      info.isFolder = isFolder;
+      const modMatch = /<(?:[\w]+:)?getlastmodified\b[^>]*>([\s\S]*?)<\/(?:[\w]+:)?getlastmodified>/i.exec(body);
+      if (modMatch !== null) {
+        const ms = Date.parse(unescapeXml(modMatch[1].trim()));
+        if (!isNaN(ms) && isFinite(ms) && ms > 0) {
+          info.modifiedAtMs = ms;
+        }
+      }
+      result.push(info);
+    }
+    match = responsePattern.exec(xml);
+  }
+  return result;
+}

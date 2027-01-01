@@ -75,7 +75,7 @@ final class ComicReaderView: NSView {
 
     /// (firstPage, lastPage, totalPages), zero-based.
     var onPageChanged: ((Int, Int, Int) -> Void)?
-    var isDark: Bool = false {
+    var theme: String = ReaderTheme.defaultTheme {
         didSet { applyTheme() }
     }
 
@@ -196,9 +196,7 @@ final class ComicReaderView: NSView {
     }
 
     private func applyTheme() {
-        layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.08, alpha: 1)
-            : NSColor(calibratedWhite: 0.9, alpha: 1)).cgColor
+        layer?.backgroundColor = DesignTokens.surfaceStrong(theme).cgColor
     }
 
     @objc private func handleClick(_ gesture: NSClickGestureRecognizer) {

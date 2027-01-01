@@ -8,9 +8,14 @@
  *
  * Usage:
  *   node docs/build-privacy-page.mjs [output-file]
+ *   node docs/build-privacy-page.mjs --check [output-file]
+ *
+ * With --check the page is regenerated in memory and compared against the
+ * file on disk. Nothing is written: a stale page is reported and the script
+ * exits with a non-zero status.
  */
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -186,14 +191,88 @@ ${body}
 `;
 }
 
+/**
+ * A short description of the first differences between two texts.
+ *
+ * Returns an empty string when the texts are identical.
+ */
+export function describeDifference(existing, expected, maxLines = 20) {
+  if (existing === expected) {
+    return '';
+  }
+  const left = existing.split('\n');
+  const right = expected.split('\n');
+  const notes = [];
+  let shown = 0;
+  for (let i = 0; i < Math.max(left.length, right.length) && shown < maxLines; i++) {
+    const a = left[i];
+    const b = right[i];
+    if (a === b) {
+      continue;
+    }
+    shown += 1;
+    if (a === undefined) {
+      notes.push(`第 ${i + 1} 行：磁盘缺少内容，生成结果为 ${JSON.stringify(b)}`);
+    } else if (b === undefined) {
+      notes.push(`第 ${i + 1} 行：磁盘多出内容 ${JSON.stringify(a)}`);
+    } else {
+      notes.push(`第 ${i + 1} 行：磁盘为 ${JSON.stringify(a)}，生成结果为 ${JSON.stringify(b)}`);
+    }
+  }
+  if (shown === 0) {
+    notes.push('内容行数不同，但逐行比较没有差异。');
+  }
+  if (notes.length < maxLines) {
+    notes.push(`（磁盘 ${left.length} 行，生成结果 ${right.length} 行）`);
+  }
+  return notes.join('\n');
+}
+
+/**
+ * Compares the page that would be generated against the file on disk.
+ *
+ * Returns { ok, target, detail }. Never writes anything.
+ */
+export function checkPrivacyPage(target, markdown) {
+  const expected = buildPrivacyPage(markdown);
+  if (!existsSync(target)) {
+    return {
+      ok: false,
+      target,
+      detail: '文件不存在（请运行 node docs/build-privacy-page.mjs 生成）',
+    };
+  }
+  const existing = readFileSync(target, 'utf8');
+  if (existing === expected) {
+    return { ok: true, target, detail: '' };
+  }
+  return { ok: false, target, detail: describeDifference(existing, expected) };
+}
+
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : '';
 if (invokedPath === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const checkOnly = args.includes('--check');
+  const positional = args.filter((arg) => arg !== '--check');
   const source = join(here, 'privacy-policy.md');
-  const target = process.argv[2]
-    ? resolve(process.cwd(), process.argv[2])
+  const target = positional.length > 0
+    ? resolve(process.cwd(), positional[0])
     : join(here, 'privacy', 'index.html');
   const markdown = readFileSync(source, 'utf8');
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, buildPrivacyPage(markdown), 'utf8');
-  console.log('privacy page written to ' + target);
+  if (checkOnly) {
+    const result = checkPrivacyPage(target, markdown);
+    if (!result.ok) {
+      console.error('隐私政策网页已过期：' + result.target);
+      if (result.detail.length > 0) {
+        console.error(result.detail);
+      }
+      console.error('请运行 node docs/build-privacy-page.mjs 重新生成。');
+      process.exit(1);
+    }
+    console.log('privacy page is up to date: ' + result.target);
+  } else {
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, buildPrivacyPage(markdown), 'utf8');
+    console.log('privacy page written to ' + target);
+  }
 }

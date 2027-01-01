@@ -121,13 +121,16 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         sidebar.onSync = { [weak self] in self?.syncCurrentLibrary() }
         sidebar.onUpload = { [weak self] in self?.performZenUpload() }
         sidebar.onDownload = { [weak self] in self?.performZenDownload() }
+        sidebar.onBidirectionalSync = { [weak self] in
+            self?.performZenSync(automatic: false, mode: .bidirectional, transfer: .both)
+        }
         sidebar.onChooseFolder = { [weak self] in self?.chooseLibraryFolder() }
         sidebar.onClearLibrary = { [weak self] in self?.clearLibraryRecords() }
         sidebar.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         sidebar.onSelect = { [weak self] book in self?.openBook(book) }
         sidebar.onSwitchLibrary = { [weak self] library in self?.switchLibrary(to: library) }
         reader.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
-        reader.onThemeChanged = { [weak self] isDark in self?.applyTheme(isDark: isDark) }
+        reader.onThemeChanged = { [weak self] _ in self?.applyTheme() }
         reader.onChaptersRequested = { [weak self] book, completion in
             self?.loadChapters(for: book, completion: completion)
         }
@@ -163,7 +166,7 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         sidebarVisible = !UserDefaults.standard.bool(forKey: "SidebarHidden")
         reader.setSidebarVisible(sidebarVisible)
         applySidebarVisibility(animated: false)
-        applyTheme(isDark: isDark)
+        applyTheme()
 
         DispatchQueue.main.async { [weak self] in
             self?.activateCurrentLibraryOnLaunch()
@@ -217,7 +220,14 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
 
     private func loadChapters(for book: LibraryBook, completion: @escaping ([ReaderChapter]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let chapters = ZenReaderSync.shared.chapters(for: book)
+            let url = URL(fileURLWithPath: book.path)
+            let chapters: [ReaderChapter]
+            if book.format != "PDF", book.format != "CBZ",
+               let coreChapters = BookImporter.coreChapters(for: url), !coreChapters.isEmpty {
+                chapters = coreChapters
+            } else {
+                chapters = ZenReaderSync.shared.chapters(for: book)
+            }
             DispatchQueue.main.async {
                 completion(chapters)
             }
@@ -226,6 +236,18 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
 
     @objc func showFindFromMenu(_ sender: Any?) {
         reader.showFind(nil)
+    }
+
+    /// Current reading theme name, for building menu checkmarks outside this class.
+    var currentReadingThemeName: String { reader.currentThemeName }
+
+    @objc func selectThemeFromMenu(_ sender: NSMenuItem) {
+        guard let theme = sender.representedObject as? String else { return }
+        reader.setTheme(theme)
+    }
+
+    @objc func cycleThemeFromMenu(_ sender: NSMenuItem) {
+        reader.toggleTheme()
     }
 
     @objc func togglePublisherStyles(_ sender: NSMenuItem) {
@@ -275,9 +297,7 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        let appearance = NSAppearance(named: reader.isDarkMode ? .darkAqua : .aqua)
-        NSApp.appearance = appearance
-        view.window?.appearance = appearance
+        applyTheme()
         stabilizeWindow()
         presentLibraryLoadWarningIfNeeded()
     }
@@ -295,19 +315,30 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         alert.runModal()
     }
 
-    private func applyTheme(isDark: Bool) {
-        let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        NSApp.appearance = appearance
-        view.window?.appearance = appearance
-        zenSettingsController?.applyAppearance(appearance)
-        rootView.layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.105, alpha: 1)
-            : NSColor.white).cgColor
-        divider.layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.24, alpha: 1)
-            : NSColor(calibratedWhite: 0.83, alpha: 1)).cgColor
-        sidebar.applyTheme(isDark: isDark)
+    private func applyTheme() {
+        applyTheme(theme: reader.currentThemeName)
     }
+
+    /// Applies the active reading theme to the whole window, not only the page:
+    /// the sidebar, the toolbar band, the window background and titlebar, and
+    /// any open settings window all come from the same palette.
+    private func applyTheme(theme: String) {
+        let appearance = NSAppearance(named: ReaderTheme.isDark(theme) ? .darkAqua : .aqua)
+        NSApp.appearance = appearance
+        if let window = view.window {
+            window.appearance = appearance
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = DesignTokens.surface(theme)
+        }
+        zenSettingsController?.applyTheme(theme)
+        rootView.layer?.backgroundColor = DesignTokens.surface(theme).cgColor
+        divider.layer?.backgroundColor = DesignTokens.line(theme).cgColor
+        sidebar.applyTheme(theme: theme)
+        onThemeApplied?(theme)
+    }
+
+    /// Extra chrome (the privacy window) that also follows the theme.
+    var onThemeApplied: ((String) -> Void)?
 
     private func syncOnActivation() {
         switch activeShelf {
@@ -369,7 +400,7 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         case .folder:
             scanFolderLibrary(showStatus: true)
         case .webdav:
-            showZenSyncSettings(startSync: false)
+            performZenSync(automatic: false, mode: .bidirectional, transfer: .both)
         }
     }
 
@@ -392,15 +423,20 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         case #selector(syncCurrentLibraryFromMenu):
             menuItem.title = activeShelf == .folder
                 ? L("扫描书库文件夹", "Scan Library Folder")
-                : L("同步当前书库", "Sync Current Library")
+                : L("双向同步", "Sync Both Ways")
             return true
         case #selector(chooseLibraryFolderFromMenu):
             menuItem.isHidden = activeShelf == .webdav
             return activeShelf != .webdav
         case #selector(clearLibraryFromMenu):
             return !activeBooks.isEmpty
-        case #selector(zenSettingsFromMenu):
+        case #selector(zenSettingsFromMenu), #selector(cleanupCloudOrphansFromMenu(_:)):
             return activeShelf == .webdav
+        case #selector(selectThemeFromMenu(_:)):
+            if let theme = menuItem.representedObject as? String {
+                menuItem.state = theme == reader.currentThemeName ? .on : .off
+            }
+            return true
         case #selector(switchLibraryFromMenu(_:)):
             if let raw = menuItem.representedObject as? String,
                let shelf = LibraryShelf(rawValue: raw) {
@@ -414,6 +450,36 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
             return true
         default:
             return true
+        }
+    }
+
+    /// Deletes files that belong only to entries already marked `isRemove = 1`.
+    @objc func cleanupCloudOrphansFromMenu(_ sender: Any?) {
+        guard activeShelf == .webdav, !isZenSyncing else { return }
+        isZenSyncing = true
+        sidebar.setZenBusy(true)
+        sidebar.setZenStatus(.syncing(stage: .checking))
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            do {
+                let removed = try ZenReaderSync.shared.cleanupOrphanCloudFiles()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isZenSyncing = false
+                    self.sidebar.setZenBusy(false)
+                    self.sidebar.setZenStatus(.notice(
+                        removed > 0
+                            ? L("已清理 \(removed) 个云端残留文件", "Removed \(removed) leftover cloud files")
+                            : L("没有需要清理的云端残留文件", "No leftover cloud files to clean")
+                    ))
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isZenSyncing = false
+                    self.sidebar.setZenBusy(false)
+                    self.sidebar.setZenStatus(.failed(error.localizedDescription))
+                }
+            }
         }
     }
 
@@ -476,11 +542,18 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
                 )
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.applyZenRemovals(result.removedBookIDs)
-                    self.applyZenUpdates(updates)
+                    // Import first: removals run orphan cache cleanup over
+                    // `store.books`, and a record that is not in the shelf yet
+                    // would have its freshly downloaded file deleted.
+                    // The whole pass is one batch, so `library.json` is
+                    // written once instead of once per book.
+                    self.store.beginBatch()
                     self.importZenBooks(result.importedBooks)
+                    self.applyZenUpdates(updates)
+                    self.applyZenRemovals(result.removedBookIDs)
                     self.store.updateObjectIDs(result.zenObjectIDByBookID)
                     self.applyZenProgressDisplay(result.zenProgressByBookID)
+                    self.store.endBatch()
                     self.isZenSyncing = false
                     self.sidebar.setZenBusy(false)
                     ZenReaderSync.shared.lastCompletedAt = Date()
@@ -706,6 +779,10 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
             parts.append(L("移除云端已删除 \(result.removedBookIDs.count) 本",
                            "\(result.removedBookIDs.count) cloud-deleted books removed locally"))
         }
+        if result.orphanBlobsRemoved > 0 {
+            parts.append(L("清理 \(result.orphanBlobsRemoved) 个云端残留文件",
+                           "cleaned \(result.orphanBlobsRemoved) leftover cloud files"))
+        }
         if !result.transferFailures.isEmpty {
             parts.append(L("\(result.transferFailures.count) 本失败", "\(result.transferFailures.count) failed"))
         }
@@ -744,6 +821,10 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         if !result.removedBookIDs.isEmpty {
             parts.append(L("移除云端已删除 \(result.removedBookIDs.count) 本",
                            "\(result.removedBookIDs.count) cloud-deleted books removed locally"))
+        }
+        if result.orphanBlobsRemoved > 0 {
+            parts.append(L("清理 \(result.orphanBlobsRemoved) 个云端残留文件",
+                           "cleaned \(result.orphanBlobsRemoved) leftover cloud files"))
         }
         if parts.isEmpty {
             switch transfer {
@@ -895,9 +976,10 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
     }
 
     private func showZenSyncSettings(startSync: Bool) {
-        let appearance = NSAppearance(named: reader.isDarkMode ? .darkAqua : .aqua)
+        let theme = reader.currentThemeName
+        let appearance = NSAppearance(named: ReaderTheme.isDark(theme) ? .darkAqua : .aqua)
         if let existing = zenSettingsController {
-            existing.applyAppearance(appearance)
+            existing.applyTheme(theme)
             existing.window?.makeKeyAndOrderFront(nil)
             return
         }
@@ -921,6 +1003,18 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
                 return
             }
             self.performZenUpload { message, success in
+                controller?.finishManualSync(message: message, success: success)
+            }
+        }
+        controller.onRequestBidirectional = { [weak self, weak controller] in
+            guard let self else {
+                controller?.finishManualSync(
+                    message: L("双向同步入口不可用。", "Bidirectional sync handler is unavailable."),
+                    success: false
+                )
+                return
+            }
+            self.performZenSync(automatic: false, mode: .bidirectional, transfer: .both) { message, success in
                 controller?.finishManualSync(message: message, success: success)
             }
         }
@@ -1443,8 +1537,8 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
                             )))
                         } else if localOnlyCount > 0 {
                             self.sidebar.setZenStatus(.notice(L(
-                                "已加入 WebDAV 书库；Markdown / FB2 / CBZ / RTF / DOCX 仅在本机阅读，同步时会跳过",
-                                "Added to the WebDAV library; Markdown / FB2 / CBZ / RTF / DOCX stay on this Mac and are skipped during sync"
+                                "已加入 WebDAV 书库；其中 \(localOnlyCount) 本的格式暂不支持跨端同步，仅在本机阅读，同步时会跳过",
+                                "Added to the WebDAV library; \(localOnlyCount) of them use a format that is not synced across devices and stay on this Mac"
                             )))
                         } else {
                             self.sidebar.setZenStatus(.notice(L(
@@ -1626,10 +1720,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isWindowReady = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let initialDark = UserDefaults.standard.bool(forKey: "ReaderDarkMode")
+        let initialTheme = ReaderTheme.storedTheme(themeKey: "ReaderTheme", darkKey: "ReaderDarkMode")
+        let initialDark = ReaderTheme.isDark(initialTheme)
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: initialDark ? .darkAqua : .aqua)
         mainViewController = MainViewController()
+        mainViewController.onThemeApplied = { [weak self] theme in
+            guard let self else { return }
+            if let privacyWindow = self.privacyWindow {
+                self.applyWindowTheme(privacyWindow, theme: theme)
+            }
+        }
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -1639,6 +1740,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.title = "EasyRead"
         window.titleVisibility = .hidden
         window.appearance = NSAppearance(named: initialDark ? .darkAqua : .aqua)
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = DesignTokens.surface(initialTheme)
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self
@@ -1760,6 +1863,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         true
     }
 
+    private func applyWindowTheme(_ window: NSWindow, theme: String) {
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: ReaderTheme.isDark(theme) ? .darkAqua : .aqua)
+        window.backgroundColor = DesignTokens.bg(theme)
+    }
+
     @objc func showPrivacyPolicyFromMenu() {
         if privacyWindow == nil {
             let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 660, height: 680))
@@ -1786,6 +1895,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 defer: false
             )
             window.title = "EasyRead 隐私政策"
+            applyWindowTheme(window, theme: mainViewController.currentReadingThemeName)
             window.contentViewController = controller
             window.isReleasedWhenClosed = false
             window.center()
@@ -1897,12 +2007,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         libraryMenu.addItem(.separator())
 
         let syncItem = NSMenuItem(
-            title: L("同步当前书库", "Sync Current Library"),
+            title: L("双向同步", "Sync Both Ways"),
             action: #selector(MainViewController.syncCurrentLibraryFromMenu),
             keyEquivalent: "r"
         )
         syncItem.target = mainViewController
         libraryMenu.addItem(syncItem)
+
+        let cleanupItem = NSMenuItem(
+            title: L("清理云端残留文件…", "Clean Leftover Cloud Files…"),
+            action: #selector(MainViewController.cleanupCloudOrphansFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        cleanupItem.target = mainViewController
+        libraryMenu.addItem(cleanupItem)
 
         let folderItem = NSMenuItem(
             title: L("选择当前书库文件夹…", "Choose Current Library Folder…"),
@@ -1974,6 +2092,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ? .on
             : .off
         viewMenu.addItem(publisherItem)
+        viewMenu.addItem(.separator())
+        let themeItem = NSMenuItem(title: L("阅读主题", "Reading Theme"), action: nil, keyEquivalent: "")
+        let themeSubmenu = NSMenu(title: L("阅读主题", "Reading Theme"))
+        for theme in ReaderTheme.order {
+            let item = NSMenuItem(
+                title: ReaderTheme.label(theme),
+                action: #selector(MainViewController.selectThemeFromMenu(_:)),
+                keyEquivalent: ""
+            )
+            item.target = mainViewController
+            item.representedObject = theme
+            item.state = theme == mainViewController.currentReadingThemeName ? .on : .off
+            item.toolTip = ReaderTheme.hint(theme)
+            themeSubmenu.addItem(item)
+        }
+        themeItem.submenu = themeSubmenu
+        viewMenu.addItem(themeItem)
+        let cycleThemeItem = NSMenuItem(
+            title: L("下一个主题", "Next Theme"),
+            action: #selector(MainViewController.cycleThemeFromMenu(_:)),
+            keyEquivalent: "t"
+        )
+        cycleThemeItem.keyEquivalentModifierMask = [.command, .option]
+        cycleThemeItem.target = mainViewController
+        viewMenu.addItem(cycleThemeItem)
         viewMenu.addItem(.separator())
 
         let addBookmarkItem = NSMenuItem(

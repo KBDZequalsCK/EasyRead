@@ -200,12 +200,15 @@ export function positionPayload(input, model) {
     if (count <= 1) count = 0;
     if (count <= 1) return null;
     const page = clamp(Math.round(input.progress * (count - 1)), 0, count - 1);
-    return withShownPercent(input.shownPercent, {
+    // A page-based book has no separate display percentage: `progress` is
+    // the native one, so the reading end can recover the page from
+    // `readPage` and the local page count.
+    return {
       percent: (page + 1) / count * 100,
       readPage: page,
       readChapter: 0,
       readText: '',
-    });
+    };
   }
   if (!validModel(model)) return null;
   const clamped = clamp(input.progress, 0, 1);

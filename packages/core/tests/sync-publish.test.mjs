@@ -10,7 +10,7 @@ import {
   JsonCodec, JsonKind, JsonNode, WebDavError, ZenSyncEngine, BookFormats,
   collectTombstones, isTombstoned, mergeTombstones, sha256Hex, sha256Text, utf8Decode, utf8Encode,
 } from 'easyread_core';
-import { rebaseFiles, mergeSnapshotTombstones, entryIdentityKey } from '../src/main/ets/sync/SyncRebase.ts';
+import { rebaseFiles, mergeSnapshotTombstones, entryIdentityKey, CanonicalSignatureCache } from '../src/main/ets/sync/SyncRebase.ts';
 
 function node(obj) {
   return JsonCodec.parse(JSON.stringify(obj));
@@ -176,6 +176,8 @@ class FakeHost {
     this.shelf = [];
     this.models = new Map();
     this.pageCounts = new Map();
+    this.filePageCounts = new Map();
+    this.comicPageCount = 0;
     this.removed = [];
     this.booksSeq = 1;
     this.cfg = { server: 'https://dav.jianguoyun.com/dav/', username: 'user', password: 'pass', deviceId: '' };
@@ -227,6 +229,11 @@ class FakeHost {
   shownPercentOf(b) { return b.shown !== undefined ? b.shown : -1; }
   setShownPercentOf(b, v) { b.shown = v; }
   pdfPageCountOf(b) { return this.pageCounts.get(b.id) || 0; }
+  async pageCountOfFile(path, format) {
+    if (this.filePageCounts.has(path)) { return this.filePageCounts.get(path); }
+    // The real clients count the pages of the local file.
+    return String(format || '').toUpperCase() === 'CBZ' ? this.comicPageCount : 0;
+  }
   textModelOf(b) { return this.models.get(b.id) || null; }
   fileExists(p) { return Object.prototype.hasOwnProperty.call(this.files, p); }
   fileSize(p) { return this.fileExists(p) ? this.files[p].length : 0; }
@@ -538,12 +545,35 @@ test('requireEtag strict mode refuses to overwrite an ETag-less root manifest', 
   const engine = new ZenSyncEngine(host);
   engine.requireEtag = true;
   engine.publishRetryBaseDelayMs = 0;
-  const result = await engine.sync('upload', null);
 
-  assert.ok(result.manifestWarning.includes('ETag'), 'strict ETag refusal reported in manifestWarning');
+  // Strict mode is an error, not a warning: the caller has to know that the
+  // cloud manifest could not be published safely.
+  await assert.rejects(() => engine.sync('upload', null),
+    (e) => e instanceof WebDavError && /ETag/.test(e.message));
+
   assert.equal(utf8Decode(t.objects.get('manifest.json')), manifestBefore, 'root manifest untouched in strict mode');
   const rootPuts = t.requests.filter((r) => r.method === 'PUT' && r.url === t.rootUrl + 'manifest.json');
   assert.equal(rootPuts.length, 0, 'strict mode never issues unconditional root manifest PUT');
+});
+
+test('without strict mode an ETag-less root manifest degrades to a warned plain PUT', async () => {
+  const host = new FakeHost();
+  const t = host.transport();
+  t.suppressEtag = true;
+  putSeedSnapshot(t, '20261220-120000-000', {
+    app: 'readerZen', formatVersion: 1, createdAt: 1000,
+    files: [makeRemoteEntry('obj-X', '原有书', 'epub', 10)], tombstones: [],
+  });
+
+  host.putLocal('/local/a.epub', 'book content A');
+  host.putShelfBook('/local/a.epub', '本地书A', { size: 13 });
+  const engine = new ZenSyncEngine(host);
+  engine.publishRetryBaseDelayMs = 0;
+  const result = await engine.sync('upload', null);
+
+  assert.ok(result.manifestWarning.includes('ETag'), 'the missing ETag is reported in manifestWarning');
+  const rootPuts = t.requests.filter((r) => r.method === 'PUT' && r.url === t.rootUrl + 'manifest.json');
+  assert.ok(rootPuts.length > 0, 'the default mode still publishes the manifest');
 });
 
 // ------------------------------------------------------------- GC after commit
@@ -697,6 +727,8 @@ test('upload and download format sets share BookFormats and cover FB2/CBZ/RTF/DO
 
 test('CBZ download restores page position without text model and uses comic page count', async () => {
   const host = new FakeHost();
+  // The page count belongs to the local file, not to the snapshot.
+  host.comicPageCount = 50;
   const t = host.transport();
   const cbzContent = 'comic-pages-bytes';
   const sha = sha256Hex(utf8Encode(cbzContent));
@@ -715,6 +747,204 @@ test('CBZ download restores page position without text model and uses comic page
   const book = host.shelf[0];
   assert.equal(book.format, 'CBZ');
   assert.ok(Math.abs(book.progress - 24 / 49) < 1e-6, `CBZ progress from readPage: expected ${24 / 49}, got ${book.progress}`);
+});
+
+test('a CBZ restores the right page even when the cloud percent is a display value', async () => {
+  const host = new FakeHost();
+  // The page count belongs to the local file, not to the snapshot.
+  host.comicPageCount = 50;
+  const t = host.transport();
+  const cbzContent = 'comic-pages-bytes';
+  const sha = sha256Hex(utf8Encode(cbzContent));
+  const remotePath = `objects/books/${sha}.cbz`;
+  t.objects.set(remotePath, utf8Encode(cbzContent));
+
+  // `progress` carries the shelf percentage, which does not follow the page
+  // convention. Deriving the page count from it would land on a wrong page.
+  const cbzEntry = makeRemoteEntry('cbz-2', '漫画二', 'cbz', utf8Encode(cbzContent).length, {
+    readPage: 24, progress: '12.34', readText: '', updatedAt: 2000,
+    extraJSON: webdavExtra(remotePath, sha),
+  });
+  putSeedSnapshot(t, '20261230-120000-001', { app: 'readerZen', formatVersion: 1, createdAt: 1000, files: [cbzEntry], tombstones: [] });
+
+  const result = await new ZenSyncEngine(host).sync('download', null);
+  assert.equal(result.downloadedBooks, 1);
+  const book = host.shelf[0];
+  assert.equal(book.pageCount, 50, 'the page count comes from the local file');
+  assert.ok(Math.abs(book.progress - 24 / 49) < 1e-6,
+    `CBZ progress from readPage: expected ${24 / 49}, got ${book.progress}`);
+});
+
+test('sync cleans files that only deleted entries reference, leaving shared files alone', async () => {
+  const host = new FakeHost();
+  const t = host.transport();
+
+  const deadSha = sha256Hex(utf8Encode('content:dead-1'));
+  const deadPath = `objects/books/${deadSha}.epub`;
+  t.objects.set(deadPath, utf8Encode('content:dead-1'));
+
+  const liveSha = sha256Hex(utf8Encode('content:live-1'));
+  const livePath = `objects/books/${liveSha}.epub`;
+  t.objects.set(livePath, utf8Encode('content:live-1'));
+
+  const deadEntry = makeRemoteEntry('dead-1', '已删除的书', 'epub', 15, {
+    isRemove: 1,
+    extraJSON: webdavExtra(deadPath, deadSha),
+  });
+  const liveEntry = makeRemoteEntry('live-1', '还在的书', 'epub', 15, {
+    isRemove: 0,
+    extraJSON: webdavExtra(livePath, liveSha),
+  });
+  // A deleted duplicate pointing at a file a live entry still uses.
+  const dupEntry = makeRemoteEntry('dead-2', '已删除的重复副本', 'epub', 15, {
+    isRemove: 1,
+    extraJSON: webdavExtra(livePath, liveSha),
+  });
+
+  putSeedSnapshot(t, '20261230-120000-000', {
+    app: 'readerZen', formatVersion: 1, createdAt: 1000,
+    files: [deadEntry, liveEntry, dupEntry], tombstones: [],
+  });
+  assert.ok(t.objects.has(deadPath), 'the orphan file starts on the server');
+  assert.ok(t.objects.has(livePath), 'the shared file starts on the server');
+
+  await new ZenSyncEngine(host).sync('upload', null);
+
+  assert.equal(t.objects.has(deadPath), false, 'the orphan file was deleted');
+  assert.equal(t.objects.has(livePath), true, 'the file shared with a live entry was kept');
+});
+
+test('a shelf record whose local file is missing re-downloads it without a duplicate record', async () => {
+  const host = new FakeHost();
+  const t = host.transport();
+  const content = utf8Encode('the real book bytes');
+  const sha = sha256Hex(content);
+  const remotePath = `objects/books/${sha}.epub`;
+  t.objects.set(remotePath, content);
+
+  const entry = makeRemoteEntry('obj-missing', '云端书', 'epub', content.length, {
+    extraJSON: webdavExtra(remotePath, sha),
+  });
+  putSeedSnapshot(t, '20261230-120000-000', {
+    app: 'readerZen', formatVersion: 1, createdAt: 1000, files: [entry], tombstones: [],
+  });
+
+  // The shelf record exists, but its file is not on this device.
+  const target = '/cache/cloud/missing.epub';
+  host.putShelfBook(target, '云端书', { objectID: 'obj-missing', source: 'jianguoyun' });
+  assert.equal(host.fileExists(target), false, 'precondition: the local file is missing');
+
+  const result = await new ZenSyncEngine(host).sync('download', null);
+
+  assert.equal(host.fileExists(target), true, 'the missing local file was downloaded again');
+  assert.equal(host.shelf.length, 1, 'no duplicate shelf record was created');
+
+  // A second sync with the file present does not download it again.
+  let downloads = 0;
+  t.hooks.push((spec) => { if (spec.method === 'GET' && spec.url.indexOf(remotePath) >= 0) downloads += 1; return null; });
+  await new ZenSyncEngine(host).sync('download', null);
+  assert.equal(downloads, 0, 'a present file is not downloaded a second time');
+  assert.equal(host.shelf.length, 1, 'still one shelf record');
+});
+
+test('a normal sync deletes objects/books blobs of entries marked isRemove=1', async () => {
+  const host = new FakeHost();
+  const t = host.transport();
+  const deadContent = 'orphan book bytes';
+  const deadSha = sha256Hex(utf8Encode(deadContent));
+  const deadPath = `objects/books/${deadSha}.epub`;
+  const dead = makeRemoteEntry('dead-book', '已标记删除的书', 'epub', deadContent.length, {
+    isRemove: 1, updatedAt: 2000, deleteDate: 2000,
+    extraJSON: webdavExtra(deadPath, deadSha),
+  });
+  // A live book whose blob happens to share nothing with the dead one.
+  const liveContent = 'alive book bytes!';
+  const liveSha = sha256Hex(utf8Encode(liveContent));
+  const livePath = `objects/books/${liveSha}.epub`;
+  const live = makeRemoteEntry('live-book', '活着的书', 'epub', liveContent.length, {
+    isRemove: 0, updatedAt: 1000,
+    extraJSON: webdavExtra(livePath, liveSha),
+  });
+  putSeedSnapshot(t, '20261230-120000-000', {
+    app: 'readerZen', formatVersion: 1, createdAt: 1000,
+    files: [dead, live], tombstones: [],
+  });
+  // Put the actual blob files onto the fake server.
+  t.objects.set(deadPath, utf8Encode(deadContent));
+  t.objects.set(livePath, utf8Encode(liveContent));
+
+  // 1. Ordinary download-only sync on an idle cloud.
+  const r1 = await new ZenSyncEngine(host).sync('download', null);
+  assert.equal(t.objects.has(deadPath), false,
+    'isRemove=1 entry blob was deleted from objects/books (download sync)');
+
+  // Re-seed and test upload direction too (which publishes a fresh snapshot).
+  t.objects.set(deadPath, utf8Encode(deadContent));
+  await new ZenSyncEngine(host).sync('upload', null);
+  assert.equal(t.objects.has(deadPath), false,
+    'isRemove=1 entry blob was deleted from objects/books (upload sync)');
+  assert.equal(t.objects.has(livePath), true, 'live book blob remains on objects/books');
+});
+
+test('aged directory cleanup deletes only old unreferenced objects/books files, never live or fresh uploads', async () => {
+  const host = new FakeHost();
+  const t = host.transport();
+  const now = Date.now();
+  const DAY = 86400000;
+
+  const liveContent = utf8Encode('live book');
+  const liveSha = sha256Hex(liveContent);
+  const livePath = `objects/books/${liveSha}.epub`;
+  const live = makeRemoteEntry('live-1', '活着的书', 'epub', liveContent.length, {
+    isRemove: 0, extraJSON: webdavExtra(livePath, liveSha),
+  });
+  putSeedSnapshot(t, '20261230-120000-000', {
+    app: 'readerZen', formatVersion: 1, createdAt: 1000, files: [live], tombstones: [],
+  });
+  t.objects.set(livePath, liveContent);
+
+  // Leftover file from a purged entry (nothing in files points at it) and an
+  // in-flight upload from another device that has not committed yet.
+  t.objects.set('objects/books/aged-orphan.epub', utf8Encode('leftover bytes'));
+  t.objects.set('objects/books/fresh-upload.epub', utf8Encode('uploading right now'));
+  t.objects.set('objects/books/no-mtime.epub', utf8Encode('unknown timestamp'));
+
+  t.hooks.push((spec) => {
+    if (spec.method !== 'PROPFIND') return null;
+    const url = spec.url.replace(/\/+$/, '');
+    if (!url.endsWith('/objects/books')) return null;
+    const entries = [
+      { href: url + '/', folder: true, mtime: '' },
+      { href: url + '/' + liveSha + '.epub', mtime: new Date(now - 30 * DAY).toUTCString() },
+      { href: url + '/aged-orphan.epub', mtime: new Date(now - 10 * DAY).toUTCString() },
+      { href: url + '/fresh-upload.epub', mtime: new Date(now - 1800000).toUTCString() },
+      { href: url + '/no-mtime.epub', mtime: '' },
+    ];
+    const xml = '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">' + entries.map((e) =>
+      `<d:response><d:href>${e.href}</d:href><d:propstat><d:prop>` +
+      `<d:resourcetype>${e.folder ? '<d:collection/>' : ''}</d:resourcetype>` +
+      (e.mtime ? `<d:getlastmodified>${e.mtime}</d:getlastmodified>` : '') +
+      `</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`
+    ).join('') + '</d:multistatus>';
+    return { status: 207, bytes: utf8Encode(xml), headers: {} };
+  });
+
+  await new ZenSyncEngine(host).sync('download', null);
+
+  // The deep directory sweep is a manual action, not part of every sync.
+  assert.equal(t.objects.has('objects/books/aged-orphan.epub'), true,
+    'a sync does not run the directory-wide cleanup');
+
+  await new ZenSyncEngine(host).cleanupOrphanBlobs();
+
+  assert.equal(t.objects.has('objects/books/aged-orphan.epub'), false,
+    'old unreferenced leftover file (entry already purged) is removed from objects/books');
+  assert.equal(t.objects.has(livePath), true,
+    'live book blob stays even though its server mtime is 30 days old');
+  assert.equal(t.objects.has('objects/books/fresh-upload.epub'), true,
+    'fresh unreferenced upload is kept (7 day age gate)');
+  assert.equal(t.objects.has('objects/books/no-mtime.epub'), true,
+    'file without server mtime is kept');
 });
 
 test('every SYNCABLE_EXTENSIONS entry maps to a phone-syncable canonical format', () => {
@@ -822,8 +1052,76 @@ test('mergeSnapshotTombstones unions by TombstoneRule and dedups non-file record
   assert.equal(merged.filter((n) => n.get('entity').asString() === 'file').length, direct.length);
 });
 
+test('repeated tombstone merges do not multiply non-file records', () => {
+  // A publish attempt merges the baseline with the desired list, and the next
+  // attempt feeds the already merged list back in. Non-file records have to
+  // stay at one copy each, otherwise every publish multiplies them.
+  const base = [node({ entity: 'file', objectID: 'a', deletedAt: 100 }),
+    node({ entity: 'bookmark', objectID: 'bm1', deletedAt: 77 })];
+  const desired = [node({ entity: 'file', objectID: 'a', deletedAt: 100 }),
+    node({ entity: 'bookmark', objectID: 'bm1', deletedAt: 77 })];
+
+  let current = mergeTombstones([base, desired]);
+  assert.equal(current.length, 2, 'one file and one bookmark record');
+
+  for (let round = 0; round < 8; round++) {
+    current = mergeTombstones([base, current]);
+  }
+  assert.equal(current.length, 2, 'the merged list stays the same size over repeated publishes');
+
+  // The same holds when a publish merges three lists at once, which is what
+  // the rebase path does.
+  const tripled = mergeSnapshotTombstones(base, current, current);
+  assert.equal(tripled.length, 2, 'a three-way rebase does not multiply records either');
+
+  // Two different bookmark records are still both kept.
+  const distinct = mergeTombstones([
+    [node({ entity: 'bookmark', objectID: 'bm1', deletedAt: 1 })],
+    [node({ entity: 'bookmark', objectID: 'bm2', deletedAt: 2 })],
+  ]);
+  assert.equal(distinct.length, 2, 'records with different content are both kept');
+});
+
 function arrayOf(nodes) {
   const arr = JsonNode.array();
   for (const n of nodes) arr.arrayValue.push(n);
   return arr;
 }
+
+test('the canonical signature cache does not change the rebase result', () => {
+  const base = [
+    node(makeRemoteEntry('keep', '未改', 'epub', 10, { progress: '10', updatedAt: 100 })),
+    node(makeRemoteEntry('local-edit', '本地改', 'epub', 10, { progress: '10', updatedAt: 100 })),
+    node(makeRemoteEntry('remote-edit', '远端改', 'epub', 10, { progress: '10', updatedAt: 100 })),
+    node(makeRemoteEntry('remote-del', '远端删', 'epub', 10, { progress: '10', updatedAt: 100 })),
+  ];
+  const desired = [
+    base[0].copy(),
+    node(makeRemoteEntry('local-edit', '本地改', 'epub', 10, { progress: '40', updatedAt: 500 })),
+    node(makeRemoteEntry('remote-edit', '远端改', 'epub', 10, { progress: '30', updatedAt: 200 })),
+    node(makeRemoteEntry('remote-del', '远端删', 'epub', 10, { progress: '80', updatedAt: 600 })),
+    node(makeRemoteEntry('local-new', '本地新增', 'epub', 10, { progress: '5', updatedAt: 600 })),
+  ];
+  const latest = [
+    node(makeRemoteEntry('keep', '未改', 'epub', 10, { progress: '10', updatedAt: 100 })),
+    node(makeRemoteEntry('remote-edit', '远端改', 'epub', 10, { progress: '65', updatedAt: 700 })),
+    node(makeRemoteEntry('remote-del', '远端删', 'epub', 10, { isRemove: 1, progress: '0', updatedAt: 650 })),
+    node(makeRemoteEntry('remote-only', '远端新增', 'epub', 10)),
+  ];
+  const tombstones = collectTombstones([
+    node({ entity: 'file', objectID: 'remote-purged', deletedAt: 1000 }),
+  ]);
+
+  const plain = rebaseFiles(base, desired, latest, tombstones);
+  const cache = new CanonicalSignatureCache();
+  const cached = rebaseFiles(base, desired, latest, tombstones, cache);
+  const plainBytes = plain.map((n) => JsonCodec.canonical(n));
+  const cachedBytes = cached.map((n) => JsonCodec.canonical(n));
+  assert.deepEqual(cachedBytes, plainBytes,
+    'the cached canonical signatures produce byte identical output');
+  assert.equal(cachedBytes.length, plainBytes.length);
+
+  // The cache is shared over several rebases of the same entries.
+  const second = rebaseFiles(base, desired, latest, tombstones, cache);
+  assert.deepEqual(second.map((n) => JsonCodec.canonical(n)), plainBytes);
+});

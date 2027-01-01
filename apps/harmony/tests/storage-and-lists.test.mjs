@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   chooseLibraryRecovery,
+  chooseLibraryRecoveryCandidate,
   isValidLibraryJson,
+  LibraryRecoveryCandidate,
   shouldPreserveCorruptInBak,
 } from '../entry/src/main/ets/model/LibraryRecovery.ts';
 import { ArrayListDataSource } from '../entry/src/main/ets/model/ListDataSource.ts';
@@ -102,4 +104,69 @@ test('SimpleLruCache refreshes recency on hit and evicts oldest beyond capacity'
   assert.equal(cache.has('c'), true);
   assert.equal(cache.has('d'), true);
   assert.equal(cache.size(), 3);
+});
+
+test('the library is restored from primary, then backup, then the shelved file', () => {
+  const candidate = (source, raw) => {
+    const entry = new LibraryRecoveryCandidate();
+    entry.source = source;
+    entry.raw = raw;
+    return entry;
+  };
+
+  const healthy = chooseLibraryRecoveryCandidate([
+    candidate('primary', validLibrary),
+    candidate('backup', backupLibrary),
+    candidate('renamebak', backupLibrary),
+  ]);
+  assert.equal(healthy.source, 'primary');
+  assert.equal(healthy.raw, validLibrary);
+  assert.equal(healthy.warning, '');
+  assert.equal(healthy.preserveCorruptPrimary, false);
+
+  const fromBackup = chooseLibraryRecoveryCandidate([
+    candidate('primary', '{broken'),
+    candidate('backup', backupLibrary),
+    candidate('renamebak', backupLibrary),
+  ]);
+  assert.equal(fromBackup.source, 'backup');
+  assert.equal(fromBackup.raw, backupLibrary);
+  assert.equal(fromBackup.preserveCorruptPrimary, true);
+  assert.match(fromBackup.warning, /备份/);
+
+  // The atomic write falls back to renaming the old file aside. A process
+  // that dies between the two renames leaves only that file behind.
+  const fromShelved = chooseLibraryRecoveryCandidate([
+    candidate('primary', null),
+    candidate('backup', null),
+    candidate('renamebak', backupLibrary),
+  ]);
+  assert.equal(fromShelved.source, 'renamebak');
+  assert.equal(fromShelved.raw, backupLibrary);
+  assert.equal(fromShelved.preserveCorruptPrimary, false);
+  assert.match(fromShelved.warning, /备份/);
+
+  const corruptEverywhere = chooseLibraryRecoveryCandidate([
+    candidate('primary', '{broken'),
+    candidate('backup', '{also-broken'),
+    candidate('renamebak', '{broken-too'),
+  ]);
+  assert.equal(corruptEverywhere.source, 'empty');
+  assert.equal(corruptEverywhere.preserveCorruptPrimary, true);
+  assert.match(corruptEverywhere.warning, /损坏/);
+
+  const nothing = chooseLibraryRecoveryCandidate([
+    candidate('primary', null),
+    candidate('backup', null),
+    candidate('renamebak', null),
+  ]);
+  assert.equal(nothing.source, 'empty');
+  assert.equal(nothing.warning, '');
+});
+
+test('the shelved library file is a recovery candidate in the store', () => {
+  const source = readFileSync(
+    join(repoRoot, 'apps/harmony/entry/src/main/ets/service/LibraryStore.ets'), 'utf8');
+  assert.match(source, /\.renamebak/);
+  assert.match(source, /chooseLibraryRecoveryCandidate/);
 });

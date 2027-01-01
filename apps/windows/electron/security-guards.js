@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  isHttpUrl,
+  isSecureHttpUrl,
   isAllowedAppNavigation,
   isAllowedBookFrameNavigation,
 } = require('./nav-rules');
@@ -18,13 +18,13 @@ function lockdownSession(ses) {
  * Window and frame navigation policy:
  * - top-level main window may only stay on APP_URL;
  * - subframes may only navigate within easyread-book://local/cache/;
- * - external http(s) links go to openExternal, everything else is blocked;
+ * - external https links go to openExternal, everything else is blocked;
  * - window.open is always denied and webview attachment is forbidden.
  */
 function attachNavigationGuards(webContents, openExternal) {
   const external = typeof openExternal === 'function' ? openExternal : () => {};
   const openHttpExternal = (url) => {
-    if (isHttpUrl(url)) external(url);
+    if (isSecureHttpUrl(url)) external(url);
   };
 
   webContents.setWindowOpenHandler(({ url }) => {

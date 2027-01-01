@@ -38,14 +38,30 @@ public class HttpService {
     private static final long MAX_ERROR_TEXT_BYTES = 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
 
+    /** Where the results of a request go. */
+    interface ResultSink {
+        void send(String method, String payload);
+    }
+
     private final MainActivity activity;
+    private final ResultSink sink;
     private final OkHttpClient client;
     private final ExecutorService executor = Executors.newFixedThreadPool(6);
     private final ConcurrentHashMap<String, Call> inFlight = new ConcurrentHashMap<>();
     private volatile boolean shutdown = false;
 
     public HttpService(MainActivity activity, android.webkit.WebView webView) {
+        this(activity, webView, new ResultSink() {
+            @Override
+            public void send(String method, String payload) {
+                activity.callback(method, payload);
+            }
+        });
+    }
+
+    HttpService(MainActivity activity, android.webkit.WebView webView, ResultSink sink) {
         this.activity = activity;
+        this.sink = sink;
         this.client = new OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
@@ -110,6 +126,55 @@ public class HttpService {
         }
     }
 
+    /** The redirect may be followed against the same origin. */
+    static final int REDIRECT_FOLLOW = 0;
+    /** The redirect leaves the origin and must not be followed. */
+    static final int REDIRECT_ABORT = 1;
+
+    /**
+     * Decides what happens after a redirect response.
+     *
+     * Only a redirect that stays on the same origin is followed. A redirect
+     * to another host must never receive the request body (a whole book on
+     * an upload) and must never receive the credentials, so the request is
+     * aborted instead of being replayed somewhere else.
+     */
+    static int redirectDecision(String currentUrl, String nextUrl) {
+        return sameOrigin(currentUrl, nextUrl) ? REDIRECT_FOLLOW : REDIRECT_ABORT;
+    }
+
+    /** What a redirect hop is allowed to carry to the next URL. */
+    static final class RedirectHop {
+        /** Whether the redirect may be followed at all. */
+        final boolean follow;
+        /** Whether the request body may be replayed. */
+        final boolean carryBody;
+        /** Whether the credentials may be replayed. */
+        final boolean carryCredentials;
+
+        RedirectHop(boolean follow, boolean carryBody, boolean carryCredentials) {
+            this.follow = follow;
+            this.carryBody = carryBody;
+            this.carryCredentials = carryCredentials;
+        }
+    }
+
+    /**
+     * Decides what a redirect hop may carry.
+     *
+     * A hop that leaves the origin carries nothing at all: the request is
+     * aborted, so neither the book body nor the Authorization header can
+     * reach the other host. The decision is a pure function so it can be
+     * checked on the JVM.
+     */
+    static RedirectHop redirectHop(String currentUrl, String nextUrl, boolean hasBody,
+        boolean hasCredentials) {
+        if (redirectDecision(currentUrl, nextUrl) != REDIRECT_FOLLOW) {
+            return new RedirectHop(false, false, false);
+        }
+        return new RedirectHop(true, hasBody, hasCredentials);
+    }
+
     public void cancel(String id) {
         if (id == null) {
             return;
@@ -168,7 +233,7 @@ public class HttpService {
                     ? null : initialBody;
 
             int hop = 0;
-            boolean sendAuth = true;
+            boolean stripCredentials = false;
             while (true) {
                 if (shutdown) {
                     throw new IOException("应用正在关闭");
@@ -177,7 +242,7 @@ public class HttpService {
                 Iterator<String> names = headerObject.keys();
                 while (names.hasNext()) {
                     String name = names.next();
-                    if (!sendAuth && name.equalsIgnoreCase("Authorization")) {
+                    if (stripCredentials && name.equalsIgnoreCase("Authorization")) {
                         continue;
                     }
                     builder.addHeader(name, headerObject.optString(name, ""));
@@ -204,9 +269,17 @@ public class HttpService {
                             if (!isSafeRedirectUrl(currentUrl, nextUrl)) {
                                 throw new IOException("不安全的重定向");
                             }
-                            if (!sameOrigin(currentUrl, nextUrl)) {
-                                sendAuth = false;
+                            RedirectHop decision = redirectHop(currentUrl, nextUrl,
+                                    currentBody != null, hasAuthorization(headerObject));
+                            if (!decision.follow) {
+                                // Leaving the origin would hand the book body
+                                // and the credentials to another host.
+                                throw new IOException("跨源重定向已中止");
                             }
+                            if (!decision.carryBody) {
+                                currentBody = null;
+                            }
+                            stripCredentials = !decision.carryCredentials;
                             if (code == 303 || ((code == 301 || code == 302) && "POST".equals(currentVerb))) {
                                 currentVerb = "GET";
                                 currentBody = null;
@@ -364,6 +437,16 @@ public class HttpService {
         }
     }
 
+    private static boolean hasAuthorization(JSONObject headers) {
+        Iterator<String> names = headers.keys();
+        while (names.hasNext()) {
+            if ("Authorization".equalsIgnoreCase(names.next())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String describe(Exception error) {
         String message = error.getMessage();
         if (message == null || message.length() == 0) {
@@ -388,7 +471,7 @@ public class HttpService {
         if (shutdown) {
             return;
         }
-        activity.callback(method, payload.toString());
+        sink.send(method, payload.toString());
     }
 
     private class FileBody extends RequestBody {

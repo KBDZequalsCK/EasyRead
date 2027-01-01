@@ -17,7 +17,7 @@
     textProgress: null,
     snippet: '',
     mode: 'scroll',
-    theme: 'light',
+    theme: 'paper',
     fontSize: 18,
     lineHeight: 1.82,
     sidebarVisible: true,
@@ -100,11 +100,32 @@
 
   // ------------------------------------------------------------------ theme
 
+  // The four themes every client shares: paper, sepia, green, night.
+  var THEME_ORDER = ['paper', 'sepia', 'green', 'night'];
+  var THEME_LABELS = {
+    paper: '纸白',
+    sepia: '米黄',
+    green: '浅绿',
+    night: '夜间'
+  };
+
+  /** Older builds stored the themes under different names. */
+  function normalizeTheme(value) {
+    var name = String(value || '');
+    if (name === 'light') return 'paper';
+    if (name === 'dark') return 'night';
+    return THEME_ORDER.indexOf(name) >= 0 ? name : 'paper';
+  }
+
   function applyChromeTheme() {
-    var chromeDark = state.theme === 'dark';
-    document.documentElement.setAttribute('data-chrome', chromeDark ? 'dark' : 'light');
-    var icon = state.theme === 'dark' ? 'sun' : state.theme === 'sepia' ? 'book' : 'moon';
-    var label = state.theme === 'dark' ? '日间' : state.theme === 'sepia' ? '护眼' : '夜间';
+    var theme = normalizeTheme(state.theme);
+    state.theme = theme;
+    document.documentElement.setAttribute('data-chrome', theme === 'night' ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', theme);
+    var icon = theme === 'night' ? 'sun' : theme === 'sepia' || theme === 'green' ? 'book' : 'moon';
+    // The label names the theme the button switches to next.
+    var index = THEME_ORDER.indexOf(theme);
+    var label = THEME_LABELS[THEME_ORDER[(index + 1) % THEME_ORDER.length]];
     Icons.set(document.querySelector('#themeBtn [data-icon], #themeBtn svg'), icon, 14);
     if (els.themeLabel) els.themeLabel.textContent = I18n.t(label);
   }
@@ -402,7 +423,7 @@
           : null;
     var targetFraction = Number.isFinite(book.progress) ? Math.min(1, Math.max(0, book.progress)) : 0;
     state.pendingRestore = { text: targetText, fraction: targetFraction };
-    state.theme = window.__prefs.readerTheme || 'light';
+    state.theme = normalizeTheme(window.__prefs.readerTheme);
     state.fontSize = Number(window.__prefs.readerFontSize) || 18;
     state.lineHeight = Number(window.__prefs.readerLineHeight) || 1.82;
     applyChromeTheme();
@@ -862,15 +883,48 @@
     }, 170);
   }
 
-  function cycleTheme() {
-    var order = ['light', 'dark', 'sepia'];
-    var index = order.indexOf(state.theme);
-    state.theme = order[(index + 1) % order.length];
+  function setTheme(theme) {
+    state.theme = normalizeTheme(theme);
     window.__prefs.readerTheme = state.theme;
     window.easyread.setPrefs(JSON.parse(JSON.stringify(window.__prefs)));
     applyChromeTheme();
     ignoreRpc(applyFrameStyle(false));
     persistStyleForFrame();
+  }
+
+  function cycleTheme() {
+    var order = THEME_ORDER;
+    var index = order.indexOf(normalizeTheme(state.theme));
+    setTheme(order[(index + 1) % order.length]);
+  }
+
+  function themeHint(theme) {
+    var hints = {
+      paper: '明亮的暖白纸面',
+      sepia: '柔和的米黄底色',
+      green: '浅绿底色，清爽护眼',
+      night: '深色背景，适合弱光',
+    };
+    return I18n.t(hints[theme] || hints.paper);
+  }
+
+  function showThemeMenu(anchor) {
+    var rect = anchor.getBoundingClientRect();
+    var current = normalizeTheme(state.theme);
+    var items = THEME_ORDER.map(function (theme) {
+      return {
+        label: I18n.t(THEME_LABELS[theme]) + (current === theme ? '  ✓' : '') + '  ·  ' + themeHint(theme),
+        action: function () {
+          setTheme(theme);
+        },
+      };
+    });
+    items.push('-');
+    items.push({
+      label: I18n.t('下一个主题') + '  (Ctrl+Shift+D)',
+      action: cycleTheme,
+    });
+    UI.showContextMenu(rect.left, rect.bottom + 6, items);
   }
 
   async function setPublisherStyles(enabled) {
@@ -1007,7 +1061,15 @@
         var value = chapters[i].anchor || '';
         if (!value) continue;
         var parts = value.split('::');
-        if (value === anchor || parts[parts.length - 1] === anchor || parts[0] === anchor) {
+        var anchorParts = anchor.split('::');
+        // pager.js canonicalizes a heading inside <section id="s"> to "s::id",
+        // while core chapter links carry the bare inner id ("id").
+        if (
+          value === anchor ||
+          parts[parts.length - 1] === anchor ||
+          parts[0] === anchor ||
+          (anchorParts.length > 1 && anchorParts[anchorParts.length - 1] === value)
+        ) {
           return i;
         }
       }
@@ -1164,7 +1226,9 @@
     document.getElementById('fontDown').addEventListener('click', function () {
       changeFontSize(-1);
     });
-    els.themeBtn.addEventListener('click', cycleTheme);
+    els.themeBtn.addEventListener('click', function (event) {
+      showThemeMenu(event.currentTarget);
+    });
     document.getElementById('modeBtn').addEventListener('click', function (event) {
       if (!state.book) return;
       showModeMenu(event.currentTarget);
@@ -1287,8 +1351,14 @@
       }
       return state.anchor || '';
     },
+    setTheme: function (theme) {
+      setTheme(theme);
+    },
+    cycleTheme: function () {
+      cycleTheme();
+    },
     applyTheme: function () {
-      state.theme = window.__prefs.readerTheme || 'light';
+      state.theme = normalizeTheme(window.__prefs.readerTheme);
       applyChromeTheme();
       ignoreRpc(applyFrameStyle(false));
     },

@@ -1,6 +1,23 @@
 import * as Native from './NativeBridge';
 import { AppPaths } from './AppPaths';
 
+/**
+ * Raised when a file could not be written. The path is part of the error so
+ * the caller can tell the user which file was lost instead of pretending the
+ * save worked.
+ */
+export class FileWriteError extends Error {
+  path: string;
+  stage: string;
+
+  constructor(path: string, stage: string, message: string) {
+    super(message);
+    this.name = 'FileWriteError';
+    this.path = path;
+    this.stage = stage;
+  }
+}
+
 export class FileService {
   static ensureBaseDirs(): void {
     const paths = AppPaths.paths();
@@ -48,17 +65,41 @@ export class FileService {
     Native.writeText(path, text);
   }
 
-  static writeTextAtomic(path: string, text: string): void {
+  /**
+   * Writes a file through a temporary file and an atomic rename.
+   *
+   * Returns false when the write failed; the old file is left untouched in
+   * that case. Use writeTextAtomicStrict() when the caller has to tell the
+   * user that the data did not reach the disk.
+   */
+  static writeTextAtomic(path: string, text: string): boolean {
+    try {
+      FileService.writeTextAtomicStrict(path, text);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /**
+   * Same as writeTextAtomic() but throws a FileWriteError naming the path
+   * and the failing step, so a silent "saved" state can never happen again.
+   */
+  static writeTextAtomicStrict(path: string, text: string): void {
     // Never unlink the old file first: native rename uses POSIX rename(2),
     // which atomically replaces the destination and keeps the old file intact
     // if the temporary write fails.
     const temporary = path + '.tmp';
+    FileService.ensureDir(FileService.parent(path));
     if (!Native.writeText(temporary, text)) {
       Native.removeFile(temporary);
-      return;
+      throw new FileWriteError(path, 'write',
+        '写入失败（磁盘空间不足或没有写入权限）：' + path);
     }
     if (!Native.rename(temporary, path)) {
       Native.removeFile(temporary);
+      throw new FileWriteError(path, 'rename',
+        '无法替换目标文件（磁盘空间不足或没有写入权限）：' + path);
     }
   }
 

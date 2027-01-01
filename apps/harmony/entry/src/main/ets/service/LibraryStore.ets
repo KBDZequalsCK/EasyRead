@@ -1,6 +1,11 @@
 import { LibraryBook } from '../model/LibraryModels';
 import { BookFormats, JsonCodec, JsonKind, JsonNode } from 'easyread_core';
-import { chooseLibraryRecovery, isValidLibraryJson, shouldPreserveCorruptInBak } from '../model/LibraryRecovery';
+import {
+  chooseLibraryRecoveryCandidate,
+  isValidLibraryJson,
+  LibraryRecoveryCandidate,
+  shouldPreserveCorruptInBak,
+} from '../model/LibraryRecovery';
 import { AppPaths, FileService } from './FileService';
 export { BookFormats } from 'easyread_core';
 
@@ -49,6 +54,10 @@ export class LibraryStore {
 
     const path = AppPaths.libraryFile();
     const backupPath = path + '.bak';
+    // An interrupted atomic write leaves the shelved file next to the
+    // library. It is the only copy of that generation when the process died
+    // between the two renames, so it is a recovery candidate as well.
+    const renameBackupPath = path + '.renamebak';
     const primaryExists = FileService.exists(path);
     let primaryRaw: string | null = null;
     if (primaryExists) {
@@ -66,8 +75,25 @@ export class LibraryStore {
         backupRaw = null;
       }
     }
+    let renameBackupRaw: string | null = null;
+    if (FileService.exists(renameBackupPath)) {
+      try {
+        renameBackupRaw = FileService.readText(renameBackupPath);
+      } catch (error) {
+        renameBackupRaw = null;
+      }
+    }
 
-    const plan = chooseLibraryRecovery(primaryRaw, backupRaw);
+    const primaryCandidate = new LibraryRecoveryCandidate();
+    primaryCandidate.source = 'primary';
+    primaryCandidate.raw = primaryRaw;
+    const backupCandidate = new LibraryRecoveryCandidate();
+    backupCandidate.source = 'backup';
+    backupCandidate.raw = backupRaw;
+    const renameCandidate = new LibraryRecoveryCandidate();
+    renameCandidate.source = 'renamebak';
+    renameCandidate.raw = renameBackupRaw;
+    const plan = chooseLibraryRecoveryCandidate([primaryCandidate, backupCandidate, renameCandidate]);
     if (plan.preserveCorruptPrimary && primaryRaw !== null) {
       const stamp = Date.now();
       try {
@@ -79,6 +105,15 @@ export class LibraryStore {
       } catch (error) {
       }
       this.saveBlocked = true;
+    }
+    if (plan.source === 'renamebak') {
+      // Put the recovered generation back in place so the next save writes a
+      // normal primary file again.
+      try {
+        FileService.copyFile(renameBackupPath, path);
+        FileService.delete(renameBackupPath);
+      } catch (error) {
+      }
     }
     this.loadWarning = plan.warning;
 
@@ -289,16 +324,24 @@ export class LibraryStore {
   }
 
   remove(id: string): void {
-    this.allowUserSave();
     const next: LibraryBook[] = [];
+    let removed = false;
     for (let i = 0; i < this.books.length; i++) {
-      if (this.books[i].id !== id) {
-        next.push(this.books[i]);
+      if (this.books[i].id === id) {
+        removed = true;
+        continue;
       }
+      next.push(this.books[i]);
     }
     this.books = next;
     if (this.lastOpenedId === id) {
       this.lastOpenedId = '';
+    }
+    // A recovery that blocked the automatic writes stays blocked until the
+    // user really changes the shelf. A removal that did not touch a book is
+    // no such change.
+    if (removed) {
+      this.allowUserSave();
     }
     this.scheduleSave();
   }

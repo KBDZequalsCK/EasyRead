@@ -3,9 +3,10 @@ import { HtmlText } from './HtmlText';
 import { TextCodec } from './Bytes';
 
 /**
- * Plain-text renderer. It keeps the original paragraph structure (one <p> per
- * blank-line separated block) so a 1 MB novel does not become a single huge
- * DOM text node, which is what used to make paged layout slow.
+ * Plain-text renderer. Chapter heading lines become their own
+ * <h2 class="ch-heading"> inside <section id="txt-h-N"> and body text keeps
+ * blank-line separated <p> blocks, so a 1 MB novel does not become a single
+ * huge DOM text node.
  */
 export function renderTXT(bytes: Uint8Array, encodingHint: string): RenderedBook {
   const book = new RenderedBook();
@@ -20,8 +21,7 @@ export function renderTXT(bytes: Uint8Array, encodingHint: string): RenderedBook
     const decoded = TextCodec.decodeWithInfo(bytes, encodingHint);
     text = decoded.text;
     if (decoded.usedFallback) {
-      book.encodingWarning = '平台不支持 ' + encodingHint.trim().toUpperCase() +
-        ' 解码，已按 UTF-8 尝试解码，可能出现乱码';
+      book.encodingWarning = TextCodec.fallbackWarning(encodingHint);
     }
   } else if (TextCodec.looksLikeUtf8(bytes)) {
     text = TextCodec.decodeUtf8(bytes);
@@ -29,7 +29,7 @@ export function renderTXT(bytes: Uint8Array, encodingHint: string): RenderedBook
     const decoded = TextCodec.decodeWithInfo(bytes, 'gb18030');
     text = decoded.text;
     if (decoded.usedFallback) {
-      book.encodingWarning = '平台不支持 GBK/GB18030 解码，已按 UTF-8 尝试解码，可能出现乱码';
+      book.encodingWarning = TextCodec.fallbackWarning('gb18030');
     }
   }
   text = HtmlText.normalizeNewlines(text).replace(/^\uFEFF/, '');
@@ -66,13 +66,34 @@ export function renderTXT(bytes: Uint8Array, encodingHint: string): RenderedBook
     if (chapterText.trim().length === 0) {
       continue;
     }
-    const anchorId = 'txt-h-' + i;
-    htmlParts.push('<section class="txt-chapter" id="' + anchorId + '">' +
-      HtmlText.paragraphsHtml(chapterText) + '</section>');
+    // The anchor index counts the chapters that were actually rendered, so the
+    // section ids and `book.chapters` stay aligned even when a chapter is
+    // dropped for being blank.
+    const anchorId = 'txt-h-' + chapterTexts.length;
+    const firstNewline = chapterText.indexOf('\n');
+    const firstLine = firstNewline >= 0 ? chapterText.substring(0, firstNewline) : chapterText;
+    let inner = '';
+    if (HtmlText.isChapterHeading(firstLine)) {
+      const rest = firstNewline >= 0 ? chapterText.substring(firstNewline + 1) : '';
+      const headingHtml = '<h2 class="ch-heading">' + HtmlText.escape(firstLine.trim()) + '</h2>';
+      const bodyHtml = HtmlText.paragraphsHtml(rest);
+      inner = bodyHtml.length > 0 ? headingHtml + '\n' + bodyHtml : headingHtml;
+    } else {
+      inner = HtmlText.paragraphsHtml(chapterText);
+    }
+    htmlParts.push('<section class="txt-chapter" id="' + anchorId + '">' + inner + '</section>');
     chapterTexts.push(chapterText);
   }
 
   book.html = htmlParts.join('\n');
+  // The text model is a lossy projection of the rendered document: the HTML
+  // renderer puts the heading in its own <h2 class="ch-heading"> and turns
+  // body line breaks into <p>/<br/>, so the model text differs in whitespace
+  // from DOM textContent. The chapter
+  // sequence is one-to-one with `book.chapters` and the relative order inside
+  // a chapter is preserved, which is what cross-end positioning needs.
+  // Cross-end anchoring always goes through the `readText` anchor, never
+  // through raw model offsets.
   book.textModel = HtmlText.buildTextModel(chapterTexts);
   let cursor = 0;
   for (let i = 0; i < chapterTexts.length; i++) {

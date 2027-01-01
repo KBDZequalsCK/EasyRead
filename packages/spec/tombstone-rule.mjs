@@ -57,20 +57,42 @@ export function isTombstoned(ids, objectID, entryUpdatedAt) {
 }
 
 /**
+ * A stable key for a record, with object keys sorted, so that two records that
+ * carry the same content produce the same key.
+ */
+function canonicalKey(value) {
+  if (value === null || typeof value !== 'object') {
+    const encoded = JSON.stringify(value);
+    return encoded === undefined ? 'null' : encoded;
+  }
+  if (Array.isArray(value)) {
+    return '[' + value.map(canonicalKey).join(',') + ']';
+  }
+  const keys = Object.keys(value).sort();
+  return '{' + keys.map((key) => JSON.stringify(key) + ':' + canonicalKey(value[key])).join(',') + '}';
+}
+
+/**
  * Union tombstone lists so an ETag rebase or merge never drops a tombstone.
  * File records are normalised and deduplicated by objectID in first-seen order;
- * non-file records are preserved verbatim after them.
+ * non-file records are preserved verbatim after them, deduplicated by content
+ * so that merging the same list again does not multiply them.
  */
 export function mergeTombstones(lists) {
   const order = [];
   const chosen = new Map();
   const passthrough = [];
+  const passthroughSeen = new Set();
   for (const list of Array.isArray(lists) ? lists : []) {
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       if (!isRecord(entry)) continue;
       if (entityName(entry) !== 'file') {
-        passthrough.push(entry);
+        const key = canonicalKey(entry);
+        if (!passthroughSeen.has(key)) {
+          passthroughSeen.add(key);
+          passthrough.push(entry);
+        }
         continue;
       }
       const objectID = strField(entry, 'objectID', '').trim();

@@ -1,26 +1,68 @@
 #!/usr/bin/env node
 'use strict';
 
-// Runs the real ReaderPagerScript JavaScript extracted from
-// Sources/EasyRead/ReaderPagerScript.swift inside node:vm against a minimal DOM
-// mock, then verifies anchorRect locates anchors through the text index without
-// reading innerText or walking all block elements.
+// Runs the macOS pager JavaScript produced by core's buildMacPagerScript
+// (packages/core/src/main/ets/reader/MacPagerScript.ts, bundled with esbuild)
+// inside node:vm against a minimal DOM mock, then verifies anchorRect locates
+// anchors through the text index without reading innerText or walking all
+// block elements. Also verifies the committed JSC bundle (Contents/Resources/
+// shared-core/core.js) exposes the byte-identical builder.
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
-const scriptURL = new URL('../Sources/EasyRead/ReaderPagerScript.swift', import.meta.url);
-const swiftSource = readFileSync(fileURLToPath(scriptURL), 'utf8');
+const require = createRequire(import.meta.url);
+const testsDir = path.dirname(fileURLToPath(import.meta.url));
+const macRoot = path.resolve(testsDir, '..');
+const repoRoot = path.resolve(macRoot, '..', '..');
+const coreIndexPath = path.join(repoRoot, 'packages', 'core', 'Index.ts');
+const swiftScriptURL = path.join(macRoot, 'Sources', 'EasyRead', 'ReaderPagerScript.swift');
 
-function extractReaderJavaScript(swiftText, overrides = {}) {
-  const startToken = 'return #"""';
-  const start = swiftText.indexOf(startToken);
-  if (start < 0) throw new Error('Could not find raw string start in ReaderPagerScript.swift');
-  const jsStart = start + startToken.length;
-  const end = swiftText.indexOf('\n"""#', jsStart);
-  if (end < 0) throw new Error('Could not find raw string end in ReaderPagerScript.swift');
-  let js = swiftText.slice(jsStart, end);
+const esbuildCandidates = [
+  path.join(repoRoot, 'packages', 'core', 'node_modules', 'esbuild'),
+  path.join(repoRoot, 'node_modules', 'esbuild'),
+  path.join(repoRoot, 'apps', 'android', 'web', 'node_modules', 'esbuild'),
+  path.join(repoRoot, 'apps', 'windows', 'node_modules', 'esbuild'),
+  path.join(repoRoot, 'apps', 'harmony', 'tests', 'node_modules', 'esbuild'),
+];
+let esbuild = null;
+for (const candidate of esbuildCandidates) {
+  try {
+    esbuild = require(candidate);
+    break;
+  } catch {
+    // try next workspace
+  }
+}
+if (!esbuild) {
+  console.error('esbuild not found in known workspace node_modules');
+  process.exit(1);
+}
+
+const bundleTmpDir = mkdtempSync(path.join(tmpdir(), 'easyread-reader-script-test-'));
+process.on('exit', () => {
+  try { rmSync(bundleTmpDir, { recursive: true, force: true }); } catch {}
+});
+const coreBundlePath = path.join(bundleTmpDir, 'core.mjs');
+await esbuild.build({
+  entryPoints: [coreIndexPath],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: ['node20'],
+  outfile: coreBundlePath,
+  absWorkingDir: repoRoot,
+  logLevel: 'warning',
+  loader: { '.json': 'json', '.ets': 'ts' },
+});
+const coreModule = await import(pathToFileURL(coreBundlePath).href);
+const buildMacPagerScript = coreModule.buildMacPagerScript;
+
+function buildReaderScript(overrides = {}) {
   const values = {
     styleScript: '',
     fallbackProgress: '0.3',
@@ -30,13 +72,15 @@ function extractReaderJavaScript(swiftText, overrides = {}) {
     pageMode: 'scroll',
     ...overrides,
   };
-  for (const [key, replacement] of Object.entries(values)) {
-    js = js.split(`\\#(${key})`).join(replacement);
-  }
-  if (js.includes('\\#(')) {
-    throw new Error('Unreplaced Swift interpolation remains in extracted reader JS');
-  }
-  return js;
+  return buildMacPagerScript({
+    styleScript: values.styleScript,
+    fallbackProgress: Number(values.fallbackProgress),
+    textFraction: Number(values.textFractionLiteral),
+    hasTextFraction: values.textFractionLiteral !== 'null' && values.textFractionLiteral !== null,
+    needleLiteral: values.needleLiteral,
+    hasAnchor: values.hasAnchorLiteral === true || values.hasAnchorLiteral === 'true',
+    pageMode: values.pageMode,
+  });
 }
 
 let checks = 0;
@@ -49,16 +93,35 @@ function check(name, ok, detail = '') {
   console.log(`FAIL: ${name}${detail ? ` -> ${detail}` : ''}`);
 }
 
-const fullScript = extractReaderJavaScript(swiftSource);
-new vm.Script(fullScript, { filename: 'ReaderPagerScript.extracted.js' });
-check('full extracted ReaderPagerScript compiles with vm.Script', true);
+check('legacy Swift ReaderPagerScript.swift is removed from Sources',
+  !existsSync(swiftScriptURL));
 
-const noAnchorScript = extractReaderJavaScript(swiftSource, {
+const fullScript = buildReaderScript();
+new vm.Script(fullScript, { filename: 'MacPagerScript.core.js' });
+check('full core buildMacPagerScript output compiles with vm.Script', true);
+
+const noAnchorScript = buildReaderScript({
   hasAnchorLiteral: 'false',
   needleLiteral: JSON.stringify(''),
 });
-new vm.Script(noAnchorScript, { filename: 'ReaderPagerScript.noanchor.js' });
+new vm.Script(noAnchorScript, { filename: 'MacPagerScript.core.noanchor.js' });
 check('alternate interpolated variant compiles', true);
+
+// The prebuilt IIFE bundle shipped inside the app must expose the same builder
+// and produce byte-identical JavaScript for these options.
+const bundleContext = vm.createContext({ TextEncoder, TextDecoder });
+vm.runInContext(
+  readFileSync(path.join(macRoot, 'Contents', 'Resources', 'shared-core', 'core.js'), 'utf8'),
+  bundleContext,
+  { timeout: 15000 },
+);
+check('shipped core.js bundle exposes buildMacPagerScript',
+  bundleContext.EasyReadCore && typeof bundleContext.EasyReadCore.buildMacPagerScript === 'function');
+check('shipped core.js buildMacPagerScript matches source-core output byte-for-byte',
+  bundleContext.EasyReadCore.buildMacPagerScript({
+    styleScript: '', fallbackProgress: 0.3, textFraction: 0.3, hasTextFraction: true,
+    needleLiteral: JSON.stringify(''), hasAnchor: false, pageMode: 'scroll',
+  }) === fullScript);
 
 function createMockEnvironment({ paragraphs = 25000, textNodesPerParagraph = 2 } = {}) {
   const stats = {
@@ -552,7 +615,7 @@ const targetTextNode = env.appendParagraphText('目标句子' + startupNeedle + 
 void targetTextNode;
 
 const t0 = performance.now();
-vm.runInContext(extractReaderJavaScript(swiftSource, {
+vm.runInContext(buildReaderScript({
   hasAnchorLiteral: 'true',
   needleLiteral: JSON.stringify(startupNeedle),
   fallbackProgress: '0.5',
@@ -627,7 +690,7 @@ for (let i = 0; i < 800; i++) freshEnv.appendParagraphText('填充第' + i + '�
 const wantedNode = freshEnv.appendParagraphText('本段含有' + targetOnly + '作为精确定位测试锚点。');
 freshEnv.appendParagraphText('后段唯一句子AfterOnly777。');
 
-vm.runInContext(extractReaderJavaScript(swiftSource, { hasAnchorLiteral: 'false' }), freshEnv.context, { timeout: 10000 });
+vm.runInContext(buildReaderScript({ hasAnchorLiteral: 'false' }), freshEnv.context, { timeout: 10000 });
 freshEnv.flushFrames();
 freshEnv.flushTimers();
 
@@ -667,7 +730,7 @@ const wsTarget = '目标句子 Whitesp03';
 const wsNode = wsEnv.appendParagraphText(wsPrefix + wsTarget + 'Whitesp03后文。');
 // Put the exact needle string with irregular whitespace directly in DOM:
 wsNode.nodeValue = '前置偏移定界符StartOfDoc。\n第二段带有\n  换行与多余空白 的目标句子   Whitesp03。后文继续。';
-vm.runInContext(extractReaderJavaScript(swiftSource, { hasAnchorLiteral: 'false' }), wsEnv.context, { timeout: 10000 });
+vm.runInContext(buildReaderScript({ hasAnchorLiteral: 'false' }), wsEnv.context, { timeout: 10000 });
 wsEnv.flushFrames();
 wsEnv.flushTimers();
 wsEnv.stats.innerTextReads = 0;
@@ -694,7 +757,7 @@ check('missing anchor returns false when no textFraction fallback given',
   missingOk === false);
 
 // Fresh script instance whose DOM already holds all nodes before initial index build.
-const bigScript = extractReaderJavaScript(swiftSource, { hasAnchorLiteral: 'false' });
+const bigScript = buildReaderScript({ hasAnchorLiteral: 'false' });
 const bigEnv = createMockEnvironment({ paragraphs: 30000, textNodesPerParagraph: 2 });
 bigEnv.appendParagraphText('终极性能测试唯一锚点UltraPerf42标记结束。');
 const bigStart = performance.now();

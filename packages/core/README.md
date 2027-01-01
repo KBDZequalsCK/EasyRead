@@ -1,8 +1,10 @@
 # @easyread/core
 
-EasyRead 的 TypeScript 共享内核。目前 **HarmonyOS 与 Android 直接引用同一份
-源码**，用同一个包名 `easyread_core` 导入；macOS 与 Windows 的原生实现通过
-`packages/spec` 的协议规范与黄金向量与本内核的行为对齐。
+EasyRead 的 TypeScript 共享内核。**四端（HarmonyOS、Android、Windows、macOS）都在运行这份
+内核**：HarmonyOS 与 Android 用包名 `easyread_core` 直接导入源码；Windows 用 esbuild 打成
+`electron/shared-core.cjs` 在 Electron 主进程执行；macOS 用 esbuild 打成 IIFE 包，通过系统
+JavaScriptCore（`SharedCoreRuntime`）执行并由 `SharedCoreSyncBridge` / `SharedCoreParserBridge`
+做平台适配。四端同时用 `packages/spec` 黄金向量校验协议一致性。
 
 ## 目录
 
@@ -39,6 +41,30 @@ packages/core/
                                   #   进度冲突规则、ETag 条件发布 + 412 三方 rebase、提交后 GC、cancel()）
   tests/                          # *.test.mjs 全部被独立、Harmony、Android 运行器自动发现
 ```
+
+## 解析器侧：解压预算、白名单、严格 JSON 与编码
+
+同步协议那半边（`sync/`）的规则见下面几节；**解析器这半边同样有硬约束**，改解析或消毒行为时按下面的规则走
+（最后一列是对应文件）：
+
+| 规则 | 具体要求 | 文件 |
+|---|---|---|
+| 解压预算 | 单条目解压上限 256 MiB、累计上限 1536 MiB；条目**声明长度先核对**再分配内存；实际解压出的字节数还要再过一次预算（声明长度可能撒谎） | `src/main/ets/parser/ZipReader.ts` |
+| 压缩比上限 | 膨胀超过声明大小 200 倍即判定为解压炸弹并拒绝；该比例门槛只对解压后超过 32 MiB 的条目生效，避免误伤高压缩率的小文件 | `src/main/ets/parser/ZipReader.ts` |
+| 白名单消毒 | 只保留 `ALLOWED_TAGS` / `GLOBAL_ATTRIBUTES` / `TAG_ATTRIBUTES` 里的标签与属性；`script`/`iframe`/`object`/`embed`/`form`/`style`/`svg`/`input` 等在 `DROP_CONTENTS` 里连**内容一起丢弃**；`style` 属性与 `url(...)` 过 `safeUrl` 并去掉 CSS 注释；HTML 实体**只解码一遍**（`&amp;lt;` 保持字面量 `&lt;`），与浏览器 DOM 的行为一致。`img` 的 `src`（`kind='image'`）除相对路径、`#`、位图 `data:` 外放行 `https:` 图片与本机回环（`127.0.0.1`/`localhost`/`[::1]`）`http:` 图片，外部普通 `http:` 图片仍拒绝，且不交给 `resolveResource` 当本地资源改写；链接 `href` 规则不变 | `src/main/ets/parser/HtmlSanitizer.ts`、`src/main/ets/parser/HtmlText.ts` |
+| 各格式统一渲染行为 | **DOCX**：`w:tbl/w:tr/w:tc` 输出带 `border-collapse` / 单元格边框样式和 `colspan`（`w:gridSpan`）/ `rowspan`（`w:vMerge`）的真实 `<table>`，单元格内仍按 `<p>` 渲染且文字进 textModel。**Markdown**：任务列表输出 `<li class="task-list-item"><span class="task-checkbox" aria-hidden="true">☐/☑</span> ...</li>`（不生成会被剥掉的 `<input>`）；远程 `https:` 图片直接保留 `src`（本地相对路径才走 `imageLoader`）；符合标签语法的原始内联 HTML（如 `<br>`、`<sub>`、`<u>`）保留给最终 `HtmlSanitizer.sanitizeBody` 统一消毒，孤立 `<` 仍转义为 `&lt;`；阅读器 CSP（`harmonyReaderCsp`/`androidReaderCsp`/`buildReaderCsp`）`img-src` 含 `https:`（其余指令不变）。**EPUB**：从 NCX 嵌套 `navPoint` / EPUB3 `<nav epub:type="toc">` 提取多级目录（`level` 0 起）；合并 HTML 中每章内部元素 `id` 加 `c<章序号>-` 前缀做章级命名空间隔离，同步重写页内 `href="#..."` 与跨文件 `href="other.xhtml#frag"`，找不到 fragment 回退到 `<section id="epub-h-N">`（指向未入 spine 文件的相对链接去掉 `href` 保留文字，外链 `http(s)://`/`mailto:` 不动）；`textModel` 仍按 spine 章切分，`ChapterLink.progress` 按正文字符位置单调不减。**TXT**：章标题行独立成 `<h2 class="ch-heading">`（包在 `<section class="txt-chapter" id="txt-h-N">` 内），不再与首行正文用 `<br/>` 粘在同一 `<p>`。**RTF**：切换粗体/斜体/下划线/字号或代码页前先 flush 累计的 `\'hh`/高位字节缓冲（保留粗体边界与代码页归属）；非 Latin-1 代码页（936/950/932/949/1250–1258/874 等）经 `TextCodec.externalDecoder` 解码，缺失/抛错/返回空时回退并在 `encodingWarning` 给出提示 | `DOCXRenderer.ts`、`MarkdownRenderer.ts`、`EpubParser.ts`、`TxtParser.ts`、`RTFRenderer.ts`、`HtmlSanitizer.ts`、`reader/ReaderDocumentShell.ts` |
+| 严格 JSON | `JsonCodec.parse` 遇到非法 JSON、尾随字符、嵌套深度超过 512、未转义控制字符等一律抛错，**不做「尽力而为」的容错解析**；`JsonCodec.canonical` 是 manifest `dataSha256` 的规范序列化，改它会作废所有已发布的 manifest | `src/main/ets/parser/ZenJson.ts` |
+| UTF-8 解码与编码降级 | `TextCodec.decodeWithInfo` 先看 BOM，再看调用方给的 `encodingHint`，最后用宽松 UTF-8 探测；GBK/GB18030/Big5/Shift-JIS 这类旧编码走 `TextCodec.externalDecoder`（macOS 由 CoreFoundation 的 native op `decodeText` 提供），探测不了就降级成 UTF-8 并在 `TextDecodeResult.warning` 里写明降级原因 | `src/main/ets/parser/Bytes.ts` |
+| **textModel 是「有损投影」** | `TextModel`（`chapters` + `totalLength`）是**正文纯文本的投影**，不是渲染出来的 HTML：空章节被丢弃、实体只解码一遍、块边界被规范成 `\n`。**它的字符偏移与 HTML 的字符偏移不是一回事**，所以跨端定位必须以 `readText` 锚点（`ZenTextLocator.locateByText` 在邻近位置找定位句）为准，不要拿 textModel 的绝对偏移去对 HTML 下标 | `src/main/ets/parser/BookTypes.ts`、`src/main/ets/parser/HtmlText.ts`、`src/main/ets/sync/ZenTextLocator.ts` |
+| 文本模型与渲染 HTML 的分工 | `RenderedBook.html` 是带标签的完整正文，`RenderedBook.css` 是出版社样式表，`RenderedBook.chapters` 是目录链接（`anchorId` 对应 HTML 里的 `id`，与 HTML 同源），`RenderedBook.textModel` 是同一份正文的纯文本投影（与进度锚点同源）。**目录锚点与进度锚点不能混用**：前者定位 HTML 节点，后者定位文本字符 | `src/main/ets/parser/BookTypes.ts` |
+| 解析版本缓存键 | 改了解析或消毒行为，`CORE_PARSER_VERSION`（`parser/ParserVersion.ts`）要一起递增，否则各端会继续用旧的渲染/模型缓存 | `src/main/ets/parser/ParserVersion.ts` |
+
+### 目录里各模块负责什么
+
+- `parser/`：全部非 PDF 解析器（EPUB/MOBI/FB2/RTF/DOCX/MD/TXT/CBZ）、白名单 `HtmlSanitizer`、`ZipReader`/`Inflate`（解压预算与压缩比上限）、线性 `XmlLite`、严格 `ZenJson`、`Bytes`/`TextCodec`；以及跨端纯逻辑入口 `RenderDispatch.ts`（`renderBookBytes` 格式分发）、`BridgeRender.ts`（`renderForBridge` 渲染+章节+封面）、`DomTextModel.ts`（`modelFromDomRoot` DOM 文本模型）。
+- `sync/`：WebDAV 与同步引擎、删除/墓碑规则、`SyncMatchIndex`（同步匹配索引）、`SyncRebase`（412 三方 rebase）、`BridgeSyncPosition.ts`（位置百分比换算桥接函数）。
+- `reader/`：阅读器脚本与 HTML 外壳的唯一来源——`ReaderScriptBundle.ts`（Harmony/Android）、`MacPagerScript.ts`（macOS 阅读器脚本）、`WindowsPagerScript.ts`（Windows 阅读器脚本）、`ReaderDocumentShell.ts`（`wrapReaderHtml`/CSP/nonce 工具，四端文档包装共用）。
+- `storage/`：`LibraryRecovery.ts`（书库损坏恢复纯规则，Harmony/Android 薄转发共用）。
 
 ## 独立跑测试
 

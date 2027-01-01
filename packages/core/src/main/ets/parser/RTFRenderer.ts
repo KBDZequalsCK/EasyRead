@@ -49,6 +49,30 @@ class RtfState {
   }
 }
 
+/** RTF \ansicpg 代码页 -> TextCodec.externalDecoder / TextDecoder 编码标签。 */
+function buildRtfCodePageEncodings(): Map<number, string> {
+  const map = new Map<number, string>();
+  map.set(936, 'gbk');
+  map.set(950, 'big5');
+  map.set(54936, 'gb18030');
+  map.set(932, 'shift_jis');
+  map.set(20932, 'euc-jp');
+  map.set(51932, 'euc-jp');
+  map.set(949, 'euc-kr');
+  map.set(874, 'windows-874');
+  map.set(1250, 'windows-1250');
+  map.set(1251, 'windows-1251');
+  map.set(1253, 'windows-1253');
+  map.set(1254, 'windows-1254');
+  map.set(1255, 'windows-1255');
+  map.set(1256, 'windows-1256');
+  map.set(1257, 'windows-1257');
+  map.set(1258, 'windows-1258');
+  return map;
+}
+
+const RTF_CODEPAGE_ENCODINGS: Map<number, string> = buildRtfCodePageEncodings();
+
 class RtfParser {
   private bytes: Uint8Array;
   private index: number = 0;
@@ -57,8 +81,15 @@ class RtfParser {
   private codePage: number = 1252;
   private pendingBytes: number[] = [];
   private skipRemaining: number = 0;
+  private encodingWarning: string = '';
 
-  private html: string = '';
+  /** 当前章节片段的 HTML。 */
+  private fragment: string[] = [];
+  /** 逐段消毒后的结果。 */
+  private sanitized: string[] = [];
+  /** 未消毒的片段（仅测试对照时保留）。 */
+  private rawFragments: string[] = [];
+  private keepFragments: boolean = false;
   private paragraphRuns: RtfRun[] = [];
   private paragraphPlain: string = '';
   private chapterTexts: string[] = [];
@@ -67,8 +98,14 @@ class RtfParser {
   private chapterProgress: number[] = [];
   private paragraphCount: number = 0;
 
-  constructor(bytes: Uint8Array) {
+  constructor(bytes: Uint8Array, keepFragments: boolean = false) {
     this.bytes = bytes;
+    this.keepFragments = keepFragments;
+  }
+
+  /** 未消毒的片段（仅测试对照用）。 */
+  fragments(): string[] {
+    return this.rawFragments.slice();
   }
 
   render(book: RenderedBook): void {
@@ -125,18 +162,64 @@ class RtfParser {
     this.flushPending();
     this.finishParagraph();
     this.flushChapterText();
+    this.endFragment();
 
-    book.html = HtmlSanitizer.sanitizeBody(this.html);
-    book.chapters = this.chapterLinks;
+    book.html = this.sanitized.join('');
+    book.chapters = this.buildChapters();
     book.textModel = HtmlText.buildTextModel(this.chapterTexts);
+    if (this.encodingWarning.length > 0) {
+      book.encodingWarning = this.encodingWarning;
+    }
+    if (book.html.length === 0) {
+      book.error = 'RTF 内容为空或无法识别';
+    }
+  }
+
+  // MARK: - 输出片段
+
+  /**
+   * HTML 按章节切成片段，每段单独过一遍消毒器：整本未消毒的 HTML 与整本
+   * 消毒结果不再同时驻留在内存里（原来峰值有三份正文）。
+   *
+   * 每一段都由完整的段落元素组成，消毒器不会跨段保留状态，所以逐段消毒
+   * 后拼接的结果与整本消毒逐字节相同。
+   */
+  private endFragment(): void {
+    if (this.fragment.length === 0) {
+      return;
+    }
+    const raw = this.fragment.join('');
+    this.fragment = [];
+    if (this.keepFragments) {
+      this.rawFragments.push(raw);
+    }
+    this.sanitized.push(HtmlSanitizer.sanitizeBody(raw));
+  }
+
+  /**
+   * 目录：与文本模型一一对应。
+   *
+   * 第一个标题之前的正文（书名页之类）在文本模型里是一章，却不是标题，
+   * 所以它也要占一条目录项，否则目录条目与文本模型章节会错位。这种条目
+   * 没有标题锚点，标题取正文的第一行。
+   */
+  private buildChapters(): ChapterLink[] {
     for (let i = 0; i < this.chapterLinks.length; i++) {
       this.chapterLinks[i].progress = this.paragraphCount > 0
         ? this.chapterProgress[i] / this.paragraphCount
         : 0;
     }
-    if (this.html.length === 0) {
-      book.error = 'RTF 内容为空或无法识别';
+    if (this.chapterTexts.length <= this.chapterLinks.length) {
+      return this.chapterLinks;
     }
+    const preamble = this.chapterTexts[0];
+    const link = new ChapterLink();
+    link.title = HtmlText.truncate(HtmlText.firstLine(preamble, 80), 80);
+    link.progress = 0;
+    link.anchorId = '';
+    link.locatorText = HtmlText.firstLine(HtmlText.normalizeNewlines(preamble), 60);
+    link.level = 1;
+    return [link].concat(this.chapterLinks);
   }
 
   private parseControl(): void {
@@ -232,6 +315,8 @@ class RtfParser {
 
     const lower = word.toLowerCase();
     if (lower === 'ansicpg' && hasParameter) {
+      // Bytes already buffered belong to the previous code page.
+      this.flushPending();
       this.codePage = parameter;
       return;
     }
@@ -242,6 +327,11 @@ class RtfParser {
     if (this.state.skipped) {
       return;
     }
+
+    // Flush buffered hex/high bytes with the OLD style (and code page) before
+    // applying \b / \b0 / \i / \fs / \line etc., so a run of \'hh bytes is not
+    // styled by the control word that follows it.
+    this.flushPending();
 
     switch (lower) {
       case 'par':
@@ -372,19 +462,44 @@ class RtfParser {
     this.appendText(this.decodeBytes(bytes));
   }
 
-  /** 936 等代码页优先走注入的外部解码器，未注入时回退到 UTF-8。 */
+  /**
+   * Non-Latin-1 code pages decode through the injected externalDecoder; when it
+   * is missing, throws or returns empty text, fall back to the legacy decode and
+   * surface encodingWarning. 1252/0 keep Latin-1; 65001 decodes UTF-8 directly.
+   */
   private decodeBytes(bytes: Uint8Array): string {
+    if (bytes.length === 0) {
+      return '';
+    }
     if (this.codePage === 65001) {
       return TextCodec.decodeUtf8(bytes);
     }
-    if (this.codePage === 936 || this.codePage === 950) {
-      if (TextCodec.externalDecoder !== null) {
-        const encoding = this.codePage === 936 ? 'gbk' : 'big5';
-        return TextCodec.externalDecoder(bytes, encoding);
-      }
-      return this.codePage === 936 ? TextCodec.decodeUtf8(bytes) : TextCodec.decodeLatin1(bytes);
+    if (this.codePage === 0 || this.codePage === 1252 || this.codePage === 28591) {
+      return TextCodec.decodeLatin1(bytes);
     }
-    return TextCodec.decodeLatin1(bytes);
+    const encoding = RTF_CODEPAGE_ENCODINGS.get(this.codePage);
+    if (encoding === undefined) {
+      return TextCodec.decodeLatin1(bytes);
+    }
+    if (TextCodec.externalDecoder !== null) {
+      try {
+        const decoded = TextCodec.externalDecoder(bytes, encoding);
+        if (decoded.length > 0) {
+          if (decoded.indexOf('\uFFFD') >= 0 && this.encodingWarning.length === 0) {
+            this.encodingWarning = HtmlText.encodingWarningForText(decoded);
+          }
+          return decoded;
+        }
+      } catch (error) {
+        // Fall through to the fallback decode below and report the downgrade.
+      }
+    }
+    if (this.encodingWarning.length === 0) {
+      this.encodingWarning = this.codePage === 936
+        ? TextCodec.fallbackWarning(encoding)
+        : '平台不支持 ' + encoding.toUpperCase() + ' 解码，已按单字节 Latin-1 回退解码，可能出现乱码';
+    }
+    return this.codePage === 936 ? TextCodec.decodeUtf8(bytes) : TextCodec.decodeLatin1(bytes);
   }
 
   private finishParagraph(): void {
@@ -399,7 +514,9 @@ class RtfParser {
     this.paragraphCount += 1;
     if (plain.length > 0 && HtmlText.isChapterHeading(plain)) {
       const anchor = 'rtf-h-' + (this.chapterLinks.length + 1);
-      this.html += '<h2 id="' + anchor + '">' + markup + '</h2>';
+      // 标题另起一章：上一章的片段到此结束。
+      this.endFragment();
+      this.fragment.push('<h2 id="' + anchor + '">' + markup + '</h2>');
       const link = new ChapterLink();
       link.title = HtmlText.truncate(plain, 80);
       link.progress = 0;
@@ -412,7 +529,7 @@ class RtfParser {
       this.flushChapterText();
       this.chapterLines.push(plain);
     } else {
-      this.html += '<p>' + markup + '</p>';
+      this.fragment.push('<p>' + markup + '</p>');
       if (plain.length > 0) {
         this.chapterLines.push(plain);
       }
@@ -502,4 +619,17 @@ export function renderRTF(bytes: Uint8Array): RenderedBook {
     book.error = 'RTF 解析失败';
   }
   return book;
+}
+
+/**
+ * 渲染前的 HTML 片段（每章一段，未消毒）。
+ *
+ * 供测试对照“整本消毒”的旧路径：把片段拼起来整本消毒，结果必须与逐段
+ * 消毒后拼接的结果逐字节相同。生产路径只用 renderRTF。
+ */
+export function rtfFragments(bytes: Uint8Array): string[] {
+  const parser = new RtfParser(bytes, true);
+  const book = new RenderedBook();
+  parser.render(book);
+  return parser.fragments();
 }

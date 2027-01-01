@@ -1,0 +1,91 @@
+/* Generated from packages/design-tokens/tokens.json by packages/design-tokens/build.mjs. Do not edit. */
+
+:root {
+  --bg: #fcfbf7;
+  --surface: #f4f2ec;
+  --surface-strong: #eae6dc;
+  --card: #ffffff;
+  --fg: #2b2925;
+  --muted: #7a756a;
+  --line: #e6e2d8;
+  --accent: #8a5a2b;
+  --accent-fg: #fffaf1;
+  --accent-soft: #eadfce;
+  --danger: #b04a3a;
+  --link: #8a5a2b;
+  --rule: #e6e2d8;
+  --mark: #eadfce;
+  color-scheme: light;
+}
+
+html[data-theme='paper'] {
+  --bg: #fcfbf7;
+  --surface: #f4f2ec;
+  --surface-strong: #eae6dc;
+  --card: #ffffff;
+  --fg: #2b2925;
+  --muted: #7a756a;
+  --line: #e6e2d8;
+  --accent: #8a5a2b;
+  --accent-fg: #fffaf1;
+  --accent-soft: #eadfce;
+  --danger: #b04a3a;
+  --link: #8a5a2b;
+  --rule: #e6e2d8;
+  --mark: #eadfce;
+  color-scheme: light;
+}
+
+html[data-theme='sepia'] {
+  --bg: #f9f1de;
+  --surface: #f1e6cb;
+  --surface-strong: #e9dcc0;
+  --card: #fffcf3;
+  --fg: #433828;
+  --muted: #8c7d62;
+  --line: #e8dcc0;
+  --accent: #8a5a2b;
+  --accent-fg: #fffaf1;
+  --accent-soft: #efdfc2;
+  --danger: #b04a3a;
+  --link: #8a5a2b;
+  --rule: #e8dcc0;
+  --mark: #efdfc2;
+  color-scheme: light;
+}
+
+html[data-theme='green'] {
+  --bg: #e9f0e6;
+  --surface: #dce8d8;
+  --surface-strong: #cde0c8;
+  --card: #f3f8f1;
+  --fg: #263a2c;
+  --muted: #6f8274;
+  --line: #d3dfd0;
+  --accent: #3f6b4a;
+  --accent-fg: #f6fbf5;
+  --accent-soft: #d3e4ce;
+  --danger: #b04a3a;
+  --link: #3f6b4a;
+  --rule: #d3dfd0;
+  --mark: #d3e4ce;
+  color-scheme: light;
+}
+
+html[data-theme='night'] {
+  --bg: #101214;
+  --surface: #181c20;
+  --surface-strong: #232830;
+  --card: #21262c;
+  --fg: #d7d3ca;
+  --muted: #8b857a;
+  --line: #262a2e;
+  --accent: #c9a227;
+  --accent-fg: #14140f;
+  --accent-soft: #2a2a22;
+  --danger: #d07a68;
+  --link: #c9a227;
+  --rule: #262a2e;
+  --mark: #2a2a22;
+  color-scheme: dark;
+}

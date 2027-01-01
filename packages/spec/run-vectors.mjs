@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveDeletions } from './deletion-rule.mjs';
+import { orphanBlobPaths, resolveDeletions, staleUnreferencedObjectPaths } from './deletion-rule.mjs';
 import { evaluatePositionCase } from './position-rule.mjs';
 import { evaluateTombstoneCase } from './tombstone-rule.mjs';
 import { isValidSnapshotName, parseSnapshotTimestampMs } from './snapshot-name-rule.mjs';
@@ -282,6 +282,16 @@ for (const vector of load('deletion-semantics.json').cases) {
   const result = resolveDeletions(vector.files, vector.deleteObjectID);
   check(vector.description + ' (deleted)', result.deletedPaths, vector.expect.deletedPaths);
   check(vector.description + ' (kept)', result.keptPaths, vector.expect.keptPaths);
+}
+for (const vector of load('deletion-semantics.json').orphanCases || []) {
+  check(vector.description, orphanBlobPaths(vector.files), vector.expect);
+}
+for (const vector of load('deletion-semantics.json').agedOrphanCases || []) {
+  check(vector.description, staleUnreferencedObjectPaths(vector.entries, vector.files, vector.nowMs, vector.minAgeMs), vector.expect);
+}
+for (const vector of load('deletion-semantics.json').agedOrphanManifestCases || []) {
+  check(vector.description, staleUnreferencedObjectPaths(vector.entries, vector.files, vector.nowMs,
+    vector.minAgeMs, vector.manifestRemotePaths || []), vector.expect);
 }
 
 // 7. Reading-position rules: the reference implementation must reproduce the

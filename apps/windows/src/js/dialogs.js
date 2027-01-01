@@ -5,6 +5,7 @@
   var bookmarkCache = [];
   var editingBookmarkId = null;
   var webdavBusy = false;
+  var webdavRunning = false;
 
   function el(id) {
     return document.getElementById(id);
@@ -467,6 +468,62 @@
     bind('wdDownload', 'click', function () {
       runWebdavSync('download');
     });
+    bind('wdCleanup', 'click', function () {
+      cleanupOrphans();
+    });
+    bind('wdCancel', 'click', function () {
+      cancelWebdavSync();
+    });
+    // A sync may have been started from the menu, so the sheet follows the
+    // state the main process reported.
+    setWebdavRunning(webdavRunning);
+  }
+
+  /**
+   * Stops the sync that is running.
+   *
+   * The main process aborts the request that is in flight, so the run ends
+   * right away instead of waiting for the server.
+   */
+  async function cancelWebdavSync() {
+    var button = el('wdCancel');
+    if (button) button.disabled = true;
+    setWebdavStatus(I18n.t('正在取消同步…'), true);
+    try {
+      var result = await window.easyread.webdavCancel();
+      if (!result || !result.ok) {
+        setWebdavStatus(result && result.error ? result.error : I18n.t('没有正在进行的同步'), false);
+      }
+    } catch (error) {
+      setWebdavStatus(
+        (I18n.getLanguage() === 'zh' ? '取消失败：' : 'Cancel failed: ') + (error && error.message ? error.message : error),
+        false,
+        false
+      );
+    }
+  }
+
+  async function cleanupOrphans() {
+    var zh = I18n.getLanguage() === 'zh';
+    var button = el('wdCleanup');
+    if (button) button.disabled = true;
+    setWebdavStatus(zh ? '正在检查云端残留文件…' : 'Checking for leftover cloud files…', true, false);
+    try {
+      await window.easyread.webdavSave(readWebdavForm());
+      var result = await window.easyread.webdavCleanupOrphans();
+      var count = result && result.removed ? result.removed : 0;
+      setWebdavStatus(
+        count > 0
+          ? (zh ? '已清理 ' + count + ' 个已删除书的残留文件' : 'Removed ' + count + ' leftover file(s) from deleted books')
+          : (zh ? '没有需要清理的残留文件' : 'No leftover files to clean'),
+        false,
+        true
+      );
+    } catch (error) {
+      setWebdavStatus((zh ? '清理失败：' : 'Cleanup failed: ') + (error && error.message ? error.message : error), false, false);
+    } finally {
+      if (button) button.disabled = false;
+    }
   }
 
   function readWebdavForm() {
@@ -489,6 +546,23 @@
     el('wdSpinner').classList.toggle('hidden', !busy);
   }
 
+  /**
+   * The cancel button is only useful while a sync is on the wire.
+   *
+   * The state comes from the main process, because a sync may also be
+   * started from the menu or by the automatic sync on start-up.
+   */
+  function setWebdavRunning(running) {
+    webdavRunning = !!running;
+    var button = el('wdCancel');
+    if (!button) return;
+    button.disabled = !running;
+    var upload = el('wdUpload');
+    var download = el('wdDownload');
+    if (upload) upload.disabled = !!running;
+    if (download) download.disabled = !!running;
+  }
+
   /** `/dav/ZenReader/v1`: the remote path without the scheme and host. */
   function shortRoot(url) {
     return String(url || '').replace(/^https?:\/\/[^/]+/i, '');
@@ -505,9 +579,11 @@
       return;
     }
     webdavBusy = true;
+    setWebdavRunning(true);
     setWebdavStatus(I18n.t('加载中…'), true);
     var result = await window.easyread.webdavSync(direction);
     webdavBusy = false;
+    setWebdavRunning(false);
     if (window.App && window.App.reloadLibrary) await window.App.reloadLibrary();
     if (result.ok) {
       setWebdavStatus(I18n.t('同步完成'), false, true);
@@ -587,5 +663,6 @@
     openPrivacy: openPrivacy,
     refreshPrivacyMeta: refreshPrivacyMeta,
     refreshBookmarks: refreshBookmarks,
+    setWebdavRunning: setWebdavRunning,
   };
 })();

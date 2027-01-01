@@ -1,4 +1,5 @@
 import { AssetBlob, ChapterLink, TextChapter, TextModel } from './BookTypes';
+import { decodeEntitiesOnce } from './HtmlSanitizer';
 
 export class HtmlText {
   static escape(value: string): string {
@@ -24,32 +25,17 @@ export class HtmlText {
     return HtmlText.escape(value).split('\'').join('&#39;');
   }
 
+  /**
+   * Single-pass HTML5 entity decoding, shared with the whitelist sanitizer.
+   *
+   * Decoded characters are never re-scanned, so `&amp;lt;` stays the literal
+   * text `&lt;` instead of collapsing into `<`. The result is what a browser
+   * DOM shows for the same source, which is what cross-end text anchoring
+   * relies on. Numeric references outside the Unicode range become U+FFFD
+   * instead of throwing.
+   */
   static decodeEntities(value: string): string {
-    if (value.indexOf('&') < 0) {
-      return value;
-    }
-    return value
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&#160;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, '\'')
-      .replace(/&apos;/g, '\'')
-      .replace(/&mdash;/g, '—')
-      .replace(/&ndash;/g, '–')
-      .replace(/&hellip;/g, '…')
-      .replace(/&ldquo;/g, '“')
-      .replace(/&rdquo;/g, '”')
-      .replace(/&lsquo;/g, '‘')
-      .replace(/&rsquo;/g, '’')
-      .replace(/&#x([0-9a-fA-F]+);/g, (match: string, hex: string): string => {
-        return String.fromCodePoint(parseInt(hex, 16));
-      })
-      .replace(/&#([0-9]+);/g, (match: string, digits: string): string => {
-        return String.fromCodePoint(parseInt(digits, 10));
-      });
+    return decodeEntitiesOnce(value);
   }
 
   /** Removes scripts/styles/head and tags, keeping readable block breaks. */
@@ -67,6 +53,20 @@ export class HtmlText {
     text = text.replace(/ *\n */g, '\n');
     text = text.replace(/\n{3,}/g, '\n\n');
     return text.trim();
+  }
+
+  /**
+   * Warning for a document whose text still contains Unicode replacement
+   * characters. U+FFFD in the decoded text means the bytes were not decoded
+   * with the right encoding, so the reader UI should say so instead of
+   * showing silent garbage. Renderers copy the result into
+   * `RenderedBook.encodingWarning`.
+   */
+  static encodingWarningForText(text: string): string {
+    if (text.indexOf('\uFFFD') < 0) {
+      return '';
+    }
+    return '文本中含解码失败的替换字符（U+FFFD），原文可能不是 UTF-8 编码';
   }
 
   static normalizeNewlines(text: string): string {
@@ -297,6 +297,17 @@ export class HtmlText {
     return parts.join('\n');
   }
 
+  /**
+   * Builds the flat text model from the per-chapter texts.
+   *
+   * The model is a lossy projection of the rendered document: paragraph
+   * breaks and blank lines are dropped by the HTML renderer, so the model
+   * text is shorter than the DOM text of the same chapter. The chapter
+   * sequence itself is one-to-one with `book.chapters`, and every chapter
+   * keeps its relative order, so an anchor found in the model still points at
+   * the right chapter. Cross-end positioning always goes through the
+   * `readText` anchor, never through raw model offsets.
+   */
   static buildTextModel(chapters: string[]): TextModel {
     const model = new TextModel();
     let cursor = 0;

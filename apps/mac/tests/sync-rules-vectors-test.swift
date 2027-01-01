@@ -1,8 +1,11 @@
 import Foundation
 
 // The macOS client against the shared position and tombstone vectors.
-// Compiled together with ZenPositionRules.swift and DeletionRule.swift by
-// run-protocol-vectors.sh.
+// Tombstone vectors run against the test-only TombstoneRule reference
+// (tests/support/DeletionRule.swift). Position
+// vectors run both against the test-only Swift reference (tests/support/
+// ZenPositionRules.swift) and against production CorePositionBridge -> JSC
+// (core SyncRules / ZenTextLocator via BridgeSyncPosition.ts).
 
 func canonicalString(_ value: Any) -> String {
     let data = try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
@@ -64,6 +67,13 @@ struct SyncRulesVectorsTest {
             exit(2)
         }
         let fixturesDirectory = URL(fileURLWithPath: CommandLine.arguments[1])
+        let runtime: SharedCoreRuntime
+        do {
+            runtime = try SharedCoreRuntime()
+        } catch {
+            print("FAIL: could not start SharedCoreRuntime for position vectors: \(error)")
+            exit(1)
+        }
 
     // 1. Position vectors.
     let positionFixture = loadFixture("position-semantics.json", from: fixturesDirectory)
@@ -78,12 +88,15 @@ struct SyncRulesVectorsTest {
         let pageCount = intVal(input["pageCount"])
 
         var model: ZenPositionModel? = nil
+        var rawModel: [String: Any]? = nil
         if let ref = input["model"] {
             if !(ref is NSNull) {
-                if let key = ref as? String {
-                    model = buildModel(models[key]!)
+                if let key = ref as? String, let found = models[key] {
+                    model = buildModel(found)
+                    rawModel = found
                 } else if let inline = ref as? [String: Any] {
                     model = buildModel(inline)
+                    rawModel = inline
                 }
             }
         }
@@ -95,14 +108,39 @@ struct SyncRulesVectorsTest {
                 SyncRulesVectorsTest.report(description, payload == nil)
             } else {
                 let e = expected!
-                guard let p = payload else {
+                if let p = payload {
+                    SyncRulesVectorsTest.report("\(description) (percent)", abs(p.percent - num(e["percent"])!) <= 1e-9, "\(p.percent)")
+                    SyncRulesVectorsTest.report("\(description) (readPage)", p.readPage == intVal(e["readPage"]))
+                    SyncRulesVectorsTest.report("\(description) (readChapter)", p.readChapter == intVal(e["readChapter"]))
+                    SyncRulesVectorsTest.report("\(description) (readText)", p.readText == (e["readText"] as? String ?? ""))
+                } else {
                     SyncRulesVectorsTest.report(description, false, "payload was nil")
-                    continue
                 }
-                SyncRulesVectorsTest.report("\(description) (percent)", abs(p.percent - num(e["percent"])!) <= 1e-9, "\(p.percent)")
-                SyncRulesVectorsTest.report("\(description) (readPage)", p.readPage == intVal(e["readPage"]))
-                SyncRulesVectorsTest.report("\(description) (readChapter)", p.readChapter == intVal(e["readChapter"]))
-                SyncRulesVectorsTest.report("\(description) (readText)", p.readText == (e["readText"] as? String ?? ""))
+            }
+
+            // Production bridge to core SyncRules / ZenTextLocator via JSC.
+            let bridgePayload = CorePositionBridge.positionPayload(
+                format: format,
+                progress: num(input["progress"]) ?? 0,
+                model: rawModel,
+                pageCount: pageCount,
+                locatorText: input["locatorText"] as? String ?? "",
+                locatorProgress: num(input["locatorProgress"]) ?? -1,
+                shownPercent: num(input["shownPercent"]) ?? -1,
+                runtime: runtime
+            )
+            if expected == nil {
+                SyncRulesVectorsTest.report("\(description) [core bridge nil]", bridgePayload == nil)
+            } else {
+                let e = expected!
+                if let bp = bridgePayload {
+                    SyncRulesVectorsTest.report("\(description) [core bridge percent]", abs(bp.percent - num(e["percent"])!) <= 1e-9, "\(bp.percent)")
+                    SyncRulesVectorsTest.report("\(description) [core bridge readPage]", bp.readPage == intVal(e["readPage"]))
+                    SyncRulesVectorsTest.report("\(description) [core bridge readChapter]", bp.readChapter == intVal(e["readChapter"]))
+                    SyncRulesVectorsTest.report("\(description) [core bridge readText]", bp.readText == (e["readText"] as? String ?? ""))
+                } else {
+                    SyncRulesVectorsTest.report("\(description) [core bridge]", false, "bridge payload was nil")
+                }
             }
         } else {
             var entry: [String: Any] = ["readText": input["readText"] as? String ?? ""]
@@ -125,6 +163,19 @@ struct SyncRulesVectorsTest {
             )
             let expectedFraction = num(expect["fraction"]) ?? .nan
             SyncRulesVectorsTest.report(description, abs(fraction - expectedFraction) <= 1e-9, "\(fraction) != \(expectedFraction)")
+
+            if let bridgeFraction = CorePositionBridge.localFractionFromCloud(
+                format: format,
+                pageCount: pageCount,
+                entry: entry,
+                percent: percent,
+                model: rawModel,
+                runtime: runtime
+            ) {
+                SyncRulesVectorsTest.report("\(description) [core bridge]", abs(bridgeFraction - expectedFraction) <= 1e-9, "\(bridgeFraction) != \(expectedFraction)")
+            } else {
+                SyncRulesVectorsTest.report("\(description) [core bridge]", false, "bridge fraction was nil")
+            }
         }
     }
 

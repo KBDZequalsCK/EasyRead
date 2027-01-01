@@ -113,6 +113,21 @@ function createWindow() {
 
   mainWindow.loadURL(APP_URL);
 
+  // A load that fails leaves an empty window behind, and the user would
+  // stare at a blank frame without knowing that the app did not start.
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    if (!isMainFrame || SMOKE_TEST) return;
+    console.error('[main] the app page failed to load', errorCode, errorDescription);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    dialog.showErrorBox(
+      T('EasyRead 无法启动', 'EasyRead could not start'),
+      T(
+        `应用页面加载失败（${errorDescription || errorCode}）。请重新启动应用。`,
+        `The app page failed to load (${errorDescription || errorCode}). Please restart EasyRead.`
+      )
+    );
+  });
+
   mainWindow.once('ready-to-show', () => {
     if (SMOKE_TEST || !mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.show();
@@ -251,6 +266,14 @@ function send(channel, ...args) {
 // ------------------------------------------------------------------ menu
 
 const isZh = () => (prefs.data.language || 'zh') === 'zh';
+
+/** Maps the old light/dark names onto the four shared theme names. */
+function normalizeThemeName(value) {
+  const name = String(value || '');
+  if (name === 'light') return 'paper';
+  if (name === 'dark') return 'night';
+  return ['paper', 'sepia', 'green', 'night'].includes(name) ? name : 'paper';
+}
 const T = (zh, en) => (isZh() ? zh : en);
 
 function buildMenu() {
@@ -340,9 +363,23 @@ function buildMenu() {
         },
         { type: 'separator' },
         {
-          label: T('夜间模式', 'Night Mode'),
+          label: T('阅读主题', 'Reading Theme'),
+          submenu: [
+            { label: T('纸白', 'Paper'), value: 'paper' },
+            { label: T('米黄', 'Sepia'), value: 'sepia' },
+            { label: T('浅绿', 'Green'), value: 'green' },
+            { label: T('夜间', 'Night'), value: 'night' },
+          ].map((option) => ({
+            label: option.label,
+            type: 'radio',
+            checked: normalizeThemeName(prefs.data.readerTheme) === option.value,
+            click: () => send('menu:select-theme', option.value),
+          })),
+        },
+        {
+          label: T('下一个主题', 'Next Theme'),
           accelerator: 'CmdOrCtrl+Shift+D',
-          click: () => send('menu:toggle-theme'),
+          click: () => send('menu:next-theme'),
         },
         { type: 'separator' },
         {
@@ -455,12 +492,48 @@ function trustedBook(payload) {
   return book;
 }
 
+/**
+ * Paths the user handed to the app themselves.
+ *
+ * A file the user opened with the app or picked in a dialog may be added to
+ * the shelf from anywhere; every other path has to live in the library
+ * folder the user chose.
+ */
+const approvedPaths = new Set();
+
+function approvePath(filePath) {
+  try {
+    approvedPaths.add(path.resolve(String(filePath || '')));
+  } catch (error) {
+    /* an unusable path is simply not approved */
+  }
+}
+
+/** Whether a path lies inside the folder the user chose as the library. */
+function withinLibraryFolder(filePath) {
+  const root = library.data.folderPath;
+  if (!root) return false;
+  const resolvedRoot = path.resolve(root);
+  const resolved = path.resolve(filePath);
+  if (resolved === resolvedRoot) return false;
+  const relative = path.relative(resolvedRoot, resolved);
+  if (!relative) return false;
+  if (path.isAbsolute(relative)) return false;
+  return !relative.split(path.sep).includes('..');
+}
+
 async function addPaths(paths, options = {}) {
   const added = [];
   for (const filePath of paths) {
     if (!books.isSupported(filePath)) continue;
     if (!fs.existsSync(filePath)) continue;
     const resolved = path.resolve(filePath);
+    // A renderer may only hand over books from the library folder, or books
+    // the user picked themselves. Anything else would let a broken page put
+    // an arbitrary file of the disk on the shelf and read it back.
+    if (!options.trusted && !approvedPaths.has(resolved) && !withinLibraryFolder(resolved)) {
+      continue;
+    }
     const existing = library.data.books.find(
       (book) => path.resolve(book.path) === resolved && book.source !== 'webdav'
     );
@@ -506,7 +579,7 @@ function ipcHandlers() {
   handleIpc('prefs:set', (event, patch) => {
     Object.assign(prefs.data, patch || {});
     prefs.saveSoon(200);
-    if (patch && patch.language) buildMenu();
+    if (patch && (patch.language || patch.readerTheme !== undefined)) buildMenu();
     return prefs.data;
   });
 
@@ -577,10 +650,20 @@ function ipcHandlers() {
       ],
     });
     if (result.canceled) return [];
-    return addPaths(result.filePaths);
+    // The user picked these files in a dialog, so they may live anywhere.
+    for (const picked of result.filePaths) approvePath(picked);
+    return addPaths(result.filePaths, { trusted: true });
   });
 
   handleIpc('library:add-paths', (event, paths) => addPaths(paths || []));
+
+  // The files the user dropped on the window. The preload resolves them
+  // from the dropped files themselves, so the renderer can only name a file
+  // the user handed over.
+  handleIpc('library:add-dropped', (event, paths) => {
+    for (const filePath of paths || []) approvePath(filePath);
+    return addPaths(paths || [], { trusted: true });
+  });
 
   handleIpc('library:update', (event, patch) => {
     if (!patch || typeof patch !== 'object' || typeof patch.id !== 'string') return null;
@@ -754,7 +837,12 @@ function ipcHandlers() {
   });
 
   handleIpc('shell:open-external', (event, url) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url);
+    // Only HTTPS links leave the app: a plain http link would travel in the
+    // clear, and the WebDAV side of this client refuses a plain http server
+    // for the same reason.
+    const value = String(url || '');
+    if (!/^https:\/\//i.test(value)) return false;
+    shell.openExternal(value);
     return true;
   });
 
@@ -763,6 +851,8 @@ function ipcHandlers() {
   handleIpc('webdav:save', async (event, settings) => webdav.save(settings));
   handleIpc('webdav:status', () => webdav.publicSettings());
   handleIpc('webdav:sync', async (event, direction) => webdav.sync(direction, { onUpdate: (payload) => send('webdav:update', payload) }));
+  handleIpc('webdav:cancel', async () => webdav.cancel());
+  handleIpc('webdav:cleanup-orphans', async () => webdav.cleanupOrphanCloudFiles());
   handleIpc('webdav:remove-book', async (event, id) => webdav.removeBook(id));
 }
 
@@ -774,7 +864,12 @@ function pathsFromArgv(argv) {
     if (!arg || arg.startsWith('-')) continue;
     if (/\.(txt|md|markdown|epub|pdf|mobi|azw3?|fb2|cbz|rtf|docx)$/i.test(arg)) {
       const resolved = path.resolve(arg);
-      if (fs.existsSync(resolved)) out.push(resolved);
+      if (fs.existsSync(resolved)) {
+        // The user named this file on the command line, so the shelf may
+        // take it even when it lives outside the library folder.
+        approvePath(resolved);
+        out.push(resolved);
+      }
     }
   }
   return out;
@@ -782,6 +877,7 @@ function pathsFromArgv(argv) {
 
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
+  approvePath(filePath);
   if (mainWindow) send('app:open-paths', [filePath]);
   else pendingOpenPaths.push(filePath);
 });

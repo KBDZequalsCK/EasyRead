@@ -10,26 +10,42 @@ on:
       - 'packages/spec/**'
       - 'packages/core/**'
       - 'docs/**'
+      - 'packages/design-tokens/**'
       - 'scripts/**'
       - 'apps/windows/tools/sync-shared-rules.mjs'
-      - 'apps/windows/electron/shared-rules/**'
+      - 'apps/windows/tools/shared-rules/**'
+      - 'apps/windows/electron/position-rules.js'
+      - 'apps/windows/electron/tombstone-rules.js'
+      - 'apps/windows/electron/deletion-rules.js'
       - 'apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets'
       - 'apps/windows/src/js/privacy-policy.generated.js'
       - 'apps/android/web/src/services/PrivacyPolicyData.generated.ts'
       - 'apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift'
+      - 'apps/windows/electron/shared-core.cjs'
+      - 'apps/windows/tools/build-shared-core.mjs'
+      - 'apps/mac/tools/**'
+      - 'apps/mac/Contents/Resources/shared-core/**'
       - '.github/workflows/protocol.yml'
   pull_request:
     paths:
       - 'packages/spec/**'
       - 'packages/core/**'
       - 'docs/**'
+      - 'packages/design-tokens/**'
       - 'scripts/**'
       - 'apps/windows/tools/sync-shared-rules.mjs'
-      - 'apps/windows/electron/shared-rules/**'
+      - 'apps/windows/tools/shared-rules/**'
+      - 'apps/windows/electron/position-rules.js'
+      - 'apps/windows/electron/tombstone-rules.js'
+      - 'apps/windows/electron/deletion-rules.js'
       - 'apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets'
       - 'apps/windows/src/js/privacy-policy.generated.js'
       - 'apps/android/web/src/services/PrivacyPolicyData.generated.ts'
       - 'apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift'
+      - 'apps/windows/electron/shared-core.cjs'
+      - 'apps/windows/tools/build-shared-core.mjs'
+      - 'apps/mac/tools/**'
+      - 'apps/mac/Contents/Resources/shared-core/**'
       - '.github/workflows/protocol.yml'
   workflow_dispatch:
 
@@ -50,6 +66,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: packages/core/package-lock.json
+      - name: Install esbuild for shared-core drift checks
+        working-directory: packages/core
+        run: npm ci
       - name: Run the reference executor
         run: node packages/spec/run-vectors.mjs
       - name: Regenerate vectors from reference implementations
@@ -66,3 +87,12 @@ jobs:
           git diff --exit-code docs/privacy/index.html apps/harmony/entry/src/main/ets/components/PrivacyPolicyText.generated.ets apps/windows/src/js/privacy-policy.generated.js apps/android/web/src/services/PrivacyPolicyData.generated.ts apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift
       - name: Run Harmony signing helper unit tests
         run: node --test scripts/harmony-signing.test.mjs
+      - name: Run privacy policy build tool unit tests
+        run: node --test scripts/privacy-tools.test.mjs
+
+      - name: Verify the design tokens match the shared palette
+        run: node packages/design-tokens/build.mjs --check
+      - name: Verify Windows shared core bundle matches packages/core
+        run: node apps/windows/tools/build-shared-core.mjs --check
+      - name: Verify macOS shared core bundle matches packages/core
+        run: node apps/mac/tools/build-core-bundle.mjs --check

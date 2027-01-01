@@ -41,6 +41,36 @@ public class LocalContentSecurityTest {
     }
 
     @Test
+    public void parentPageGetsAContentSecurityPolicyWithAFreshNonce() {
+        String html = "<html><head><meta http-equiv=\"Content-Security-Policy\" "
+                + "content=\"__EASYREAD_PARENT_CSP__\"/></head><body>"
+                + "<script src=\"app.js\"></script></body></html>";
+        String out = LocalContent.injectBridgeToken(html, "abcd1234");
+        assertFalse("the placeholder must be replaced", out.contains("__EASYREAD_PARENT_CSP__"));
+        assertTrue("the page must not load anything by default", out.contains("default-src 'none'"));
+        assertTrue("scripts are limited to the app itself and the nonce",
+                out.contains("script-src 'self' 'nonce-"));
+        assertTrue(out.contains("object-src 'none'"));
+        assertTrue(out.contains("base-uri 'none'"));
+        assertTrue(out.contains("form-action 'none'"));
+
+        int nonceAt = out.indexOf("'nonce-") + 7;
+        String nonce = out.substring(nonceAt, out.indexOf('\'', nonceAt));
+        assertTrue("the inline token script must carry the nonce of the policy",
+                out.contains("nonce=\"" + nonce + "\""));
+
+        String second = LocalContent.injectBridgeToken(html, "abcd1234");
+        assertFalse("every page must get its own nonce", second.contains("'nonce-" + nonce + "'"));
+    }
+
+    @Test
+    public void aPageWithoutThePlaceholderKeepsWorking() {
+        String out = LocalContent.injectBridgeToken(HTML, "abcd1234");
+        assertTrue("the token must still be injected", out.contains("er-boot"));
+        assertFalse(out.contains("__EASYREAD_PARENT_CSP__"));
+    }
+
+    @Test
     public void sanitizeRejectsTraversal() {
         assertEquals("app.js", LocalContent.sanitize("app.js"));
         assertEquals("sub/app.js", LocalContent.sanitize("sub/app.js"));

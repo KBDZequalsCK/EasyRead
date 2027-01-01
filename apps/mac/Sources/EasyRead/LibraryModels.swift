@@ -197,10 +197,14 @@ enum ZenBookCache {
 
     /// Removes unreferenced cache files and reports remaining (still referenced)
     /// cache bytes. Never deletes files referenced by `books`.
+    ///
+    /// The directory is required on purpose: a default would point at the real
+    /// user's download cache, and a test or a store with its own `library.json`
+    /// would wipe books it does not know about.
     @discardableResult
     static func cleanupOrphanedFiles(
         referencedPaths: [String],
-        in directory: URL = directoryURL
+        in directory: URL
     ) -> (removedCount: Int, remainingBytes: Int64) {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(

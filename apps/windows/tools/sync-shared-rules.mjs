@@ -41,6 +41,12 @@ const TARGETS = [
     outName: 'tombstone-rules.cjs',
     requiredExports: ['collectTombstones', 'isTombstoned', 'mergeTombstones', 'appendTombstone'],
   },
+  {
+    sourceName: 'deletion-rule.mjs',
+    cjsName: 'deletion-rule.cjs',
+    outName: 'deletion-rules.cjs',
+    requiredExports: ['objectPath', 'resolveDeletions', 'orphanBlobPaths', 'staleUnreferencedObjectPaths', 'isDeletableObjectPath'],
+  },
 ];
 
 function transformEsmToCjs(source, label) {
@@ -116,7 +122,9 @@ async function buildOne(target) {
   }
 
   const header = `// GENERATED from packages/spec/${target.sourceName} by tools/sync-shared-rules.mjs -- do not edit\n`;
-  const outDir = path.join(WINDOWS_ROOT, 'electron', 'shared-rules');
+  // The reference rules are test fixtures: the shipped app talks to the
+  // shared kernel, not to these copies, so they stay out of the package.
+  const outDir = path.join(WINDOWS_ROOT, 'tools', 'shared-rules');
   const outPath = path.join(outDir, target.outName);
   let output;
 
@@ -153,13 +161,13 @@ async function main() {
     } else {
       fs.mkdirSync(path.dirname(item.outPath), { recursive: true });
       fs.writeFileSync(item.outPath, item.output, 'utf8');
-      console.log(`wrote electron/shared-rules/${item.label}`);
+      console.log(`wrote tools/shared-rules/${item.label}`);
     }
   }
 
   if (stale.length) {
     for (const item of stale) {
-      console.error(`stale shared rule: electron/shared-rules/${item.label}; run node tools/sync-shared-rules.mjs`);
+      console.error(`stale shared rule: tools/shared-rules/${item.label}; run node tools/sync-shared-rules.mjs`);
     }
     process.exit(1);
   }

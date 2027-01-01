@@ -625,6 +625,8 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
     private let fontSizeLabel = NSTextField(labelWithString: "")
     private let showSidebarButton = NSButton()
     private let themeButton = NSButton()
+    private let toolbarBar = NSView()
+    private let toolbarBottomLine = NSView()
     private let modeButton = NSButton()
     private let tocButton = NSButton()
     private let searchButton = NSButton()
@@ -697,7 +699,10 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         guard stored >= 12, stored <= 32 else { return 18 }
         return CGFloat(stored)
     }()
-    private var isDark = UserDefaults.standard.bool(forKey: "ReaderDarkMode")
+    /// The reading theme: paper, sepia, green or night. Older builds stored
+    /// a `ReaderDarkMode` boolean, which is read once as a fallback.
+    private var themeName: String = ReaderTheme.storedTheme(
+        themeKey: "ReaderTheme", darkKey: "ReaderDarkMode")
     private var publisherStyles = UserDefaults.standard.bool(forKey: "ReaderPublisherStyles")
     private var loadGeneration = 0
     private var currentProgress = 0.0
@@ -715,7 +720,11 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
     var onToggleSidebar: (() -> Void)?
     var onThemeChanged: ((Bool) -> Void)?
     var onChaptersRequested: ((LibraryBook, @escaping ([ReaderChapter]) -> Void) -> Void)?
-    var isDarkMode: Bool { isDark }
+    var isDarkMode: Bool { ReaderTheme.isDark(themeName) }
+    /// The current reading theme name, for menu checkmarks.
+    var currentThemeName: String { themeName }
+    /// The current reading theme name.
+    var themeNameValue: String { themeName }
 
     override func loadView() {
         let root = NSView()
@@ -749,7 +758,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         themeButton.image = NSImage(systemSymbolName: "moon", accessibilityDescription: nil)
         themeButton.imagePosition = .imageLeading
         themeButton.target = self
-        themeButton.action = #selector(toggleTheme)
+        themeButton.action = #selector(showThemeMenu)
 
         modeButton.bezelStyle = .texturedRounded
         modeButton.imagePosition = .imageLeading
@@ -828,7 +837,11 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             emptyStack.centerYAnchor.constraint(equalTo: emptyState.centerYAnchor)
         ])
 
+        toolbarBar.wantsLayer = true
+        toolbarBottomLine.wantsLayer = true
+        root.addSubview(toolbarBar)
         root.addSubview(toolbar)
+        root.addSubview(toolbarBottomLine)
         root.addSubview(contentView)
         root.addSubview(emptyState)
 
@@ -935,31 +948,41 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         ])
 
         toolbar.translatesAutoresizingMaskIntoConstraints = false
+        toolbarBar.translatesAutoresizingMaskIntoConstraints = false
+        toolbarBottomLine.translatesAutoresizingMaskIntoConstraints = false
         contentView.translatesAutoresizingMaskIntoConstraints = false
         emptyState.translatesAutoresizingMaskIntoConstraints = false
         pageIndicator.translatesAutoresizingMaskIntoConstraints = false
         findBar.translatesAutoresizingMaskIntoConstraints = false
         loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            toolbar.topAnchor.constraint(equalTo: root.topAnchor),
-            toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            toolbar.heightAnchor.constraint(equalToConstant: 70),
-            contentView.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            toolbarBar.topAnchor.constraint(equalTo: root.topAnchor),
+            toolbarBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            toolbarBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            toolbarBar.heightAnchor.constraint(equalToConstant: 56),
+            toolbar.topAnchor.constraint(equalTo: toolbarBar.topAnchor),
+            toolbar.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor),
+            toolbar.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor),
+            toolbar.bottomAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
+            toolbarBottomLine.topAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
+            toolbarBottomLine.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            toolbarBottomLine.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            toolbarBottomLine.heightAnchor.constraint(equalToConstant: 1),
+            contentView.topAnchor.constraint(equalTo: toolbarBottomLine.bottomAnchor),
             contentView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             contentView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             contentView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            emptyState.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            emptyState.topAnchor.constraint(equalTo: toolbarBottomLine.bottomAnchor),
             emptyState.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             emptyState.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             emptyState.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             pageIndicator.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
             pageIndicator.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            findBar.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 10),
+            findBar.topAnchor.constraint(equalTo: toolbarBottomLine.bottomAnchor, constant: 10),
             findBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             findBar.widthAnchor.constraint(equalToConstant: 430),
             findBar.heightAnchor.constraint(equalToConstant: 40),
-            loadingOverlay.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            loadingOverlay.topAnchor.constraint(equalTo: toolbarBottomLine.bottomAnchor),
             loadingOverlay.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             loadingOverlay.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             loadingOverlay.bottomAnchor.constraint(equalTo: root.bottomAnchor)
@@ -1622,24 +1645,29 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         emptyState.isHidden = true
         contentView.isHidden = false
 
+        guard FileManager.default.fileExists(atPath: book.path) else {
+            let isCloudCopy = book.source == .jianguoyun || ZenBookCache.contains(book.path)
+            showUnsupported(message: ReaderError.missingFile(isCloudCopy: isCloudCopy).localizedDescription)
+            return
+        }
+
         switch book.format {
         case "TXT":
             showLoading(message: L("正在打开 TXT…", "Opening TXT…"))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let result: (htmlURL: URL, accessRoot: URL)
                     if let cached = BookImporter.cachedReaderHTML(for: url) {
                         result = cached
                     } else {
-                        let text = try BookImporter.plainText(from: url)
-                        let html = try BookImporter.plainTextHTML(
-                            title: book.title,
-                            text: text,
+                        let html = try BookImporter.txtHTML(
+                            from: url,
                             fontSize: fontSize,
-                            isDark: isDark
+                            theme: theme,
+                            title: book.title
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
                     }
@@ -1658,20 +1686,18 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             showLoading(message: L("正在打开 Markdown…", "Opening Markdown…"))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let result: (htmlURL: URL, accessRoot: URL)
                     if let cached = BookImporter.cachedReaderHTML(for: url) {
                         result = cached
                     } else {
-                        let text = try BookImporter.plainText(from: url)
                         let html = try BookImporter.markdownHTML(
-                            title: book.title,
-                            text: text,
+                            from: url,
                             fontSize: fontSize,
-                            isDark: isDark,
-                            sourceURL: url
+                            theme: theme,
+                            title: book.title
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
                     }
@@ -1704,7 +1730,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             showLoading(message: L("正在打开 EPUB…", "Opening EPUB…"))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             let publisherStyles = self.publisherStyles
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
@@ -1715,7 +1741,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                         let html = try BookImporter.epubHTML(
                             from: url,
                             fontSize: fontSize,
-                            isDark: isDark,
+                            theme: theme,
                             publisherStyles: publisherStyles
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
@@ -1738,7 +1764,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             ))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let result: (htmlURL: URL, accessRoot: URL)
@@ -1748,7 +1774,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                         let html = try BookImporter.mobiHTML(
                             from: url,
                             fontSize: fontSize,
-                            isDark: isDark
+                            theme: theme
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
                     }
@@ -1767,7 +1793,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             showLoading(message: L("正在打开 FB2…", "Opening FB2…"))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let result: (htmlURL: URL, accessRoot: URL)
@@ -1777,7 +1803,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                         let html = try BookImporter.fb2HTML(
                             from: url,
                             fontSize: fontSize,
-                            isDark: isDark
+                            theme: theme
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
                     }
@@ -1797,7 +1823,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                 showLoading(message: L("正在打开漫画…", "Opening comic…"))
                 let url = URL(fileURLWithPath: book.path)
                 let fontSize = self.fontSize
-                let isDark = self.isDark
+                let theme = self.themeName
                 guard let handler = try? ComicPageSchemeHandler(url: url) else {
                     showUnsupported(message: ReaderError.comicInvalid.localizedDescription)
                     return
@@ -1811,7 +1837,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                             let html = try BookImporter.cbzHTML(
                                 from: url,
                                 fontSize: fontSize,
-                                isDark: isDark
+                                theme: theme
                             )
                             result = BookImporter.storeReaderHTML(html, for: url)
                         }
@@ -1834,7 +1860,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             showLoading(message: L("正在打开 RTF…", "Opening RTF…"))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let result: (htmlURL: URL, accessRoot: URL)
@@ -1844,7 +1870,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                         let html = try BookImporter.rtfHTML(
                             from: url,
                             fontSize: fontSize,
-                            isDark: isDark
+                            theme: theme
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
                     }
@@ -1863,7 +1889,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             showLoading(message: L("正在打开 DOCX…", "Opening DOCX…"))
             let url = URL(fileURLWithPath: book.path)
             let fontSize = self.fontSize
-            let isDark = self.isDark
+            let theme = self.themeName
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     let result: (htmlURL: URL, accessRoot: URL)
@@ -1873,7 +1899,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
                         let html = try BookImporter.docxHTML(
                             from: url,
                             fontSize: fontSize,
-                            isDark: isDark
+                            theme: theme
                         )
                         result = BookImporter.storeReaderHTML(html, for: url)
                     }
@@ -1902,7 +1928,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
     private func showNativeComic(book: LibraryBook, url: URL) {
         do {
             let view = try ComicReaderView(url: url, spread: comicPageMode == .spread)
-            view.isDark = isDark
+            view.theme = themeName
             let saved = min(max(book.progress, 0), 0.999)
             let start = view.pageCount > 1
                 ? Int((saved * Double(view.pageCount - 1)).rounded())
@@ -1981,7 +2007,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         let viewer = PDFView()
         viewer.autoScales = true
         viewer.displayMode = pageMode == .scroll ? .singlePageContinuous : .singlePage
-        viewer.backgroundColor = isDark ? NSColor(calibratedWhite: 0.1, alpha: 1) : NSColor(calibratedWhite: 0.86, alpha: 1)
+        viewer.backgroundColor = DesignTokens.surfaceStrong(themeName)
         viewer.document = document
         let click = NSClickGestureRecognizer(target: self, action: #selector(handlePDFClick(_:)))
         click.delaysPrimaryMouseButtonEvents = false
@@ -2083,9 +2109,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         browser.navigationDelegate = self
         // Public API replacement for private KVC drawsBackground: match the
         // page background so under-page areas stay opaque in the active theme.
-        browser.underPageBackgroundColor = isDark
-            ? NSColor(calibratedRed: 0x1b / 255, green: 0x1c / 255, blue: 0x1a / 255, alpha: 1)
-            : NSColor(calibratedRed: 0xf6 / 255, green: 0xf5 / 255, blue: 0xf0 / 255, alpha: 1)
+        browser.underPageBackgroundColor = DesignTokens.bg(themeName)
         browser.loadFileURL(result.htmlURL, allowingReadAccessTo: result.accessRoot)
         addContent(browser)
         webView = browser
@@ -2095,7 +2119,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
     }
 
     private var secondaryTextColor: NSColor {
-        isDark ? NSColor(calibratedWhite: 0.64, alpha: 1) : NSColor.secondaryLabelColor
+        DesignTokens.muted(themeName)
     }
 
     private func showLoading(message: String) {
@@ -2267,10 +2291,8 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
     func applyLanguage() {
         showSidebarButton.title = L("显示书架", "Show Library")
         showSidebarButton.toolTip = L("显示左侧书架（⌘⇧S）", "Show sidebar (⌘⇧S)")
-        themeButton.title = isDark ? L("日间", "Day") : L("夜间", "Night")
-        themeButton.toolTip = isDark
-            ? L("切换到浅色阅读", "Switch to light reading")
-            : L("切换到夜间阅读", "Switch to night reading")
+        themeButton.title = ReaderTheme.label(themeName)
+        themeButton.toolTip = L("选择阅读主题", "Choose a reading theme")
         updateModeButton()
         if let lastPageInfo {
             updatePageIndicator(page: lastPageInfo.page, pages: lastPageInfo.pages)
@@ -2314,44 +2336,79 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
         applyWebViewReaderStyle()
     }
 
-    @objc private func toggleTheme() {
-        isDark.toggle()
-        UserDefaults.standard.set(isDark, forKey: "ReaderDarkMode")
+    func setTheme(_ theme: String) {
+        let normalized = ReaderTheme.order.contains(theme) ? theme : ReaderTheme.defaultTheme
+        themeName = normalized
+        ReaderTheme.store(themeName, themeKey: "ReaderTheme", darkKey: "ReaderDarkMode")
         applyThemeAppearance()
-        onThemeChanged?(isDark)
+        onThemeChanged?(isDarkMode)
+    }
+
+    @objc func toggleTheme() {
+        setTheme(ReaderTheme.next(themeName))
+    }
+
+    /// Lets the user pick a theme directly instead of cycling through them.
+    @objc private func showThemeMenu() {
+        let menu = NSMenu()
+        for theme in ReaderTheme.order {
+            let item = NSMenuItem(
+                title: ReaderTheme.label(theme),
+                action: #selector(chooseTheme(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = theme
+            item.state = theme == themeName ? .on : .off
+            item.toolTip = ReaderTheme.hint(theme)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let cycle = NSMenuItem(
+            title: L("下一个主题", "Next Theme"),
+            action: #selector(toggleTheme),
+            keyEquivalent: ""
+        )
+        cycle.target = self
+        menu.addItem(cycle)
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: themeButton.bounds.height + 4),
+            in: themeButton
+        )
+    }
+
+    @objc private func chooseTheme(_ sender: NSMenuItem) {
+        guard let theme = sender.representedObject as? String else { return }
+        setTheme(theme)
     }
 
     private func applyThemeAppearance() {
-        view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        let background = isDark ? NSColor(calibratedWhite: 0.105, alpha: 1) : NSColor(calibratedWhite: 0.99, alpha: 1)
+        let dark = ReaderTheme.isDark(themeName)
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let background = DesignTokens.bg(themeName)
         view.layer?.backgroundColor = background.cgColor
+        toolbarBar.layer?.backgroundColor = DesignTokens.surface(themeName).cgColor
+        toolbarBottomLine.layer?.backgroundColor = DesignTokens.line(themeName).cgColor
         loadingOverlay.layer?.backgroundColor = background.cgColor
-        loadingLabel.textColor = isDark ? NSColor(calibratedWhite: 0.62, alpha: 1) : NSColor.secondaryLabelColor
-        titleLabel.textColor = isDark ? NSColor(calibratedWhite: 0.9, alpha: 1) : NSColor(calibratedWhite: 0.16, alpha: 1)
-        subtitleLabel.textColor = isDark ? NSColor(calibratedWhite: 0.62, alpha: 1) : NSColor.secondaryLabelColor
-        fontSizeLabel.textColor = isDark ? NSColor(calibratedWhite: 0.78, alpha: 1) : NSColor.labelColor
-        emptyMark.textColor = isDark
-            ? NSColor(calibratedRed: 0.48, green: 0.7, blue: 0.6, alpha: 0.5)
-            : NSColor(calibratedRed: 0.25, green: 0.46, blue: 0.37, alpha: 0.42)
-        emptyTitleLabel.textColor = isDark ? NSColor(calibratedWhite: 0.9, alpha: 1) : NSColor(calibratedWhite: 0.2, alpha: 1)
-        emptySubtitleLabel.textColor = isDark ? NSColor(calibratedWhite: 0.62, alpha: 1) : NSColor.secondaryLabelColor
-        textView?.textColor = isDark ? NSColor(calibratedWhite: 0.88, alpha: 1) : NSColor(calibratedWhite: 0.22, alpha: 1)
-        pdfView?.backgroundColor = isDark ? NSColor(calibratedWhite: 0.1, alpha: 1) : NSColor(calibratedWhite: 0.86, alpha: 1)
-        comicView?.isDark = isDark
-        pageIndicator.layer?.backgroundColor = isDark
-            ? NSColor(calibratedWhite: 0.18, alpha: 0.92).cgColor
-            : NSColor(calibratedWhite: 0.98, alpha: 0.94).cgColor
-        pageIndicator.layer?.borderColor = isDark
-            ? NSColor(calibratedWhite: 0.32, alpha: 0.9).cgColor
-            : NSColor(calibratedWhite: 0.72, alpha: 0.7).cgColor
-        pageIndicatorLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.78, alpha: 1)
-            : NSColor(calibratedWhite: 0.34, alpha: 1)
-        themeButton.title = isDark ? L("日间", "Day") : L("夜间", "Night")
-        themeButton.image = NSImage(systemSymbolName: isDark ? "sun.max" : "moon", accessibilityDescription: nil)
-        themeButton.toolTip = isDark
-            ? L("切换到浅色阅读", "Switch to light reading")
-            : L("切换到夜间阅读", "Switch to night reading")
+        loadingLabel.textColor = DesignTokens.muted(themeName)
+        titleLabel.textColor = DesignTokens.fg(themeName)
+        subtitleLabel.textColor = DesignTokens.muted(themeName)
+        fontSizeLabel.textColor = DesignTokens.fg(themeName)
+        emptyMark.textColor = DesignTokens.accent(themeName).withAlphaComponent(0.42)
+        emptyTitleLabel.textColor = DesignTokens.fg(themeName)
+        emptySubtitleLabel.textColor = DesignTokens.muted(themeName)
+        textView?.textColor = DesignTokens.fg(themeName)
+        pdfView?.backgroundColor = DesignTokens.surfaceStrong(themeName)
+        comicView?.theme = themeName
+        pageIndicator.layer?.backgroundColor = DesignTokens.surfaceStrong(themeName).cgColor
+        pageIndicator.layer?.borderColor = DesignTokens.line(themeName).cgColor
+        pageIndicatorLabel.textColor = DesignTokens.fg(themeName)
+        themeButton.title = ReaderTheme.label(themeName)
+        let symbol = themeName == DesignTokens.night ? "moon"
+            : (themeName == DesignTokens.sepia ? "sun.min" : "sun.max")
+        themeButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        themeButton.toolTip = L("选择阅读主题", "Choose a reading theme")
         applyWebViewReaderStyle(reflow: false)
     }
 
@@ -2364,19 +2421,19 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
     }
 
     private var webReaderStyleScript: String {
-        let background = isDark ? "#1b1c1a" : "#f6f5f0"
-        let foreground = isDark ? "#e7e4dc" : "#2c302d"
-        let muted = isDark ? "#9b9b92" : "#70756f"
-        let link = isDark ? "#9cc7b0" : "#3f7560"
-        let rule = isDark ? "#3a3b36" : "#d9d8d0"
-        let codeBackground = isDark ? "rgba(255,255,255,0.075)" : "rgba(35,40,35,0.055)"
-        let quoteBackground = isDark ? "rgba(255,255,255,0.035)" : "rgba(35,40,35,0.03)"
+        let background = DesignTokens.hex("bg", themeName)
+        let foreground = DesignTokens.hex("fg", themeName)
+        let muted = DesignTokens.hex("muted", themeName)
+        let link = DesignTokens.hex("accent", themeName)
+        let rule = DesignTokens.hex("line", themeName)
+        let codeBackground = DesignTokens.hex("surfaceStrong", themeName)
+        let quoteBackground = DesignTokens.hex("surface", themeName)
         return """
         document.body.style.background='\(background)';
         document.body.style.color='\(foreground)';
         document.body.style.fontSize='\(Int(fontSize))px';
         var readerRoot = document.documentElement;
-        readerRoot.style.setProperty('color-scheme', '\(isDark ? "dark" : "light")');
+        readerRoot.style.setProperty('color-scheme', '\(ReaderTheme.isDark(themeName) ? "dark" : "light")');
         readerRoot.style.setProperty('--reader-link', '\(link)');
         readerRoot.style.setProperty('--reader-muted', '\(muted)');
         readerRoot.style.setProperty('--reader-rule', '\(rule)');
@@ -2775,7 +2832,7 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             return book.textProgress.map { min(max($0, 0), 1) }
         }()
         let needle = anchorText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let script = ReaderPagerScript.didFinishScript(
+        let script = SharedCoreParserBridge.macPagerScript(
             styleScript: webReaderStyleScript,
             fallbackProgress: progress,
             textFraction: currentTextFraction,
@@ -2783,7 +2840,9 @@ final class ReaderViewController: NSViewController, WKNavigationDelegate, WKScri
             hasAnchor: !needle.isEmpty,
             pageMode: pageMode.rawValue
         )
-        webView.evaluateJavaScript(script)
+        if !script.isEmpty {
+            webView.evaluateJavaScript(script)
+        }
     }
 
     private static func javaScriptStringLiteral(_ value: String) -> String {

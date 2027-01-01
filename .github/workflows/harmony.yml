@@ -9,12 +9,14 @@ on:
     paths:
       - 'apps/harmony/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - 'packages/spec/**'
       - '.github/workflows/harmony.yml'
   pull_request:
     paths:
       - 'apps/harmony/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - 'packages/spec/**'
       - '.github/workflows/harmony.yml'
   workflow_dispatch:

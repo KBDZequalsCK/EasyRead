@@ -6,15 +6,19 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const { sanitizeBody, safeUrl } = require(path.join(ROOT, 'electron', 'formats', 'sanitize.js'));
-const { isPathInside } = require(path.join(ROOT, 'electron', 'formats', 'util.js'));
+const core = require(path.join(ROOT, 'electron', 'shared-core.cjs'));
+const { HtmlSanitizer } = core;
+const { isPathInside, handleBookRequest, handleAppRequest } = require(path.join(ROOT, 'electron', 'protocols.js'));
 const { sanitizeProgressPatch, applyProgressPatch } = require(path.join(ROOT, 'electron', 'progress-rules.js'));
+const { writeZip } = require(path.join(__dirname, 'test-fixtures.js'));
 const {
   APP_URL,
   BOOK_ORIGIN,
   isHttpUrl,
+  isSecureHttpUrl,
   isAllowedAppNavigation,
   isAllowedBookFrameNavigation,
+  isSamePage,
   isTrustedSender,
 } = require(path.join(ROOT, 'electron', 'nav-rules.js'));
 
@@ -38,7 +42,7 @@ async function testSanitizer() {
     '<svg onload="alert(4)"><text>x</text></svg>',
     '<div style="background:url(https://tracker.example/x.png);color:red">样式</div>',
   ].join('');
-  const clean = await sanitizeBody(dirty);
+  const clean = HtmlSanitizer.sanitizeBody(dirty);
 
   check('sanitizer keeps ordinary text and inline markup', /正文 <em>保留<\/em>/.test(clean));
   check('sanitizer removes scripts and event handlers', !/script|onclick|onerror|onload/i.test(clean));
@@ -46,15 +50,206 @@ async function testSanitizer() {
   check('sanitizer removes active URLs', !/javascript:|vbscript:/i.test(clean));
   check('sanitizer keeps safe external links', /href="https:\/\/example\.com\/book"/.test(clean));
   check('sanitizer strips styles with remote CSS URLs', !/tracker\.example/.test(clean) && !/style=/.test(clean));
+
+  const sheet = HtmlSanitizer.sanitizeStylesheet(
+    '@import url("https://tracker.example/a.css"); .keep { color: red; background: url(https://tracker.example/b.png); width: expression(alert(1)); }'
+  );
+  check('core stylesheet sanitizer strips @import, remote urls and expression()',
+    !/@import|tracker\.example|expression/i.test(sheet) && sheet.includes('.keep') && sheet.includes('color: red'),
+    sheet);
 }
 
 function testUrls() {
+  const safeUrl = (value, kind) => HtmlSanitizer.safeUrl(value, kind);
   check('safeUrl keeps relative book assets', safeUrl('assets/cover.png', 'image') === 'assets/cover.png');
   check('safeUrl keeps fragment links', safeUrl('#chapter-1', 'link') === '#chapter-1');
   check('safeUrl rejects javascript', safeUrl('javascript:alert(1)', 'link') === '');
   check('safeUrl rejects nested encoded javascript', safeUrl('java%0Ascript:alert(1)', 'link') === '');
   check('safeUrl rejects protocol-relative remote URL', safeUrl('//evil.example/x.png', 'image') === '');
   check('safeUrl rejects file scheme', safeUrl('file:///C:/secret.txt', 'link') === '');
+}
+
+async function testCoreParserPipeline() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-sec-parse-'));
+  const previousAppData = process.env.APPDATA;
+  process.env.APPDATA = path.join(dir, 'appdata');
+  try {
+    const books = require(path.join(ROOT, 'electron', 'books.js'));
+    const container = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`;
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>安全测试书</dc:title></metadata>
+  <manifest>
+    <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+</package>`;
+    const chapter = `<html><head><style>.keepcss { color: rgb(12, 34, 56); } .a { background: url(https://tracker.example/s.png); } .b { background: url(http://tracker.example/s2.png); } @import url(https://tracker.example/i.css);</style></head>
+<body><h1 id="h1">安全测试</h1><p>安全正文段落</p>
+<script>window.__pwned=1;</script>
+<img src="../images/missing.png" onerror="window.__pwned=1">
+<img id="httpimg" src="http://tracker.example/pixel.png">
+<img id="httpsimg" src="https://tracker.example/pixel.png">
+<a id="badlink" href="javascript:alert(1)">坏链接</a>
+<a id="extlink" href="https://example.com/book">外链</a>
+<a id="rellink" href="c2.xhtml#part">跨文件链接</a>
+<a id="nonspine" href="unlisted.xhtml#part">不在书脊链接</a>
+<a id="datahref" data-href="c2.xhtml#part">仅数据属性</a>
+<iframe src="https://evil.example"></iframe>
+<object data="evil.swf"></object>
+<svg onload="window.__pwned=1"><circle/></svg>
+<div style="background:url(https://tracker.example/x.png);color:red">样式段落</div>
+</body></html>`;
+    const chapter2 = `<html><body><h1 id="part">第二章 部分</h1><p>第二章目标正文</p></body></html>`;
+    const epubPath = path.join(dir, 'hostile.epub');
+    fs.writeFileSync(epubPath, writeZip([
+      { name: 'mimetype', data: 'application/epub+zip' },
+      { name: 'META-INF/container.xml', data: container },
+      { name: 'content.opf', data: opf },
+      { name: 'c1.xhtml', data: chapter },
+      { name: 'c2.xhtml', data: chapter2 },
+    ]));
+
+    const prepared = await books.prepare(epubPath, { publishedStyles: true });
+    const page = fs.readFileSync(path.join(books.cacheRoot(), prepared.key, 'index.html'), 'utf8');
+    const mainStart = page.indexOf('<main');
+    const mainEnd = page.lastIndexOf('</main>');
+    const body = mainStart >= 0 && mainEnd > mainStart ? page.slice(mainStart, mainEnd) : '';
+    // Core prefixes every inner EPUB id with c<sectionIndex>- (c0- here).
+    const tagById = (tagName, id) =>
+      (body.match(new RegExp('<' + tagName + '\\b[^>]*>', 'gi')) || []).find((t) => t.includes('id="' + id + '"')) || '';
+    const httpImgTag = tagById('img', 'c0-httpimg');
+    const httpsImgTag = tagById('img', 'c0-httpsimg');
+    const badTag = tagById('a', 'c0-badlink');
+    const extTag = tagById('a', 'c0-extlink');
+    const relTag = tagById('a', 'c0-rellink');
+    const nonSpineTag = tagById('a', 'c0-nonspine');
+    const dataHrefTag = tagById('a', 'c0-datahref');
+    const cspMatch = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(page);
+    const csp = cspMatch ? cspMatch[1] : '';
+    const cspDirectives = {};
+    for (const part of csp.split(';')) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const spaceAt = trimmed.indexOf(' ');
+      cspDirectives[spaceAt < 0 ? trimmed : trimmed.slice(0, spaceAt)] =
+        spaceAt < 0 ? '' : trimmed.slice(spaceAt + 1).trim();
+    }
+    const scriptSrc = cspDirectives['script-src'] || '';
+    const imgSrcTokens = (cspDirectives['img-src'] || '').split(/\s+/).filter(Boolean);
+    const styleBlocks = [];
+    const styleRe = /<style>([\s\S]*?)<\/style>/gi;
+    let styleMatch;
+    while ((styleMatch = styleRe.exec(page))) styleBlocks.push(styleMatch[1]);
+    const publisherCss = styleBlocks.join('\n');
+
+    check('core EPUB render path emits sanitized body into index.html',
+      body.includes('安全正文段落') && body.includes('epub-chapter') && body.includes('第二章目标正文'), body.slice(0, 300));
+    check('core EPUB render path strips scripts, handlers, active urls, embeds and plain-http trackers',
+      !/<script|onerror|onload|__pwned|javascript:|<iframe|<object|<svg/i.test(body) &&
+      !body.includes('http://tracker.example') && !body.includes('src="http://') &&
+      !httpImgTag.includes('src=') && badTag.length > 0 && !badTag.includes('href='),
+      body);
+    check('core EPUB render path keeps https image src in body and shell CSP img-src allows https:',
+      httpsImgTag.includes('src="https://tracker.example/pixel.png"') && imgSrcTokens.includes('https:'),
+      JSON.stringify({ httpsImgTag, imgSrc: cspDirectives['img-src'] }));
+    check('core EPUB publisher CSS style blocks strip all tracker urls and @import while keeping safe rules',
+      styleBlocks.length > 0 && publisherCss.includes('.keepcss') &&
+      !/tracker\.example|@import/i.test(publisherCss) &&
+      !/style="[^"]*tracker\.example/i.test(body),
+      publisherCss.slice(0, 300));
+    check('reader shell keeps strict script CSP and safe link targets',
+      scriptSrc === "'self'" && (cspDirectives['default-src'] || '') === "'none'" &&
+      (cspDirectives['object-src'] || '') === "'none'" &&
+      extTag.includes('href="https://example.com/book"') && extTag.includes('target="_blank"') &&
+      relTag.includes('href="#c1-part"') && !relTag.includes('.xhtml') && body.includes('id="c1-part"') &&
+      nonSpineTag === '<a id="c0-nonspine">' && body.includes('不在书脊链接') &&
+      dataHrefTag.includes('data-href="c2.xhtml#part"') && !/\shref=/.test(dataHrefTag),
+      JSON.stringify({ scriptSrc, extTag, relTag, nonSpineTag, dataHrefTag }));
+
+    const crypto = require('crypto');
+    const pdfShell = books.readerShell({ title: 'PDF', kind: 'pdf' });
+    const pdfCsp = (/http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(pdfShell) || [])[1] || '';
+    const pdfScriptSrc = pdfCsp.split(';').map((s) => s.trim()).find((s) => s.startsWith('script-src ')) || '';
+    const pdfImgSrc = pdfCsp.split(';').map((s) => s.trim()).find((s) => s.startsWith('img-src ')) || '';
+    const pdfBootSource = 'window.__PDF_SOURCE__=document.body.getAttribute("data-pdf-source")||"";';
+    const pdfBootHash = crypto.createHash('sha256').update(pdfBootSource, 'utf8').digest('base64');
+    check('reader shell CSP for boot-hash PDF shell adds https: only to img-src and keeps exact script hash',
+      pdfImgSrc === "img-src 'self' easyread: data: blob: https:" &&
+      pdfScriptSrc === `script-src 'self' 'sha256-${pdfBootHash}'`,
+      JSON.stringify({ pdfScriptSrc, pdfImgSrc }));
+
+    const mdPath = path.join(dir, 'hostile.md');
+    fs.writeFileSync(
+      mdPath,
+      [
+        '# 标题',
+        '',
+        '[点我](javascript:alert(1)) ![http图](http://tracker.example/x.png) ![https图](https://cdn.example.com/x.png)',
+        '',
+        '<script>window.__pwned=1</script>',
+        '',
+        '`<script>`',
+        '',
+        '<u>下划线</u> 第一行<br>第二行 1 < 2',
+        '',
+        '<span onclick="window.__pwned=2">内联事件</span> <iframe src="https://evil.example"></iframe> <a href="javascript:alert(3)">坏链</a>',
+        '',
+        '<a href="#part&amp;1" title="a&quot;b">实体属性</a>',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const mdPrep = await books.prepare(mdPath, {});
+    const mdPage = fs.readFileSync(path.join(books.cacheRoot(), mdPrep.key, 'index.html'), 'utf8');
+    const mdBody = mdPage.slice(mdPage.indexOf('<main'), mdPage.lastIndexOf('</main>'));
+    check('core Markdown render path rejects javascript links, plain-http images, inline scripts, handlers and iframes',
+      !/javascript:|tracker\.example|<script|__pwned|onclick|<iframe|evil\.example/i.test(mdBody) &&
+      !mdBody.includes('http://tracker.example') && !/src="http:/i.test(mdBody),
+      mdBody);
+    check('core Markdown keeps https image, escaped code-span script, inline u/br, escaped less-than and entity escaping',
+      mdBody.includes('src="https://cdn.example.com/x.png"') &&
+      mdBody.includes('<code>&lt;script&gt;</code>') &&
+      mdBody.includes('<u>下划线</u>') && /<br\s*\/?>/.test(mdBody) &&
+      mdBody.includes('1 &lt; 2') &&
+      mdBody.includes('href="#part&amp;1"') && mdBody.includes('title="a&quot;b"') &&
+      !mdBody.includes('&amp;amp;'),
+      mdBody);
+  } finally {
+    if (previousAppData === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = previousAppData;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testPagerScriptProtocol() {
+  const crypto = require('crypto');
+  const expectedSha = 'abed921841c20eeabae41ec95316ed0bebe23932acc01bc9a70600ae7cb0d0f6';
+  const bookRes = await handleBookRequest(new Request('easyread-book://local/reader/pager.js'));
+  const bookText = await bookRes.text();
+  const appRes = await handleAppRequest(new Request('easyread://local/reader/pager.js'));
+  const appText = await appRes.text();
+  const headRes = await handleBookRequest(new Request('easyread-book://local/reader/pager.js', { method: 'HEAD' }));
+  const headText = await headRes.text();
+  const optionsRes = await handleBookRequest(new Request('easyread-book://local/reader/pager.js', { method: 'OPTIONS' }));
+  await optionsRes.arrayBuffer();
+  const subPathRes = await handleBookRequest(new Request('easyread-book://local/reader/pager.js/extra'));
+  await subPathRes.arrayBuffer();
+
+  check('book protocol serves core WINDOWS_PAGER_SCRIPT with JS mime and no CORS wildcard',
+    bookRes.status === 200 && bookText === core.WINDOWS_PAGER_SCRIPT &&
+    (bookRes.headers.get('content-type') || '').includes('javascript') &&
+    bookRes.headers.get('access-control-allow-origin') === null);
+  check('served pager script matches pinned sha256 and byte length',
+    crypto.createHash('sha256').update(bookText, 'utf8').digest('hex') === expectedSha &&
+    Number(bookRes.headers.get('content-length')) === Buffer.byteLength(bookText, 'utf8'));
+  check('app protocol also serves core pager script; HEAD/OPTIONS/subpaths behave safely',
+    appRes.status === 200 && appText === core.WINDOWS_PAGER_SCRIPT &&
+    headRes.status === 200 && headText === '' && optionsRes.status === 403 && subPathRes.status === 404);
 }
 
 function testPathBoundaries() {
@@ -167,6 +362,44 @@ function testNavigationAndSenderRules() {
     isTrustedSender({ sender, senderFrame: subFrame }) === false &&
     isTrustedSender(null) === false &&
     isHttpUrl('https://example.com') && !isHttpUrl('javascript:alert(1)') && !isHttpUrl('easyread-book://local/x'));
+
+  // The page is identified by its origin and its path, not by the whole
+  // string: a window that carries a hash or a query is still the app.
+  const hashed = { url: APP_URL + '#shelf' };
+  const queried = { url: APP_URL + '?v=2' };
+  const otherPath = { url: 'easyread://local/app/other.html' };
+  check('isTrustedSender compares origin and path, not the whole URL',
+    isSamePage(APP_URL + '#shelf', APP_URL) && isSamePage(APP_URL + '?v=2', APP_URL) &&
+    !isSamePage(otherPath.url, APP_URL) && !isSamePage(BOOK_ORIGIN + '/cache/a/index.html', APP_URL) &&
+    isTrustedSender({ sender: { mainFrame: hashed }, senderFrame: hashed }) === true &&
+    isTrustedSender({ sender: { mainFrame: queried }, senderFrame: queried }) === true &&
+    isTrustedSender({ sender: { mainFrame: otherPath }, senderFrame: otherPath }) === false);
+
+  check('only HTTPS links may leave the app',
+    isSecureHttpUrl('https://example.com/book') && !isSecureHttpUrl('http://example.com/book') &&
+    !isSecureHttpUrl('javascript:alert(1)') && !isSecureHttpUrl('file:///C:/secret.txt'));
+}
+
+function testMainProcessGuards() {
+  const mainSrc = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
+  // The renderer may only hand over books from the library folder.
+  check('library:add-paths is limited to the library folder',
+    mainSrc.includes('withinLibraryFolder') && mainSrc.includes('approvedPaths') &&
+    mainSrc.includes("handleIpc('library:add-paths', (event, paths) => addPaths(paths || []))"));
+  // The files the user dropped are resolved by the preload, not by the
+  // renderer, so a page cannot name an arbitrary path.
+  const preloadSrc = fs.readFileSync(path.join(ROOT, 'electron', 'preload.js'), 'utf8');
+  check('dropped files are resolved by the preload',
+    preloadSrc.includes('droppedPaths') && preloadSrc.includes('webUtils.getPathForFile(file)') &&
+    preloadSrc.includes("ipcRenderer.invoke('library:add-dropped', paths)") &&
+    mainSrc.includes("handleIpc('library:add-dropped'"));
+  // A plain http link never leaves the app.
+  check('shell:open-external only opens HTTPS links',
+    mainSrc.includes("if (!/^https:\\/\\//i.test(value)) return false;") &&
+    !mainSrc.includes("if (/^https?:/i.test(url))"));
+  // A window that fails to load says so instead of showing a blank frame.
+  check('a failed load is reported to the user',
+    mainSrc.includes("'did-fail-load'") && mainSrc.includes('dialog.showErrorBox'));
 }
 
 async function testProtocolCors() {
@@ -220,11 +453,14 @@ async function testProtocolCors() {
 (async () => {
   await testSanitizer();
   testUrls();
+  await testCoreParserPipeline();
   testPathBoundaries();
   testProgressRules();
   testNavigationAndSenderRules();
+  testMainProcessGuards();
   testStoreCorruption();
   await testProtocolCors();
+  await testPagerScriptProtocol();
   console.log('\n' + (failures ? `✗ ${failures} failures` : '✓ security OK') + ` (${checks} checks)`);
   process.exit(failures ? 1 : 0);
 })().catch((error) => {

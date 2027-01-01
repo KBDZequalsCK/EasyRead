@@ -88,6 +88,17 @@ public class Bridge {
         return "1.0.0";
     }
 
+    /**
+     * Whether this is a debug build. The release build must not print
+     * payloads that may contain personal data, so the page uses this to
+     * decide how much it may log.
+     */
+    @JavascriptInterface
+    public boolean debugFlag(String token) {
+        if (!isValidToken(token)) return false;
+        return BuildConfig.DEBUG;
+    }
+
     @JavascriptInterface
     public String paths(String token) {
         if (!isValidToken(token)) return "";

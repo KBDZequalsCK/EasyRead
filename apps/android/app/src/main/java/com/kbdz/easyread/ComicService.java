@@ -23,6 +23,10 @@ import java.util.zip.ZipFile;
  */
 public class ComicService {
     private static final String[] IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"};
+    /** Upper bound for the rendered page cache of all comics. */
+    static final long MAX_CACHE_BYTES = 200L * 1024 * 1024;
+    /** Upper bound for the number of rendered page files. */
+    static final int MAX_CACHE_FILES = 600;
 
     private final MainActivity activity;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -161,6 +165,10 @@ public class ComicService {
                 result.put("entry", entryName);
                 result.put("width", options.outWidth);
                 result.put("height", options.outHeight);
+                // The page cache is bounded so reading many comics cannot fill
+                // the device; the oldest pages are dropped first.
+                CacheTrim.trim(AppPaths.cache(activity, "Comic"), MAX_CACHE_BYTES,
+                        MAX_CACHE_FILES, target);
             } catch (Exception error) {
                 try {
                     result.put("id", id);

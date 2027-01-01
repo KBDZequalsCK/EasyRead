@@ -9,11 +9,13 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node tools/sync-shared-rules.mjs --check && node tools/scan-test.js && node tools/selftest.js && node tools/pager-test.js && node tools/comic-test.js && node tools/dialog-test.js && node tools/protocol-vectors-test.js && node tools/deletion-test.js && node tools/position-model-test.js && node tools/text-model-test.js && node tools/shared-rules-test.js && node tools/webdav-test.js && node tools/security-test.js && node tools/privacy-test.js && node tools/book-scheme-test.js && node tools/ui-test.js && node tools/smoke-test.js",
+    "test": "node tools/run-tests.mjs",
     "test:ui": "node tools/ui-test.js",
     "icon": "node tools/make-icon.js",
-    "pack": "node tools/package-app.js",
-    "dist": "node tools/build-installer.js"
+    "build:core": "node tools/build-shared-core.mjs",
+    "check:core": "node tools/build-shared-core.mjs --check",
+    "pack": "node tools/build-shared-core.mjs && node tools/package-app.js",
+    "dist": "node tools/build-shared-core.mjs && node tools/build-installer.js"
   },
   "dependencies": {
     "linkedom": "^0.18.11",
@@ -22,6 +24,7 @@
   "devDependencies": {
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
+    "esbuild": "^0.24.2",
     "rcedit": "^5.0.2"
   },
   "build": {

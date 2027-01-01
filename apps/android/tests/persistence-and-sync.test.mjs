@@ -137,12 +137,28 @@ const NativeBridge = await import('../web/src/services/NativeBridge.ts');
 NativeBridge.installNativeCallbacks();
 const { AppPaths } = await import('../web/src/services/AppPaths.ts');
 const { FileService } = await import('../web/src/services/FileService.ts');
-const { SettingsStore, planPasswordPersistence, resolvePasswordOnLoad, WEBDAV_PASSWORD_SECRET_KEY } =
+const { SettingsStore, planPasswordPersistence, resolvePasswordOnLoad, migrateNamespace, WEBDAV_PASSWORD_SECRET_KEY } =
   await import('../web/src/services/SettingsStore.ts');
 const { LibraryStore } = await import('../web/src/services/LibraryStore.ts');
 const { LibraryBook } = await import('../web/src/model/LibraryModels.ts');
 const { AndroidSyncHost } = await import('../web/src/services/SyncHost.ts');
 const { BookService } = await import('../web/src/services/BookService.ts');
+
+test('the sync folder defaults to EasyRead but keeps existing accounts on ZenReader', () => {
+  // A brand new configuration uses the app's own folder, so the four clients
+  // agree on where an account's books live.
+  assert.equal(migrateNamespace('', 'https://dav.jianguoyun.com/dav/', false), 'easyread');
+  // An account that already synced keeps the folder it used, so its cloud
+  // books do not appear to vanish.
+  assert.equal(migrateNamespace('', 'https://dav.jianguoyun.com/dav/', true), 'zenreader');
+  // A saved choice always wins.
+  assert.equal(migrateNamespace('easyread', 'https://dav.jianguoyun.com/dav/', true), 'easyread');
+  assert.equal(migrateNamespace('zenreader', 'https://dav.jianguoyun.com/dav/', false), 'zenreader');
+  // The address tells us the folder too.
+  assert.equal(migrateNamespace('', 'https://dav.jianguoyun.com/dav/ZenReader/v1', false), 'zenreader');
+  assert.equal(migrateNamespace('', 'https://dav.jianguoyun.com/dav/EasyRead', false), 'easyread');
+  assert.equal(migrateNamespace('  EASYREAD  ', 'https://dav.jianguoyun.com/dav/', true), 'easyread');
+});
 
 test('planPasswordPersistence and resolvePasswordOnLoad pure rules cover Keystore and fallback', () => {
   const mem = new Map();

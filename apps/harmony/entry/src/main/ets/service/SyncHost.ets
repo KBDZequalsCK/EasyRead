@@ -10,6 +10,7 @@ import { AppPaths, FileService } from './FileService';
 import { HashService } from './HashService';
 import { HarmonyWebDavTransport } from './WebDavClient';
 import { hashFileTask } from './HashTask';
+import { PdfPageCounter } from './PdfPageCounter';
 
 /**
  * HarmonyOS bindings for the shared sync engine.
@@ -21,18 +22,29 @@ import { hashFileTask } from './HashTask';
 export class HarmonySyncHost implements SyncHost {
   private fileHashCache: SimpleLruCache<string, string> = new SimpleLruCache<string, string>(512);
   private activeTransports: HarmonyWebDavTransport[] = [];
+  /**
+   * Set when the user cancels a sync. A transport that is created after the
+   * cancel starts out cancelled as well, so a request that is started while
+   * the engine is between two requests can not slip through.
+   */
+  private cancelled: boolean = false;
 
   transport(): WebDavTransport {
     const transport = new HarmonyWebDavTransport();
+    if (this.cancelled) {
+      transport.cancel();
+    }
     this.activeTransports.push(transport);
     return transport;
   }
 
   resetTransports(): void {
     this.activeTransports = [];
+    this.cancelled = false;
   }
 
   cancelTransports(): void {
+    this.cancelled = true;
     const copy = this.activeTransports.slice();
     for (let i = 0; i < copy.length; i++) {
       copy[i].cancel();
@@ -136,6 +148,27 @@ export class HarmonySyncHost implements SyncHost {
       return BookService.shared().comicPageCountForSync(local);
     }
     return BookService.shared().pdfPageCount(local.id);
+  }
+
+  /**
+   * The number of pages of a page-based book file.
+   *
+   * The page count belongs to the file, so a freshly downloaded book takes it
+   * from the local copy instead of deriving it from the snapshot. A comic is
+   * counted from its archive; a PDF is counted by the system PDF service, and
+   * only when that service is present on the device. A book whose page count
+   * can not be read keeps the count of zero, and the shared engine then does
+   * not write a page based progress for it.
+   */
+  async pageCountOfFile(path: string, format: string): Promise<number> {
+    const upper = format.toUpperCase();
+    if (upper === 'CBZ') {
+      return BookService.shared().comicPageCountForPath(path, '');
+    }
+    if (upper === 'PDF') {
+      return PdfPageCounter.countOf(path);
+    }
+    return 0;
   }
 
   textModelOf(book: SyncBook): TextModel | null {

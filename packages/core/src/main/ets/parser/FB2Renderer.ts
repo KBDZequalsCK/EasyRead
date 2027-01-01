@@ -15,7 +15,14 @@ class Fb2Section {
   level: number = 1;
   progress: number = 0;
   title: string = '';
+  /** 正文文本（不含标题）。 */
   text: string = '';
+  /** 标题与正文合并后的章节文本。 */
+  combined: string = '';
+  /** 标题锚点；空串表示该 section 没有标题。 */
+  titleAnchor: string = '';
+  titleLevel: number = 1;
+  titleProgress: number = 0;
 }
 
 class Fb2OpenTag {
@@ -114,16 +121,35 @@ const FB2_CSS = '.fb2-title{font-size:1.34em;font-weight:600;line-height:1.5;mar
   '.fb2-table td,.fb2-table th{border:1px solid rgba(127,127,127,.35);padding:.35em .5em;}';
 
 export function renderFB2(xml: string): RenderedBook {
-  const builder = new Fb2Builder();
+  const builder = new Fb2Builder(false);
   return builder.render(xml);
 }
 
+/**
+ * 渲染前的 HTML 片段（每个 section 一段，未消毒）。
+ *
+ * 供测试对照“整本消毒”的旧路径：把片段拼起来整本消毒，结果必须与逐段
+ * 消毒后拼接的结果逐字节相同。生产路径只用 renderFB2。
+ */
+export function fb2Fragments(xml: string): string[] {
+  const builder = new Fb2Builder(true);
+  builder.render(xml);
+  return builder.fragments();
+}
+
 class Fb2Builder {
-  private html: string[] = [];
-  private chapters: ChapterLink[] = [];
+  /** 未消毒的当前片段。 */
+  private fragment: string[] = [];
+  /** 逐段消毒后的结果。 */
+  private sanitized: string[] = [];
+  /** 未消毒的片段（仅测试对照时保留）。 */
+  private rawFragments: string[] = [];
+  private keepFragments: boolean = false;
+  /** 与消毒器同步的开放标签栈，用来判断能否切分片段。 */
+  private openTags: string[] = [];
   private assets: AssetBlob[] = [];
   private imagePaths: Map<string, string> = new Map<string, string>();
-  private sectionTexts: string[] = [];
+  private sections: Fb2Section[] = [];
   private sectionStack: Fb2Section[] = [];
   private sectionCounter: number = 0;
   private sectionDepth: number = 0;
@@ -135,6 +161,15 @@ class Fb2Builder {
   private titleLevel: number = 1;
   private titleProgress: number = 0;
   private bodyLength: number = 1;
+
+  constructor(keepFragments: boolean = false) {
+    this.keepFragments = keepFragments;
+  }
+
+  /** 未消毒的片段（仅测试对照用）。 */
+  fragments(): string[] {
+    return this.rawFragments.slice();
+  }
 
   render(xml: string): RenderedBook {
     const book = new RenderedBook();
@@ -167,18 +202,65 @@ class Fb2Builder {
       this.titleActive = false;
       this.scan(body, 0);
     }
+    this.endFragment();
 
-    book.html = HtmlSanitizer.sanitizeBody(this.html.join(''));
+    book.html = this.sanitized.join('');
     book.css = FB2_CSS;
     book.assets = this.assets;
     book.textModel = HtmlText.buildTextModel(this.collectSectionTexts());
-    for (let i = 0; i < this.chapters.length; i++) {
-      book.chapters.push(this.chapters[i]);
+    const chapters = this.buildChapters();
+    for (let i = 0; i < chapters.length; i++) {
+      book.chapters.push(chapters[i]);
     }
     if (book.html.length === 0) {
       book.error = 'FB2 文件中没有可显示的正文';
     }
     return book;
+  }
+
+  // MARK: - 输出片段
+
+  /**
+   * HTML 按 section 切成片段，每段单独过一遍消毒器。这样整本未消毒的
+   * HTML 与整本消毒结果不会同时驻留在内存里（原来峰值有三份正文）。
+   *
+   * 切分点只出现在开放标签栈为空的地方，也就是消毒器本身也不会跨片段
+   * 保留状态的地方，所以逐段消毒后拼接的结果与整本消毒逐字节相同。
+   */
+  private emit(markup: string): void {
+    this.fragment.push(markup);
+  }
+
+  private emitOpen(tag: string, markup: string, voidTag: boolean = false): void {
+    this.emit(markup);
+    if (!voidTag) {
+      this.openTags.push(tag);
+    }
+  }
+
+  private emitClose(tag: string): void {
+    this.emit('</' + tag + '>');
+    // 与消毒器一致：闭合标记会把栈里同名之上的元素一并闭合。
+    let index = -1;
+    for (let i = this.openTags.length - 1; i >= 0; i--) {
+      if (this.openTags[i] === tag) {
+        index = i;
+        break;
+      }
+    }
+    while (index >= 0 && this.openTags.length > index) {
+      this.openTags.pop();
+    }
+  }
+
+  /** 结束当前片段并消毒；只有标签栈为空时才可以安全切分。 */
+  private endFragment(): void {
+    const raw = this.fragment.join('');
+    this.fragment = [];
+    if (this.keepFragments) {
+      this.rawFragments.push(raw);
+    }
+    this.sanitized.push(HtmlSanitizer.sanitizeBody(raw));
   }
 
   // MARK: - 元数据与图片
@@ -420,7 +502,8 @@ class Fb2Builder {
         frame.level = this.sectionDepth;
         frame.progress = this.bodyLength > 0 ? position / this.bodyLength : 0;
         this.sectionStack.push(frame);
-        this.html.push('<section>');
+        this.sections[frame.index] = frame;
+        this.emitOpen('section', '<section>');
         break;
       }
       case 'title':
@@ -433,64 +516,64 @@ class Fb2Builder {
           this.titleAnchor = 'fb2-h-' + (this.headingCounter - 1);
           const frameTop = this.sectionStack[this.sectionStack.length - 1];
           this.titleProgress = frameTop !== undefined ? frameTop.progress : 0;
-          this.html.push('<div class="fb2-title" id="' + this.titleAnchor + '">');
+          this.emitOpen('div', '<div class="fb2-title" id="' + this.titleAnchor + '">');
         } else {
           this.titleAnchor = '';
           this.titleProgress = 0;
-          this.html.push('<div class="fb2-book-title">');
+          this.emitOpen('div', '<div class="fb2-book-title">');
         }
         break;
       case 'subtitle':
-        this.html.push('<p class="fb2-subtitle">');
+        this.emitOpen('p', '<p class="fb2-subtitle">');
         break;
       case 'p':
-        this.html.push('<p>');
+        this.emitOpen('p', '<p>');
         break;
       case 'v':
-        this.html.push('<p class="fb2-verse">');
+        this.emitOpen('p', '<p class="fb2-verse">');
         break;
       case 'text-author':
-        this.html.push('<p class="fb2-text-author">');
+        this.emitOpen('p', '<p class="fb2-text-author">');
         break;
       case 'epigraph':
-        this.html.push('<div class="fb2-epigraph">');
+        this.emitOpen('div', '<div class="fb2-epigraph">');
         break;
       case 'cite':
-        this.html.push('<div class="fb2-cite">');
+        this.emitOpen('div', '<div class="fb2-cite">');
         break;
       case 'poem':
-        this.html.push('<div class="fb2-poem">');
+        this.emitOpen('div', '<div class="fb2-poem">');
         break;
       case 'stanza':
-        this.html.push('<div class="fb2-stanza">');
+        this.emitOpen('div', '<div class="fb2-stanza">');
         break;
       case 'annotation':
-        this.html.push('<div class="fb2-annotation">');
+        this.emitOpen('div', '<div class="fb2-annotation">');
         break;
       case 'strong':
-        this.html.push('<strong>');
+        this.emitOpen('strong', '<strong>');
         break;
       case 'emphasis':
-        this.html.push('<em>');
+        this.emitOpen('em', '<em>');
         break;
       case 'code':
-        this.html.push('<code>');
+        this.emitOpen('code', '<code>');
         break;
       case 'sup':
-        this.html.push('<sup>');
+        this.emitOpen('sup', '<sup>');
         break;
       case 'sub':
-        this.html.push('<sub>');
+        this.emitOpen('sub', '<sub>');
         break;
       case 'strikethrough':
-        this.html.push('<s>');
+        this.emitOpen('s', '<s>');
         break;
       case 'a': {
         const href = Fb2Builder.attribute(attributes, ['href', 'l:href', 'xlink:href']);
         if (href.length === 0 || href.toLowerCase().startsWith('javascript:')) {
-          this.html.push('<a>');
+          this.emitOpen('a', '<a>');
         } else {
-          this.html.push('<a href="' + HtmlText.escape(href) + '">');
+          this.emitOpen('a', '<a href="' + HtmlText.escape(href) + '">');
         }
         break;
       }
@@ -498,19 +581,20 @@ class Fb2Builder {
         this.appendImage(Fb2Builder.attribute(attributes, ['href', 'l:href', 'xlink:href']));
         break;
       case 'empty-line':
-        this.html.push('<div class="fb2-empty"></div>');
+        // 自闭合的元素：标签栈不变。
+        this.emit('<div class="fb2-empty"></div>');
         break;
       case 'table':
-        this.html.push('<table class="fb2-table">');
+        this.emitOpen('table', '<table class="fb2-table">');
         break;
       case 'tr':
-        this.html.push('<tr>');
+        this.emitOpen('tr', '<tr>');
         break;
       case 'td':
-        this.html.push('<td>');
+        this.emitOpen('td', '<td>');
         break;
       case 'th':
-        this.html.push('<th>');
+        this.emitOpen('th', '<th>');
         break;
       default:
         break;
@@ -529,47 +613,47 @@ class Fb2Builder {
       case 'p':
       case 'v':
       case 'text-author':
-        this.html.push('</p>');
+        this.emitClose('p');
         break;
       case 'epigraph':
       case 'cite':
       case 'poem':
       case 'stanza':
       case 'annotation':
-        this.html.push('</div>');
+        this.emitClose('div');
         break;
       case 'strong':
-        this.html.push('</strong>');
+        this.emitClose('strong');
         break;
       case 'emphasis':
-        this.html.push('</em>');
+        this.emitClose('em');
         break;
       case 'code':
-        this.html.push('</code>');
+        this.emitClose('code');
         break;
       case 'sup':
-        this.html.push('</sup>');
+        this.emitClose('sup');
         break;
       case 'sub':
-        this.html.push('</sub>');
+        this.emitClose('sub');
         break;
       case 'strikethrough':
-        this.html.push('</s>');
+        this.emitClose('s');
         break;
       case 'a':
-        this.html.push('</a>');
+        this.emitClose('a');
         break;
       case 'table':
-        this.html.push('</table>');
+        this.emitClose('table');
         break;
       case 'tr':
-        this.html.push('</tr>');
+        this.emitClose('tr');
         break;
       case 'td':
-        this.html.push('</td>');
+        this.emitClose('td');
         break;
       case 'th':
-        this.html.push('</th>');
+        this.emitClose('th');
         break;
       default:
         break;
@@ -588,7 +672,7 @@ class Fb2Builder {
     if (path === undefined) {
       return;
     }
-    this.html.push('<img class="fb2-image" src="' + HtmlText.escape(path) + '" alt="">');
+    this.emitOpen('img', '<img class="fb2-image" src="' + HtmlText.escape(path) + '" alt="">', true);
   }
 
   private closeTitle(): void {
@@ -597,18 +681,12 @@ class Fb2Builder {
       const frame = this.sectionStack[this.sectionStack.length - 1];
       if (frame !== undefined) {
         frame.title = title;
-        if (title.length > 0) {
-          const link = new ChapterLink();
-          link.title = title;
-          link.anchorId = this.titleAnchor;
-          link.level = this.titleLevel;
-          link.progress = this.titleProgress;
-          link.locatorText = '';
-          this.chapters.push(link);
-        }
+        frame.titleAnchor = this.titleAnchor;
+        frame.titleLevel = this.titleLevel;
+        frame.titleProgress = this.titleProgress;
       }
     }
-    this.html.push('</div>');
+    this.emitClose('div');
     this.titleActive = false;
     this.titleText = '';
     this.titleAnchor = '';
@@ -625,13 +703,14 @@ class Fb2Builder {
       } else if (combined.length === 0) {
         combined = bodyText;
       }
-      while (this.sectionTexts.length <= frame.index) {
-        this.sectionTexts.push('');
-      }
-      this.sectionTexts[frame.index] = combined;
+      frame.combined = combined;
     }
     this.sectionDepth = Math.max(0, this.sectionDepth - 1);
-    this.html.push('</section>');
+    this.emitClose('section');
+    // 标签栈为空说明消毒器在这里也不会保留跨段状态，可以安全切一段。
+    if (this.openTags.length === 0) {
+      this.endFragment();
+    }
   }
 
   // MARK: - 文本
@@ -647,7 +726,7 @@ class Fb2Builder {
       const frame = this.sectionStack[this.sectionStack.length - 1];
       frame.text += decoded;
     }
-    this.html.push(HtmlText.escape(decoded));
+    this.emit(HtmlText.escape(decoded));
   }
 
   private handleCData(text: string): void {
@@ -660,18 +739,70 @@ class Fb2Builder {
       const frame = this.sectionStack[this.sectionStack.length - 1];
       frame.text += text;
     }
-    this.html.push(HtmlText.escape(text));
+    this.emit(HtmlText.escape(text));
   }
 
+  /**
+   * 章节文本：每个有内容的 section 一章，顺序与 section 顺序一致。
+   *
+   * 注意：空的 section 会被渲染成 <section></section>，但既不进入文本模型
+   * 也不进入目录，两份章节列表因此保持同样的长度。
+   */
   private collectSectionTexts(): string[] {
     const result: string[] = [];
-    for (let i = 0; i < this.sectionTexts.length; i++) {
-      const text = Fb2Builder.normalizeSectionText(this.sectionTexts[i]);
+    for (let i = 0; i < this.sections.length; i++) {
+      const section = this.sections[i];
+      if (section === undefined) {
+        continue;
+      }
+      const text = Fb2Builder.normalizeSectionText(section.combined);
       if (text.length > 0) {
         result.push(text);
       }
     }
     return result;
+  }
+
+  /**
+   * 目录：与文本模型一一对应，每个有内容的 section 一条。
+   *
+   * 有标题的 section 用标题做目录项（锚点指向标题）；没有标题但有正文的
+   * section 也要占一条，否则目录条目与文本模型章节会错位，章节序号对不上。
+   * 这种 section 没有标题锚点，标题取正文的第一行。
+   *
+   * 三种 section 都不进两份列表：没有标题也没有正文的空 section（它仍会被
+   * 渲染成 <section></section>）、以及格式错误导致没有闭合的 section（它的
+   * 正文也不会进入文本模型，旧实现会在目录里留下一条没有对应文本章节的
+   * 条目，章节序号因此错位）。
+   */
+  private buildChapters(): ChapterLink[] {
+    const links: ChapterLink[] = [];
+    for (let i = 0; i < this.sections.length; i++) {
+      const section = this.sections[i];
+      if (section === undefined) {
+        continue;
+      }
+      const text = Fb2Builder.normalizeSectionText(section.combined);
+      if (text.length === 0) {
+        continue;
+      }
+      const link = new ChapterLink();
+      if (section.title.length > 0) {
+        link.title = section.title;
+        link.anchorId = section.titleAnchor;
+        link.level = section.titleLevel;
+        link.progress = section.titleProgress;
+        link.locatorText = '';
+      } else {
+        link.title = HtmlText.truncate(HtmlText.firstLine(text, 80), 80);
+        link.anchorId = '';
+        link.level = section.level;
+        link.progress = section.progress;
+        link.locatorText = HtmlText.firstLine(text, 60);
+      }
+      links.push(link);
+    }
+    return links;
   }
 
   private static normalizeSectionText(value: string): string {

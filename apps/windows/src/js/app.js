@@ -119,7 +119,11 @@
 
   async function importPaths(paths) {
     if (!paths || !paths.length) return;
-    var added = await window.easyread.addPaths(paths);
+    importAddedBooks(await window.easyread.addPaths(paths));
+  }
+
+  /** Shows the books that were just added to the shelf. */
+  async function importAddedBooks(added) {
     if (!added || !added.length) {
       UI.toast(I18n.t('没有可导入的文件'));
       return;
@@ -444,16 +448,9 @@
       dropHint.classList.add('hidden');
       var files = event.dataTransfer ? Array.from(event.dataTransfer.files || []) : [];
       if (!files.length) return;
-      var paths = files
-        .map(function (file) {
-          try {
-            return window.easyread.pathForFile(file);
-          } catch (error) {
-            return '';
-          }
-        })
-        .filter(Boolean);
-      importPaths(paths);
+      // The preload resolves the dropped files, so the main process only
+      // ever sees a file the user handed over.
+      window.easyread.droppedPaths(files).then(importAddedBooks);
     });
 
     // Menu events from the native menu bar.
@@ -498,7 +495,13 @@
       Dialogs.showBookmarks(el('bookmarkBtn'));
     });
     window.easyread.on('menu:toggle-theme', function () {
-      el('themeBtn').click();
+      Reader.cycleTheme();
+    });
+    window.easyread.on('menu:next-theme', function () {
+      Reader.cycleTheme();
+    });
+    window.easyread.on('menu:select-theme', function (theme) {
+      Reader.setTheme(theme);
     });
     window.easyread.on('menu:publisher-styles', function () {
       Reader.setPublisherStyles(!window.__prefs.readerPublisherStyles);
@@ -521,9 +524,16 @@
         state.webdav = payload.settings;
         window.__webdavConfigured = payload.settings.configured;
       }
-      if (payload.state && state.shelf === 'webdav') {
-        var text = payload.state.message || payload.state.stage;
-        setStatus(text, payload.state.running);
+      if (payload.state) {
+        // The sync may have been started from the menu, so the cancel button
+        // follows the state the main process reports.
+        if (window.Dialogs && typeof window.Dialogs.setWebdavRunning === 'function') {
+          window.Dialogs.setWebdavRunning(!!payload.state.running);
+        }
+        if (state.shelf === 'webdav') {
+          var text = payload.state.message || payload.state.stage;
+          setStatus(text, payload.state.running);
+        }
       }
     });
 

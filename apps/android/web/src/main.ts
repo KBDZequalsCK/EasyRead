@@ -1,15 +1,16 @@
 import * as Native from './services/NativeBridge';
-import { WebDavClient } from './services/WebDavClient';
+import { WebDavClient, explainServerUrl } from './services/WebDavClient';
 import { LibraryStore } from './services/LibraryStore';
 import { SettingsStore } from './services/SettingsStore';
 import { BookmarkStore } from './services/BookmarkStore';
 import { BookService, PreparedBook } from './services/BookService';
 import { ZenSyncService } from './services/ZenSyncService';
 import { TextSupport } from './services/TextSupport';
+import { buildSyncPanelHtml, planSyncForm } from './services/SyncPanel';
 import { FileService } from './services/FileService';
 import { renderPrivacyPolicyHtml } from './services/PrivacyPolicyFormat';
 import { PRIVACY_POLICY_MARKDOWN } from './services/PrivacyPolicyData.generated';
-import { BookSource, BookmarkItem, LibraryBook, ReaderChapter, SyncResult } from './model/LibraryModels';
+import { BookSource, BookmarkItem, LibraryBook, ReaderChapter, SyncNamespace, SyncResult } from './model/LibraryModels';
 
 type ReaderKind = 'none' | 'html' | 'pdf' | 'comic';
 type DrawerPanel = 'toc' | 'marks' | 'notes';
@@ -75,6 +76,7 @@ let syncRunning: boolean = false;
 let syncRunToken: number = 0;
 let syncWatchdogTimer: number = 0;
 let syncCancelRequested: boolean = false;
+let cleanupRunning: boolean = false;
 let openingInProgress: boolean = false;
 const encodingWarnedBookIds: Set<string> = new Set<string>();
 const SYNC_WATCHDOG_MS: number = 15 * 60 * 1000;
@@ -527,32 +529,15 @@ function applyReaderMode(): void {
 
 function showSyncSheet(): void {
   const config = settingsStore.sync;
-  openSheet('坚果云同步',
-    '<div class="field"><label>服务器</label>' +
-    '<input id="sync-server" type="url" autocomplete="off" spellcheck="false" value="' + esc(config.server) + '"/>' +
-    '<div class="note">坚果云默认：https://dav.jianguoyun.com/dav/</div></div>' +
-    '<div class="field"><label>账号（邮箱）</label>' +
-    '<input id="sync-user" type="email" autocomplete="off" spellcheck="false" value="' + esc(config.username) + '"/></div>' +
-    '<div class="field"><label>应用密码</label>' +
-    '<input id="sync-password" type="password" autocomplete="off" spellcheck="false" value="' + esc(config.password) + '"/>' +
-    '<div class="note">在坚果云网页版「安全选项」中生成应用密码。密码使用本机 Keystore 密钥加密保存，不落明文配置。</div></div>' +
-    '<div class="row-between" style="margin-top:14px"><span class="label">自动同步' +
-    '<span class="hint">启动后每 5 分钟检查一次云端。</span></span>' +
-    '<button class="switch' + (config.autoSync ? ' on' : '') + '" id="sync-auto"></button></div>' +
-    '<div class="sheet-buttons" style="margin-top:16px">' +
-    '<button id="sync-save">保存</button><button id="sync-test">测试连接</button></div>' +
-    '<div class="field"><span class="note" id="sync-note">同步只会新增云端快照，不会覆盖旧快照。' +
-    '上传使用本机进度和书籍，下载以云端为准，双向按更新时间合并。</span></div>' +
-    '<div class="section-title">开始同步</div>' +
-    '<div class="sheet-action" data-sync="upload"><span>上传本机进度' +
-    '<span class="hint">把本机的阅读进度和缺失的书上传到坚果云。</span></span></div>' +
-    '<div class="sheet-action" data-sync="download"><span>下载云端进度' +
-    '<span class="hint">用云端快照中的进度覆盖本机，并下载缺少的书。</span></span></div>' +
-    '<div class="sheet-action" data-sync="both"><span>双向同步' +
-    '<span class="hint">比较两边的更新时间，较新的进度胜出。</span></span></div>',
-    (): void => {
-      bindSyncControls();
-    });
+  openSheet('WebDAV 同步', buildSyncPanelHtml({
+    server: config.server,
+    username: config.username,
+    password: config.password,
+    autoSync: config.autoSync,
+    namespace: config.namespace
+  }), (): void => {
+    bindSyncControls();
+  });
 }
 
 function bindSyncControls(): void {
@@ -560,6 +545,21 @@ function bindSyncControls(): void {
   auto.addEventListener('click', (): void => {
     auto.classList.toggle('on');
   });
+  const chips = document.querySelectorAll<HTMLElement>('#sheet-body [data-namespace]');
+  for (let i = 0; i < chips.length; i++) {
+    chips[i].addEventListener('click', (): void => {
+      for (let j = 0; j < chips.length; j++) {
+        chips[j].classList.remove('active');
+      }
+      chips[i].classList.add('active');
+      const note = document.querySelector<HTMLElement>('#sheet-body [data-namespace-note]');
+      if (note) {
+        const value = chips[i].dataset.namespace || SyncNamespace.EASYREAD;
+        note.textContent = (value === SyncNamespace.ZENREADER ? 'ZenReader/v1' : 'EasyRead') +
+          '，不存在时自动创建。';
+      }
+    });
+  }
   el<HTMLButtonElement>('sync-save').addEventListener('click', (): void => {
     if (saveSyncForm()) {
       showToast('同步设置已保存');
@@ -579,33 +579,119 @@ function bindSyncControls(): void {
       runSync(mode);
     });
   }
+  const cleanup = document.querySelector<HTMLElement>('#sheet-body [data-sync-cleanup]');
+  if (cleanup) {
+    cleanup.addEventListener('click', (): void => {
+      cleanupCloudOrphans();
+    });
+  }
+  const clearCredentials = document.getElementById('sync-clear-credentials');
+  if (clearCredentials) {
+    clearCredentials.addEventListener('click', (): void => {
+      settingsStore.clearPassword();
+      showToast('已清除本机保存的同步凭据');
+      showSyncSheet();
+    });
+  }
 }
 
-function readSyncForm(): { server: string; username: string; password: string; autoSync: boolean } {
+/**
+ * Removes cloud files that only deleted books still reference.
+ *
+ * The settings are saved first so the cleanup talks to the account the panel
+ * shows, and a failing cleanup keeps them.
+ */
+async function cleanupCloudOrphans(): Promise<void> {
+  if (cleanupRunning || syncRunning) {
+    showToast('正在同步中，请稍后再试');
+    return;
+  }
+  if (!saveSyncForm()) {
+    return;
+  }
+  const note = el<HTMLSpanElement>('sync-note');
+  const row = document.querySelector<HTMLElement>('#sheet-body [data-sync-cleanup]');
+  cleanupRunning = true;
+  if (row) {
+    row.classList.add('busy');
+  }
+  if (note) {
+    note.textContent = '正在检查云端残留文件…';
+  }
+  try {
+    const removed = await syncService.cleanupOrphans();
+    const text = removed > 0 ? '已清理 ' + removed + ' 个残留文件' : '没有需要清理的残留文件';
+    if (note) {
+      note.textContent = text;
+    }
+    showToast(text);
+  } catch (error) {
+    const text = '清理失败：' + errText(error);
+    if (note) {
+      note.textContent = text;
+    }
+    showToast(text, 5000);
+  } finally {
+    cleanupRunning = false;
+    if (row) {
+      row.classList.remove('busy');
+    }
+  }
+}
+
+/**
+ * Reads the sync form.
+ *
+ * The password field is empty when the user did not type anything, which
+ * means "keep the stored password" - the stored password is never written
+ * into the field, so it cannot be read back from the DOM.
+ */
+function readSyncForm(): { server: string; username: string; password: string; autoSync: boolean; namespace: string } {
   const auto = el<HTMLButtonElement>('sync-auto');
+  const selected = document.querySelector<HTMLElement>('#sheet-body [data-namespace].active');
+  const namespace = selected && selected.dataset.namespace === SyncNamespace.ZENREADER
+    ? SyncNamespace.ZENREADER
+    : SyncNamespace.EASYREAD;
   return {
     server: el<HTMLInputElement>('sync-server').value.trim(),
     username: el<HTMLInputElement>('sync-user').value.trim(),
     password: el<HTMLInputElement>('sync-password').value,
-    autoSync: auto.classList.contains('on')
+    autoSync: auto.classList.contains('on'),
+    namespace: namespace
   };
 }
 
+/**
+ * Saves the sync form.
+ *
+ * An empty password field keeps the password that is already stored; only a
+ * typed password replaces it. Clearing the credentials is an explicit action
+ * in the panel.
+ */
 function saveSyncForm(): boolean {
   const values = readSyncForm();
-  if (values.username.length === 0 || values.password.length === 0) {
-    showToast('请填写坚果云账号和应用密码');
-    return false;
-  }
-  if (values.server.length === 0) {
-    showToast('请填写服务器地址');
-    return false;
-  }
   const config = settingsStore.sync;
+  const blocked = explainServerUrl(values.server);
+  if (blocked.length > 0) {
+    showToast(blocked, 5000);
+    return false;
+  }
+  const plan = planSyncForm({
+    server: values.server,
+    username: values.username,
+    password: values.password,
+    autoSync: values.autoSync,
+    namespace: values.namespace
+  }, config.password);
+  if (!plan.ok) {
+    showToast(plan.error);
+    return false;
+  }
   config.server = values.server;
   config.username = values.username;
-  config.password = values.password;
+  config.password = plan.password;
   config.autoSync = values.autoSync;
+  config.namespace = values.namespace;
   settingsStore.saveSync();
   return true;
 }
@@ -613,13 +699,14 @@ function saveSyncForm(): boolean {
 async function testSyncConnection(): Promise<void> {
   const note = el<HTMLSpanElement>('sync-note');
   const values = readSyncForm();
-  if (values.username.length === 0 || values.password.length === 0) {
+  const password = values.password.length > 0 ? values.password : settingsStore.sync.password;
+  if (values.username.length === 0 || password.length === 0) {
     note.textContent = '请先填写账号和应用密码。';
     return;
   }
-  note.textContent = '正在连接坚果云…';
+  note.textContent = '正在连接 WebDAV 服务器…';
   try {
-    const client = new WebDavClient(values.server, values.username, values.password);
+    const client = new WebDavClient(values.server, values.username, password, values.namespace);
     const count = await client.testConnection();
     note.textContent = '连接成功，云端现有 ' + count + ' 个快照。';
   } catch (error) {
@@ -935,11 +1022,10 @@ function closeReader(): void {
     return;
   }
   flushPosition();
-  if (readerKind === 'pdf' && currentBook !== null) {
-    try {
-      Native.pdfClear(currentBook.path);
-    } catch (error) {
-    }
+  if (currentBook !== null && (readerKind === 'pdf' || readerKind === 'comic')) {
+    // The rendered pages are dropped when the reader closes, so they cannot
+    // pile up in the app cache.
+    bookService.releaseReaderCaches(currentBook);
   }
   pdfState = null;
   comicState = null;
@@ -2215,6 +2301,16 @@ function boot(): void {
   if (bookmarkStore === null) {
     return;
   }
+  // A failed write must be visible: the data is not on the disk yet.
+  LibraryStore.onSaveError = (message: string): void => {
+    showToast(message, 5000);
+  };
+  SettingsStore.onSaveError = (message: string): void => {
+    showToast(message, 5000);
+  };
+  BookmarkStore.onSaveError = (message: string): void => {
+    showToast(message, 5000);
+  };
   applyTheme();
   bindStatic();
   installMessageListener();
@@ -2224,6 +2320,9 @@ function boot(): void {
   updateTabs();
   renderShelf();
   setBarVisibility('none');
+  if (store.loadWarning.length > 0) {
+    showToast(store.loadWarning, 6000);
+  }
   restoreLastBook();
   window.setInterval(maybeAutoSync, 5 * 60 * 1000);
   window.setTimeout(maybeAutoSync, 4000);

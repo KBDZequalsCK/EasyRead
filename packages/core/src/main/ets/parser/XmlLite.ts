@@ -1,3 +1,5 @@
+import { safeCodePoint } from './HtmlSanitizer';
+
 export class XmlAttr {
   name: string = '';
   value: string = '';
@@ -229,14 +231,23 @@ export class XmlLite {
     return XmlLite.inner(xml, tags[0]);
   }
 
+  /**
+   * Decodes XML entities. `&amp;` is resolved last so `&amp;lt;` keeps the
+   * literal text `&lt;`. Numeric references outside the Unicode range become
+   * U+FFFD instead of throwing a RangeError on the whole book.
+   */
   static decode(value: string): string {
     return value
       .replace(/&lt;/g, '<')
       .replace(/&gt;/g, '>')
       .replace(/&quot;/g, '"')
       .replace(/&apos;/g, '\'')
-      .replace(/&#x([0-9a-fA-F]+);/g, (m: string, hex: string): string => String.fromCodePoint(parseInt(hex, 16)))
-      .replace(/&#([0-9]+);/g, (m: string, digits: string): string => String.fromCodePoint(parseInt(digits, 10)))
+      .replace(/&#x([0-9a-fA-F]+);/g, (m: string, hex: string): string => {
+        return String.fromCodePoint(safeCodePoint(parseInt(hex, 16)));
+      })
+      .replace(/&#([0-9]+);/g, (m: string, digits: string): string => {
+        return String.fromCodePoint(safeCodePoint(parseInt(digits, 10)));
+      })
       .replace(/&amp;/g, '&');
   }
 }

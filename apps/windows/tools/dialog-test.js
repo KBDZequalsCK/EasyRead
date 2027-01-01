@@ -144,11 +144,13 @@ const TEST_SCRIPT = `
     check('Escape path closes the sheet', dialog.open === false);
 
     await window.Dialogs.openWebdavDialog();
-    var wired = ['wdTest', 'wdSave', 'wdUpload', 'wdDownload'].every(function (id) {
+    var wired = ['wdTest', 'wdSave', 'wdUpload', 'wdDownload', 'wdCancel'].every(function (id) {
       var node = document.getElementById(id);
       return node && typeof node.onclick === 'function';
     });
-    check('test / save / upload / download are wired', wired);
+    check('test / save / upload / download / cancel are wired', wired);
+    check('the cancel button is disabled while no sync runs',
+      document.getElementById('wdCancel').disabled === true);
 
     document.getElementById('wdTest').click();
     await sleep(80);

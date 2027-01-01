@@ -52,6 +52,57 @@ function check(name, ok, detail) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function makeNestedNcxEpub() {
+  const container = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`;
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>多级 NCX 测试书</dc:title>
+    <dc:identifier id="uid">nested-ncx-1</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="ch1" href="Text/ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="Text/ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx"><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+</package>`;
+  const ncx = `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="np1"><navLabel><text>第一章 起点</text></navLabel><content src="Text/ch1.xhtml"/>
+      <navPoint id="np11"><navLabel><text>第一节 子题</text></navLabel><content src="Text/ch1.xhtml#sec1"/>
+        <navPoint id="np111"><navLabel><text>第一小节 细节</text></navLabel><content src="Text/ch1.xhtml#sub1"/></navPoint>
+      </navPoint>
+    </navPoint>
+    <navPoint id="np2"><navLabel><text>第二章 彼岸</text></navLabel><content src="Text/ch2.xhtml#part"/></navPoint>
+  </navMap>
+</ncx>`;
+  const filler = (tag) => Array.from({ length: 18 }, (_, i) => `<p>${tag} 第 ${i + 1} 段正文，用来撑开篇幅以便真实滚动定位与目录高亮测试。</p>`).join('');
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<h1 id="h1">第一章 起点</h1>${filler('章首')}
+<h2 id="sec1">第一节 子题</h2>${filler('第一节')}
+<h3 id="sub1">第一小节 细节</h3>${filler('第一小节')}
+<p><a id="jump2" href="ch2.xhtml#part">去第二章</a></p>
+</body></html>`;
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<h1 id="part">第二章 彼岸</h1>${filler('第二章')}
+</body></html>`;
+  return writeZip([
+    { name: 'mimetype', data: 'application/epub+zip' },
+    { name: 'META-INF/container.xml', data: container },
+    { name: 'OEBPS/content.opf', data: opf },
+    { name: 'OEBPS/toc.ncx', data: ncx },
+    { name: 'OEBPS/Text/ch1.xhtml', data: ch1 },
+    { name: 'OEBPS/Text/ch2.xhtml', data: ch2 },
+  ]);
+}
+
 async function waitFor(label, fn, timeoutMs = 20000, intervalMs = 100) {
   const deadline = Date.now() + timeoutMs;
   let lastError = '';
@@ -98,12 +149,27 @@ async function main() {
   fs.writeFileSync(pdfPath, makeMinimalPdf());
   const cbzPath = path.join(booksDir, 'three-pages.cbz');
   fs.writeFileSync(cbzPath, makeSampleCbz());
+  const fb2Path = path.join(booksDir, 'toc-book.fb2');
+  fs.writeFileSync(fb2Path, `<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <body>
+    <section><title><p>第一章 甲</p></title><p>第一章正文内容，足够长以便翻页和锚点定位测试使用。</p></section>
+    <section><title><p>第二章 乙</p></title><p>第二章正文内容，足够长以便翻页和锚点定位测试使用。</p></section>
+  </body>
+</FictionBook>`, 'utf8');
+  const mdPath = path.join(booksDir, 'toc-book.md');
+  fs.writeFileSync(mdPath, '# 第一章 MD\n\nMD 第一章正文内容，用于跨源跳转测试。\n\n## 第二章 MD\n\nMD 第二章正文内容。\n', 'utf8');
+  const ncxEpubPath = path.join(booksDir, 'nested-toc.epub');
+  fs.writeFileSync(ncxEpubPath, makeNestedNcxEpub());
 
   const shelfBooks = [
     { id: 'bk-txt', path: txtPath, title: '章节 TXT', author: '', format: 'TXT', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
     { id: 'bk-epub', path: epubPath, title: '跨源测试之书', author: '测试', format: 'EPUB', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
     { id: 'bk-pdf', path: pdfPath, title: '两页 PDF', author: '', format: 'PDF', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
     { id: 'bk-cbz', path: cbzPath, title: '三页 CBZ', author: '', format: 'CBZ', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
+    { id: 'bk-fb2', path: fb2Path, title: 'FB2 样书', author: '', format: 'FB2', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
+    { id: 'bk-md', path: mdPath, title: 'MD 样书', author: '', format: 'MD', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
+    { id: 'bk-epub-ncx', path: ncxEpubPath, title: '多级 NCX EPUB', author: '', format: 'EPUB', progress: 0, textProgress: null, addedAt: Date.now(), source: 'folder' },
   ];
 
   const prefs = {
@@ -227,9 +293,37 @@ async function main() {
   await win.loadURL(APP_URL);
   const mainEval = (code) => win.webContents.executeJavaScript(code, true);
 
-  function bookFrameMain() {
+  // Resolve the WebFrameMain of the *current* #bookFrame URL (path + session),
+  // never a lingering frame from a book that is still being navigated away from.
+  async function bookFrameMain() {
+    const frameSrc = await mainEval(`(function(){
+      var f = document.getElementById('bookFrame');
+      return f ? String(f.src || '') : '';
+    })()`).catch(() => '');
+    if (!frameSrc) return null;
+    let expectedPath = '';
+    let expectedSession = '';
+    try {
+      const expected = new URL(frameSrc);
+      expectedPath = expected.pathname;
+      expectedSession = expected.searchParams.get('session') || '';
+    } catch {
+      return null;
+    }
     const all = win.webContents.mainFrame.framesInSubtree;
-    return all.find((f) => f !== win.webContents.mainFrame && !f.detached && f.url.startsWith(BOOK_ORIGIN + '/cache/')) || null;
+    for (let i = all.length - 1; i >= 0; i--) {
+      const f = all[i];
+      if (!f || f === win.webContents.mainFrame || f.detached || !f.url.startsWith(BOOK_ORIGIN + '/cache/')) continue;
+      try {
+        const u = new URL(f.url);
+        if (u.pathname !== expectedPath) continue;
+        if (expectedSession && u.searchParams.get('session') !== expectedSession) continue;
+        return f;
+      } catch {
+        /* ignore frames with non-standard URLs */
+      }
+    }
+    return null;
   }
 
   const hardTimer = setTimeout(() => {
@@ -275,8 +369,8 @@ async function main() {
     })()`);
     check('main window cannot read book iframe DOM across origins', mainDomRead === 'blocked:SecurityError', mainDomRead);
 
-    const txtWf = await waitFor('TXT WebFrameMain', () => {
-      const wf = bookFrameMain();
+    const txtWf = await waitFor('TXT WebFrameMain', async () => {
+      const wf = await bookFrameMain();
       return wf && wf.url.startsWith(BOOK_ORIGIN + '/cache/') ? wf : null;
     });
     const bookEnv = await txtWf.executeJavaScript(`(function(){
@@ -298,6 +392,14 @@ async function main() {
     check('book iframe cannot read parent app DOM across origins', bookEnv.parentAccess === 'blocked:SecurityError', bookEnv.parentAccess);
     check('book page DOM contains rendered chapter text', bookEnv.text.includes('第一章 起点'), bookEnv.text);
 
+    const pagerFetch = await txtWf.executeJavaScript(`(async function(){
+      var r = await fetch('/reader/pager.js');
+      var t = await r.text();
+      return { status: r.status, len: t.length, type: r.headers.get('content-type') || '', hasApi: t.indexOf('function buildTextIndex') >= 0 };
+    })()`, true);
+    check('book frame fetches /reader/pager.js from custom protocol under CSP connect-src self',
+      pagerFetch.status === 200 && pagerFetch.hasApi && (pagerFetch.type || '').includes('javascript'), JSON.stringify(pagerFetch));
+
     const anchorBefore = await mainEval('window.Reader.currentAnchor()');
     await mainEval('window.Reader.jumpToChapter(1)');
     const anchorAfter = await waitFor('chapter 2 anchor after RPC navigation', async () => {
@@ -306,6 +408,30 @@ async function main() {
     }, 10000);
     check('session RPC command/response roundtrip works across origins (jumpToChapter changes anchor)',
       typeof anchorBefore === 'string' && !!anchorAfter, JSON.stringify({ anchorBefore, anchorAfter }));
+
+    const txtJump = await waitFor('TXT chapter 2 jump lands on txt-h-1 with TOC highlight', async () => {
+      const anchor = await mainEval('window.Reader.currentAnchor()');
+      const active = await mainEval('window.Reader.activeChapterIndex()');
+      if (anchor !== 'txt-h-1' || active !== 1) return null;
+      const landed = await txtWf.executeJavaScript(`(function(){
+        var sec = document.getElementById('txt-h-1');
+        var h2 = sec && sec.querySelector('h2.ch-heading');
+        if (!sec || !h2) return { ok: false };
+        var box = document.getElementById('stage').getBoundingClientRect();
+        var rect = h2.getBoundingClientRect();
+        var p = sec.querySelector('p');
+        return {
+          ok: h2.textContent.indexOf('第二章 过程') === 0 &&
+            (!p || p.textContent.indexOf('第二章 过程') !== 0) &&
+            rect.bottom > box.top - 2 && rect.top < box.bottom - 2 &&
+            rect.right > box.left - 2 && rect.left < box.right + 2,
+          h2: h2.textContent, firstP: p && p.textContent.slice(0, 12)
+        };
+      })()`, true).catch(() => null);
+      return landed && landed.ok ? { anchor, active, landed } : null;
+    }, 10000).catch(() => null);
+    check('TXT jumpToChapter lands on section#txt-h-1 separate h2.ch-heading and highlights TOC row 1',
+      !!txtJump, JSON.stringify(txtJump));
 
     // Real postMessage from book frame: correct origin/source/session accepted; wrong session ignored.
     const expectedSession = new URL(txtFrameUrl).searchParams.get('session');
@@ -354,7 +480,7 @@ async function main() {
     // ---- EPUB: embedded image from easyread-book cache assets and cover
     await mainEval(`window.App.openBook(${JSON.stringify(shelfBooks[1])})`);
     const epubWf = await waitFor('EPUB WebFrameMain ready', async () => {
-      const wf = bookFrameMain();
+      const wf = await bookFrameMain();
       if (!wf || !wf.url.startsWith(BOOK_ORIGIN + '/cache/')) return null;
       const ok = await wf.executeJavaScript(`!!(window.easyread && typeof window.easyread.getProgress === 'function' && window.easyread.kind !== 'pdf' && document.querySelector('#page img'))`, true).catch(() => false);
       return ok ? wf : null;
@@ -369,6 +495,15 @@ async function main() {
     }, 10000);
     check('EPUB embedded image loads from easyread-book:// self origin with naturalWidth',
       epubImg.w === 40 && epubImg.h === 30 && epubImg.src.startsWith(BOOK_ORIGIN + '/cache/'), JSON.stringify(epubImg));
+
+    await mainEval('window.Reader.jumpToChapter(1)');
+    const epubJump = await waitFor('EPUB chapter 2 anchor after jumpToChapter', async () => {
+      const anchor = await mainEval('window.Reader.currentAnchor()');
+      const active = await mainEval('window.Reader.activeChapterIndex()');
+      return anchor === 'epub-h-1' && active === 1 ? { anchor, active } : null;
+    }, 10000).catch(() => null);
+    check('EPUB jumpToChapter RPC lands on core chapter section anchor and highlights TOC',
+      !!(epubJump && epubJump.anchor === 'epub-h-1' && epubJump.active === 1), JSON.stringify(epubJump));
 
     const epubCoverInfo = await mainEval(`(async function(){
       var dataUrl = await window.easyread.coverFor({ path: ${JSON.stringify(epubPath)} });
@@ -389,7 +524,7 @@ async function main() {
       return p && p.pages === 2 ? p : null;
     }, 25000).catch((e) => ({ error: String(e.message || e) }));
     const pdfDom = await (async () => {
-      const wf = bookFrameMain();
+      const wf = await bookFrameMain();
       if (!wf) return { missing: true };
       return wf.executeJavaScript(`({
         origin: location.origin,
@@ -408,7 +543,7 @@ async function main() {
     // ---- CBZ comic: archive pages served on easyread-book and displayed
     await mainEval(`window.App.openBook(${JSON.stringify(shelfBooks[3])})`);
     const cbzImg = await waitFor('comic page image on easyread-book', async () => {
-      const wf = bookFrameMain();
+      const wf = await bookFrameMain();
       if (!wf) return null;
       const info = await wf.executeJavaScript(`(function(){
         var imgs = Array.from(document.querySelectorAll('img')).filter(function(i){ return i.complete && i.naturalWidth > 0; });
@@ -428,6 +563,89 @@ async function main() {
     check('shelf PDF cover renders on main origin and saves via IPC',
       typeof pdfCoverUrl === 'string' && pdfCoverUrl.startsWith('data:image/jpeg;base64,') && pdfCoverUrl.length > 1000 && savedCoverCount > 0,
       JSON.stringify({ len: pdfCoverUrl && pdfCoverUrl.length, savedCoverCount }));
+
+    // ---- FB2 and Markdown core chapter anchors through real cross-origin RPC
+    for (const [idx, selector, expectedAnchor, label] of [
+      [4, '#page .fb2-title[id]', 'fb2-h-1', 'FB2'],
+      [5, '#page h2[id]', 'md-h-1', 'Markdown'],
+    ]) {
+      await mainEval(`window.App.openBook(${JSON.stringify(shelfBooks[idx])})`);
+      await waitFor(label + ' reader ready', async () => {
+        const wf = await bookFrameMain();
+        if (!wf) return null;
+        const ok = await wf.executeJavaScript(
+          `!!(window.easyread && typeof window.easyread.goToAnchor === 'function' && document.querySelector(${JSON.stringify(selector)}))`,
+          true
+        ).catch(() => false);
+        return ok ? wf : null;
+      });
+      await mainEval('window.Reader.jumpToChapter(1)');
+      const jumped = await waitFor(label + ' chapter 2 anchor', async () => {
+        const anchor = await mainEval('window.Reader.currentAnchor()');
+        return anchor === expectedAnchor ? { anchor, active: await mainEval('window.Reader.activeChapterIndex()') } : null;
+      }, 10000).catch(() => null);
+      check(label + ' jumpToChapter lands on core anchor and highlights active TOC row',
+        jumped && jumped.anchor === expectedAnchor && jumped.active === 1, JSON.stringify(jumped));
+    }
+
+    // ---- Multi-level NCX EPUB: chapters exceed spine count, inner anchors are cK-ids
+    await mainEval(`window.App.openBook(${JSON.stringify(shelfBooks[6])})`);
+    const ncxWf = await waitFor('multi-level NCX EPUB reader ready', async () => {
+      const wf = await bookFrameMain();
+      if (!wf) return null;
+      const ok = await wf.executeJavaScript(
+        `!!(window.easyread && typeof window.easyread.goToAnchor === 'function' && document.getElementById('c0-sub1'))`,
+        true
+      ).catch(() => false);
+      return ok ? wf : null;
+    });
+    const ncxMeta = await mainEval(`(function(){
+      var meta = window.Reader.getMeta() || {};
+      var chapters = meta.chapters || [];
+      return { count: chapters.length, levels: chapters.map(function(c){ return c.level; }), anchors: chapters.map(function(c){ return c.anchor || c.anchorId || ''; }) };
+    })()`);
+    check('EPUB NCX chapters exceed spine count (4 vs 2) with 0-based multi-level levels and prefixed anchors',
+      ncxMeta.count === 4 && JSON.stringify(ncxMeta.levels) === '[0,1,2,0]' &&
+      ncxMeta.anchors[0] === 'epub-h-0' && ncxMeta.anchors[1] === 'c0-sec1' &&
+      ncxMeta.anchors[2] === 'c0-sub1' && ncxMeta.anchors[3] === 'c1-part',
+      JSON.stringify(ncxMeta));
+
+    const ncxDomChecks = await ncxWf.executeJavaScript(`(function(){
+      var ids = Array.prototype.map.call(document.querySelectorAll('#page [id]'), function(el){ return el.id; });
+      var hrefs = Array.prototype.map.call(document.querySelectorAll('#page a[href]'), function(a){ return a.getAttribute('href'); });
+      var rewriteLink = document.querySelector('#page a[href="#c1-part"]');
+      return {
+        uniqueIds: new Set(ids).size === ids.length && ids.length > 0,
+        allInternalFragmentHrefs: hrefs.length >= 1 && hrefs.every(function(h){ return h.indexOf('#') === 0 && h.indexOf('.xhtml') < 0; }),
+        crossFileLinkRewritten: !!rewriteLink
+      };
+    })()`, true);
+    check('EPUB merged ids are globally unique and cross-file hrefs are fragment-only (#cK-...)',
+      ncxDomChecks.uniqueIds && ncxDomChecks.allInternalFragmentHrefs && ncxDomChecks.crossFileLinkRewritten,
+      JSON.stringify(ncxDomChecks));
+
+    for (const [idx, innerId] of [[1, 'c0-sec1'], [2, 'c0-sub1'], [3, 'c1-part']]) {
+      await mainEval(`window.Reader.jumpToChapter(${idx})`);
+      const jumpedInner = await waitFor('NCX jumpToChapter(' + idx + ') to land on #' + innerId, async () => {
+        const anchor = await mainEval('window.Reader.currentAnchor()');
+        const active = await mainEval('window.Reader.activeChapterIndex()');
+        if (active !== idx) return null;
+        const landed = await ncxWf.executeJavaScript(`(function(){
+          var el = document.getElementById(${JSON.stringify(innerId)});
+          if (!el) return { ok: false };
+          var box = document.getElementById('stage').getBoundingClientRect();
+          var rect = el.getBoundingClientRect();
+          return {
+            ok: rect.bottom > box.top + 4 && rect.top < box.bottom - 4 &&
+              rect.right > box.left - 2 && rect.left < box.right + 2,
+            top: Math.round(rect.top), stageTop: Math.round(box.top), stageBottom: Math.round(box.bottom)
+          };
+        })()`, true).catch(() => null);
+        return landed && landed.ok ? { anchor, active, landed } : null;
+      }, 10000).catch(() => null);
+      check(`EPUB NCX jumpToChapter(${idx}) lands on #${innerId} in viewport and highlights TOC row ${idx}`,
+        !!(jumpedInner && jumpedInner.active === idx), JSON.stringify(jumpedInner));
+    }
 
     // ---- Navigation guards on real webContents events
     const extStart = externalOpened.length;
@@ -451,12 +669,17 @@ async function main() {
     // External links inside EPUB book frame open in external browser via session bridge
     // and never navigate the reader frame away.
     await mainEval(`window.App.openBook(${JSON.stringify(shelfBooks[1])})`);
-    const epubLinkWf = await waitFor('EPUB link frame', () => {
-      const wf = bookFrameMain();
-      return wf ? wf : null;
+    const epubLinkWf = await waitFor('EPUB link frame with external link loaded', async () => {
+      const wf = await bookFrameMain();
+      if (!wf) return null;
+      const ok = await wf.executeJavaScript(
+        `!!(window.easyread && window.easyread.kind === 'text' && document.querySelector('#page a[href="https://example.com/book"]'))`,
+        true
+      ).catch(() => false);
+      return ok ? wf : null;
     });
     const linkTargets = await epubLinkWf.executeJavaScript(`(function(){
-      var real = document.getElementById('external-link');
+      var real = document.querySelector('#page a[href="https://example.com/book"]');
       var made = document.createElement('a');
       made.id = 'made-ext-link';
       made.href = 'https://example.com/plain-anchor';
@@ -464,11 +687,12 @@ async function main() {
       (document.getElementById('page') || document.body).appendChild(made);
       return { real: real ? real.getAttribute('href') : null, target: real ? real.getAttribute('target') : null };
     })()`, true);
-    const bookUrlBeforeLink = bookFrameMain() ? bookFrameMain().url : '';
-    await epubLinkWf.executeJavaScript(`document.getElementById('external-link') && document.getElementById('external-link').click(); true`, true);
+    const wfBeforeLink = await bookFrameMain();
+    const bookUrlBeforeLink = wfBeforeLink ? wfBeforeLink.url : '';
+    await epubLinkWf.executeJavaScript(`var l = document.querySelector('#page a[href="https://example.com/book"]'); if (l) l.click(); true`, true);
     await epubLinkWf.executeJavaScript(`document.getElementById('made-ext-link').click(); true`, true);
     await sleep(600);
-    const wfAfterLink = bookFrameMain();
+    const wfAfterLink = await bookFrameMain();
     check('EPUB external link is target=_blank and click is intercepted via session bridge',
       linkTargets.real === 'https://example.com/book' && linkTargets.target === '_blank' &&
       externalOpened.includes('https://example.com/book') && externalOpened.includes('https://example.com/plain-anchor') &&

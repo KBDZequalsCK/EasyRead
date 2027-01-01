@@ -1,4 +1,4 @@
-import { JsonKind, JsonNode } from '../parser/ZenJson';
+import { JsonCodec, JsonKind, JsonNode } from '../parser/ZenJson';
 
 /**
  * Rules for the `tombstones` array of a snapshot (PROTOCOL.md §2.3 and §4.3).
@@ -72,14 +72,28 @@ export function isTombstoned(ids: Map<string, number>, objectID: string, entryUp
 }
 
 /**
+ * A stable key for a record, with object keys sorted, so that two records that
+ * carry the same content produce the same key.
+ */
+function canonicalKey(entry: JsonNode): string | null {
+  try {
+    return JsonCodec.canonical(entry);
+  } catch (error) {
+    return null;
+  }
+}
+
+/**
  * Union tombstone lists so a merge never drops a tombstone. File records are
  * deduplicated by objectID in first-seen order; non-file records are preserved
- * verbatim after them.
+ * verbatim after them, deduplicated by content so that merging the same list
+ * again does not multiply them.
  */
 export function mergeTombstones(lists: JsonNode[][]): JsonNode[] {
   const order: string[] = [];
   const chosen: Map<string, number> = new Map<string, number>();
   const passthrough: JsonNode[] = [];
+  const passthroughSeen: Map<string, boolean> = new Map<string, boolean>();
   for (let i = 0; i < lists.length; i++) {
     const list = lists[i];
     for (let j = 0; j < list.length; j++) {
@@ -88,7 +102,17 @@ export function mergeTombstones(lists: JsonNode[][]): JsonNode[] {
         continue;
       }
       if (entityName(entry) !== 'file') {
-        passthrough.push(entry);
+        const key = canonicalKey(entry);
+        if (key === null) {
+          // A record the canonical encoder cannot handle is kept as it is,
+          // because dropping it would lose another device's tombstone.
+          passthrough.push(entry);
+          continue;
+        }
+        if (passthroughSeen.get(key) === undefined) {
+          passthroughSeen.set(key, true);
+          passthrough.push(entry);
+        }
         continue;
       }
       const objectID = strField(entry, 'objectID', '').trim();

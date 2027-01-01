@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ReaderDocument } from '../entry/src/main/ets/service/ReaderDocument.ets';
-import { buildReaderCspMeta, generateScriptNonce } from '../entry/src/main/ets/service/ReaderHtmlSecurity.ts';
+import { buildReaderCspMeta, generateScriptNonce, scriptElement } from '../entry/src/main/ets/service/ReaderHtmlSecurity.ts';
+import {
+  buildReaderCspMeta as buildCoreReaderCspMeta,
+  buildReaderScriptTag,
+  generateReaderNonce,
+  harmonyReaderCsp,
+} from 'easyread_core';
 import { LibraryBook, ReaderSettings } from '../entry/src/main/ets/model/LibraryModels.ts';
 
 test('script nonces are random alphanumeric strings of at least 16 characters', () => {
@@ -12,6 +18,20 @@ test('script nonces are random alphanumeric strings of at least 16 characters', 
   assert.notEqual(a, b);
   assert.equal(generateScriptNonce(4).length, 16);
   assert.ok(buildReaderCspMeta(a).includes(`script-src 'nonce-${a}'`));
+});
+
+test('ReaderHtmlSecurity forwards to core document shell primitives', () => {
+  let seed = 0;
+  const randomFn = () => {
+    seed = (seed + 0.137) % 1;
+    return seed;
+  };
+  const forwardedNonce = generateScriptNonce(20, randomFn);
+  seed = 0;
+  assert.equal(forwardedNonce, generateReaderNonce(20, randomFn));
+  assert.equal(buildReaderCspMeta('abc123'), buildCoreReaderCspMeta(harmonyReaderCsp('abc123')));
+  assert.equal(scriptElement('abc123', 'window.x=1;'), buildReaderScriptTag('abc123', 'window.x=1;'));
+  assert.equal(scriptElement('abc123', 'window.x=1;'), '<script nonce="abc123">window.x=1;</script>');
 });
 
 test('reader HTML has CSP meta, nonced scripts only, escaped config payloads and local assets', () => {
@@ -33,7 +53,7 @@ test('reader HTML has CSP meta, nonced scripts only, escaped config payloads and
     book.locatorText,
   );
 
-  assert.equal(ReaderDocument.CACHE_VERSION, 'r11');
+  assert.equal(ReaderDocument.CACHE_VERSION, 'r14');
   const cspMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)"\/>/);
   assert.ok(cspMatch, 'CSP meta present');
   const policy = cspMatch[1];
@@ -45,7 +65,7 @@ test('reader HTML has CSP meta, nonced scripts only, escaped config payloads and
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
     "style-src 'unsafe-inline'",
-    'img-src file: data: blob:',
+    'img-src file: data: blob: https:',
     'font-src file: data:',
     'media-src file:',
     "connect-src 'none'",
@@ -57,6 +77,20 @@ test('reader HTML has CSP meta, nonced scripts only, escaped config payloads and
   ]) {
     assert.ok(policy.includes(directive), `CSP includes ${directive}`);
   }
+
+  const directives = new Map(policy.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+    const space = part.indexOf(' ');
+    return [part.slice(0, space), part.slice(space + 1).trim()];
+  }));
+  assert.deepEqual((directives.get('img-src') || '').split(' '), ['file:', 'data:', 'blob:', 'https:']);
+  assert.ok(directives.get('img-src').includes('https:'), 'img-src allows https: images');
+  assert.equal(directives.get('connect-src'), "'none'", 'connect-src stays locked to none with https: images');
+  assert.equal(directives.get('script-src'), `'nonce-${nonce}'`, 'script-src allows only the per-document nonce');
+
+  const wrapperPolicy = buildReaderCspMeta('wrapperNonce123');
+  assert.ok(wrapperPolicy.includes('img-src file: data: blob: https:;'));
+  assert.ok(wrapperPolicy.includes("connect-src 'none';"));
+  assert.ok(wrapperPolicy.includes("script-src 'nonce-wrapperNonce123';"));
 
   const openingScripts = html.match(/<script\b[^>]*>/g) || [];
   const closingScripts = html.match(/<\/script>/g) || [];

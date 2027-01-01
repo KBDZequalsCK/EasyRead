@@ -2,11 +2,12 @@
 //
 // The rule for which cloud files may be deleted when a book is removed is
 // defined once, in packages/spec/fixtures/deletion-semantics.json, and every
-// platform implements it. This suite checks the macOS implementation against
-// those vectors.
+// platform implements it. This suite checks the test-only Swift reference
+// (tests/support/DeletionRule.swift) against those vectors; production
+// deletion runs in core via JSC.
 //
 // Build and run:
-//   swiftc -O tests/deletion-vectors-test.swift Sources/EasyRead/DeletionRule.swift \
+//   swiftc -O tests/deletion-vectors-test.swift tests/support/DeletionRule.swift \
 //     -o /tmp/deletion-vectors-test
 //   /tmp/deletion-vectors-test <fixtures-dir>
 
@@ -51,6 +52,40 @@ struct DeletionVectorsTest {
         let plan = DeletionRule.resolveDeletions(in: files, deleteObjectID: objectID)
         check("\(description) (deleted)", plan.deletedPaths, expect["deletedPaths"] as! [String])
         check("\(description) (kept)", plan.keptPaths, expect["keptPaths"] as! [String])
+    }
+
+    for vector in parsed["orphanCases"] as? [[String: Any]] ?? [] {
+      let description = vector["description"] as! String
+      let files = vector["files"] as! [[String: Any]]
+      let expect = vector["expect"] as! [String]
+      check(description, DeletionRule.orphanBlobPaths(in: files), expect)
+    }
+
+    for vector in parsed["agedOrphanCases"] as? [[String: Any]] ?? [] {
+      let description = vector["description"] as! String
+      let entries = vector["entries"] as? [[String: Any]] ?? []
+      let files = vector["files"] as! [[String: Any]]
+      let expect = vector["expect"] as! [String]
+      let nowMs = (vector["nowMs"] as? NSNumber)?.doubleValue ?? 0
+      let minAgeMs = (vector["minAgeMs"] as? NSNumber)?.doubleValue ?? 0
+      check(description, DeletionRule.staleUnreferencedObjectPaths(
+        entries: entries, files: files, nowMs: nowMs, minAgeMs: minAgeMs
+      ), expect)
+    }
+
+    // The root manifest's book index protects the blobs it still lists.
+    for vector in parsed["agedOrphanManifestCases"] as? [[String: Any]] ?? [] {
+      let description = vector["description"] as! String
+      let entries = vector["entries"] as? [[String: Any]] ?? []
+      let files = vector["files"] as? [[String: Any]] ?? []
+      let remotePaths = vector["manifestRemotePaths"] as? [String] ?? []
+      let expect = vector["expect"] as! [String]
+      let nowMs = (vector["nowMs"] as? NSNumber)?.doubleValue ?? 0
+      let minAgeMs = (vector["minAgeMs"] as? NSNumber)?.doubleValue ?? 0
+      check(description, DeletionRule.staleUnreferencedObjectPaths(
+        entries: entries, files: files, nowMs: nowMs, minAgeMs: minAgeMs,
+        manifestRemotePaths: remotePaths
+      ), expect)
     }
 
     print("deletion vectors: \(checks) checks, \(failures) failed")

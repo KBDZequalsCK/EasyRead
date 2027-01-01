@@ -1,11 +1,17 @@
 import { LibraryBook, ReaderSettings } from '../model/LibraryModels';
-import { JsonCodec, JsonNode } from 'easyread_core';
+import {
+  JsonNode,
+  ReaderHtmlShellOptions,
+  encodeReaderConfigScriptJson,
+  generateReaderNonce,
+  harmonyReaderCsp,
+  wrapReaderHtml
+} from 'easyread_core';
 import { READER_SCRIPT } from '../reader/ReaderScript';
-import { buildReaderCspMeta, generateScriptNonce, scriptElement } from './ReaderHtmlSecurity';
 
 export class ReaderDocument {
   /** Bumped whenever the cached HTML layout or reader script changes. */
-  static readonly CACHE_VERSION: string = 'r11';
+  static readonly CACHE_VERSION: string = 'r14';
 
   static configJson(book: LibraryBook, settings: ReaderSettings,
     windowBase: number = 0, windowSpan: number = 1,
@@ -27,34 +33,27 @@ export class ReaderDocument {
     // The config is embedded in a <script> element, so a book title or
     // locator snippet containing "</script>" must not be able to close it.
     // \u003c is valid both in JSON and in a JavaScript string literal.
-    return JsonCodec.stringify(config, false, false, false).split('<').join('\\u003c');
+    return encodeReaderConfigScriptJson(config);
   }
 
   static build(book: LibraryBook, bodyHtml: string, publisherCss: string,
     settings: ReaderSettings, windowBase: number = 0, windowSpan: number = 1,
     targetProgress: number = -1, targetLocator: string = ''): string {
-    const configJson = ReaderDocument.configJson(book, settings, windowBase, windowSpan,
-      targetProgress, targetLocator);
-
-    const safePublisherCss = publisherCss.split('</style').join('<\\/style');
-    const nonce = generateScriptNonce();
-    return '<!DOCTYPE html>\n<html lang="zh" data-theme="' + settings.theme + '">\n<head>\n' +
-      '<meta charset="utf-8"/>\n' +
-      buildReaderCspMeta(nonce) + '\n' +
-      '<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>\n' +
-      '<title>' + ReaderDocument.escapeTitle(book.title) + '</title>\n' +
-      '<style>\n' + ReaderDocument.baseCss() + '\n' + safePublisherCss + '\n' +
-      ReaderDocument.structureCss() + '\n</style>\n' +
-      '</head>\n<body>\n' +
-      '<div id="er-frame"><div id="er-viewport"><div id="er-paged" class="er-content">' +
-      bodyHtml + '</div></div></div>\n' +
-      scriptElement(nonce, 'window.__EASYREAD__ = ' + configJson + ';') + '\n' +
-      scriptElement(nonce, READER_SCRIPT) + '\n' +
-      '</body>\n</html>';
-  }
-
-  private static escapeTitle(value: string): string {
-    return value.split('&').join('&amp;').split('<').join('&lt;').split('>').join('&gt;');
+    const nonce = generateReaderNonce();
+    const options: ReaderHtmlShellOptions = {
+      title: book.title,
+      theme: settings.theme,
+      cssText: ReaderDocument.baseCss() + '\n' + publisherCss + '\n' + ReaderDocument.structureCss(),
+      bodyInnerHtml: bodyHtml,
+      configJson: ReaderDocument.configJson(book, settings, windowBase, windowSpan,
+        targetProgress, targetLocator),
+      scripts: [READER_SCRIPT],
+      nonce: nonce,
+      cspPolicy: harmonyReaderCsp(nonce),
+      // Keep Harmony's legacy lowercase-only `</style` escaping byte-for-byte.
+      cssCaseInsensitiveEscape: false
+    };
+    return wrapReaderHtml(options);
   }
 
   private static structureCss(): string {

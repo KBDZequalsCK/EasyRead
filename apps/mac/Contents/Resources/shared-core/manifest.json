@@ -1,0 +1,22 @@
+{
+  "generatedBy": "apps/mac/tools/build-core-bundle.mjs",
+  "coreEntry": "packages/core/Index.ts",
+  "coreEntrySha256": "c3f0ddd836765b0be133ff8499dff96612888d6a5a2685f68e43cd993ae5667b",
+  "coreSourceSha256": "29fc8e87195b3922e5a53b053ab83b7893b85ee6442b05155e33093438d09f02",
+  "globalName": "EasyReadCore",
+  "target": "es2017",
+  "files": {
+    "bridge.js": {
+      "bytes": 35663,
+      "sha256": "9c736dc0fb2097497da64cee784e364748428c0bcbfc664d675ee2a852f19518"
+    },
+    "core.js": {
+      "bytes": 703040,
+      "sha256": "b29a6b66b00f28706be23a4ff71f35eabb99d5533828d5bf911ed7019deeb89a"
+    },
+    "polyfills.js": {
+      "bytes": 11686,
+      "sha256": "71d9daf0ac66bbdfdddad415293fa459565ef78a3e7e5cab2addd825e9cf1bf1"
+    }
+  }
+}

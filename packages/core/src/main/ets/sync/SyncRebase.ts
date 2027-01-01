@@ -36,6 +36,28 @@ function canonicalOf(entry: JsonNode): string {
   return JsonCodec.canonical(entry);
 }
 
+/**
+ * The canonical signature of an entry, remembered per entry object.
+ *
+ * A publish rebases the same entries several times (once per publish attempt,
+ * and once more per comparison inside a rebase), and every canonicalization
+ * serializes the whole entry. The cache is keyed by the entry object, so it
+ * stays correct as long as the entries are not modified while it is alive.
+ */
+export class CanonicalSignatureCache {
+  private signatures: Map<JsonNode, string> = new Map<JsonNode, string>();
+
+  of(entry: JsonNode): string {
+    const known = this.signatures.get(entry);
+    if (known !== undefined) {
+      return known;
+    }
+    const signature = canonicalOf(entry);
+    this.signatures.set(entry, signature);
+    return signature;
+  }
+}
+
 /** Stable identity key aligning one entry across base, desired and latest lists. */
 export function entryIdentityKey(entry: JsonNode): string {
   if (entry === null || entry.kind !== JsonKind.OBJECT) {
@@ -66,6 +88,11 @@ class KeyedEntries {
   byKey: Map<string, JsonNode> = new Map<string, JsonNode>();
   canonByKey: Map<string, string> = new Map<string, string>();
   keyless: JsonNode[] = [];
+  private signatures: CanonicalSignatureCache;
+
+  constructor(signatures: CanonicalSignatureCache) {
+    this.signatures = signatures;
+  }
 
   add(entry: JsonNode): void {
     if (entry === null || entry.kind !== JsonKind.OBJECT) {
@@ -80,7 +107,7 @@ class KeyedEntries {
     if (existing === undefined) {
       this.keys.push(key);
       this.byKey.set(key, entry);
-      this.canonByKey.set(key, canonicalOf(entry));
+      this.canonByKey.set(key, this.signatures.of(entry));
       return;
     }
     // Duplicate objectIDs inside one list: keep the newer, live-leaning record.
@@ -89,7 +116,7 @@ class KeyedEntries {
     if ((existingRemoved && !candidateRemoved) ||
       (existingRemoved === candidateRemoved && entryUpdatedAt(entry) >= entryUpdatedAt(existing))) {
       this.byKey.set(key, entry);
-      this.canonByKey.set(key, canonicalOf(entry));
+      this.canonByKey.set(key, this.signatures.of(entry));
     }
   }
 
@@ -125,28 +152,12 @@ export function snapshotTombstoneList(root: JsonNode | null): JsonNode[] {
 
 /**
  * Unions tombstone lists with mergeTombstones rules. Identical non-file records
- * (which mergeTombstones passes through verbatim) are deduplicated so rebasing
- * [base, local, remote] on every attempt does not multiply them.
+ * are deduplicated by content inside mergeTombstones, so rebasing [base, local,
+ * remote] on every attempt does not multiply them.
  */
 export function mergeSnapshotTombstones(baseList: JsonNode[], localList: JsonNode[],
   remoteList: JsonNode[]): JsonNode[] {
-  const merged = mergeTombstones([baseList, localList, remoteList]);
-  const seenPassthrough: Map<string, boolean> = new Map<string, boolean>();
-  const result: JsonNode[] = [];
-  for (let i = 0; i < merged.length; i++) {
-    const entry = merged[i];
-    const entity = SyncRules.str(entry, 'entity', 'file').trim().toLowerCase();
-    if (entity === 'file') {
-      result.push(entry);
-      continue;
-    }
-    const signature = canonicalOf(entry);
-    if (seenPassthrough.get(signature) === undefined) {
-      seenPassthrough.set(signature, true);
-      result.push(entry);
-    }
-  }
-  return result;
+  return mergeTombstones([baseList, localList, remoteList]);
 }
 
 function isTombstonedLive(entry: JsonNode, tombstoneIds: Map<string, number> | null): boolean {
@@ -167,10 +178,12 @@ function isTombstonedLive(entry: JsonNode, tombstoneIds: Map<string, number> | n
  *   `isRemove` and `tombstones`.
  */
 export function rebaseFiles(baseFiles: JsonNode[], desiredFiles: JsonNode[], latestFiles: JsonNode[],
-  tombstoneIds: Map<string, number> | null = null): JsonNode[] {
-  const base = new KeyedEntries();
-  const desired = new KeyedEntries();
-  const latest = new KeyedEntries();
+  tombstoneIds: Map<string, number> | null = null,
+  canonicalCache: CanonicalSignatureCache | null = null): JsonNode[] {
+  const canonical = canonicalCache !== null ? canonicalCache : new CanonicalSignatureCache();
+  const base = new KeyedEntries(canonical);
+  const desired = new KeyedEntries(canonical);
+  const latest = new KeyedEntries(canonical);
   for (let i = 0; i < baseFiles.length; i++) {
     base.add(baseFiles[i]);
   }
@@ -206,7 +219,7 @@ export function rebaseFiles(baseFiles: JsonNode[], desiredFiles: JsonNode[], lat
       isTombstoned(tombstoneIds, objectIdOf(node), entryUpdatedAt(node))) {
       return;
     }
-    const signature = canonicalOf(node);
+    const signature = canonical.of(node);
     if (seenCanonical.get(signature) !== undefined) {
       return;
     }
@@ -233,8 +246,8 @@ export function rebaseFiles(baseFiles: JsonNode[], desiredFiles: JsonNode[], lat
       } else {
         const wantedDead = isTombstonedLive(wanted, tombstoneIds);
         const currentDead = isTombstonedLive(current, tombstoneIds);
-        const localChanged = before === null || base.canonical(key) !== canonicalOf(wanted);
-        const remoteChanged = before === null || base.canonical(key) !== canonicalOf(current);
+        const localChanged = before === null || base.canonical(key) !== canonical.of(wanted);
+        const remoteChanged = before === null || base.canonical(key) !== canonical.of(current);
         if (wantedDead && !currentDead) {
           chosen = current;
         } else if (!localChanged) {
@@ -253,7 +266,7 @@ export function rebaseFiles(baseFiles: JsonNode[], desiredFiles: JsonNode[], lat
       } else if (before === null) {
         // Brand-new local upload that the remote has not seen yet.
         chosen = wanted;
-      } else if (base.canonical(key) !== canonicalOf(wanted)) {
+      } else if (base.canonical(key) !== canonical.of(wanted)) {
         chosen = wanted;
       } else {
         // Unchanged locally and already absent from remote `files`.
@@ -293,7 +306,7 @@ export function rebaseFiles(baseFiles: JsonNode[], desiredFiles: JsonNode[], lat
         isTombstoned(tombstoneIds, objectIdOf(entry), entryUpdatedAt(entry))) {
         continue;
       }
-      const signature = canonicalOf(entry);
+      const signature = canonical.of(entry);
       if (seenCanonical.get(signature) === undefined) {
         seenCanonical.set(signature, true);
         merged.push(entry.copy());

@@ -1,6 +1,14 @@
 import { LibraryBook } from '../model/LibraryModels';
 import { AppPaths } from './AppPaths';
 import { FileService } from './FileService';
+import {
+  backupLibraryFileName,
+  brokenLibraryFileName,
+  chooseLibraryRecovery,
+  corruptLibraryFileName,
+  isValidLibraryJson,
+  shouldPreserveCorruptInBak
+} from './LibraryRecovery';
 export { BookFormats } from 'easyread_core';
 
 export class LibraryStore {
@@ -8,7 +16,18 @@ export class LibraryStore {
   books: LibraryBook[] = [];
   lastOpenedId: string = '';
   activeSource: string = 'local';
+  /** Non-empty when the shelf file was damaged and had to be recovered. */
+  loadWarning: string = '';
+  /** Message of the last failed write; empty when the shelf is on disk. */
+  lastSaveError: string = '';
+  /** Called when a write failed so the UI can tell the user. */
+  static onSaveError: ((message: string) => void) | null = null;
   private loaded: boolean = false;
+  /**
+   * Blocks automatic writes after a damaged load until the user really
+   * changed the shelf, so an empty shelf can never overwrite the file.
+   */
+  private saveBlocked: boolean = false;
   private saveTimer: number = -1;
   private progressTimer: number = -1;
 
@@ -23,36 +42,95 @@ export class LibraryStore {
     this.books = [];
     this.lastOpenedId = '';
     this.activeSource = 'local';
-    this.loaded = true;
-    if (!FileService.exists(AppPaths.libraryFile())) {
-      return;
+    this.loadWarning = '';
+    this.lastSaveError = '';
+    this.saveBlocked = false;
+    if (this.saveTimer >= 0) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = -1;
     }
-    let raw = '';
-    try {
-      raw = FileService.readText(AppPaths.libraryFile());
-      const root = JSON.parse(raw) || {};
-      if (typeof root.lastOpenedId === 'string') {
-        this.lastOpenedId = root.lastOpenedId;
+    if (this.progressTimer >= 0) {
+      window.clearTimeout(this.progressTimer);
+      this.progressTimer = -1;
+    }
+
+    const path = AppPaths.libraryFile();
+    const backupPath = backupLibraryFileName(path);
+    let primaryRaw: string | null = null;
+    if (FileService.exists(path)) {
+      try {
+        primaryRaw = FileService.readText(path);
+      } catch (error) {
+        primaryRaw = null;
       }
-      if (typeof root.activeSource === 'string' && root.activeSource.length > 0) {
-        this.activeSource = root.activeSource;
+    }
+    let backupRaw: string | null = null;
+    if (FileService.exists(backupPath)) {
+      try {
+        backupRaw = FileService.readText(backupPath);
+      } catch (error) {
+        backupRaw = null;
       }
-      const list = root.books;
-      if (!Array.isArray(list)) {
-        return;
-      }
-      for (let i = 0; i < list.length; i++) {
-        const book = LibraryStore.bookFromJson(list[i]);
-        if (book !== null) {
-          this.books.push(book);
+    }
+
+    const plan = chooseLibraryRecovery(primaryRaw, backupRaw);
+    if (plan.preserveCorruptPrimary && primaryRaw !== null) {
+      this.preserveDamagedFile(path, primaryRaw, backupRaw);
+      this.saveBlocked = true;
+    }
+    this.loadWarning = plan.warning;
+
+    if (plan.raw.length > 0) {
+      try {
+        this.applyJson(plan.raw);
+      } catch (error) {
+        this.books = [];
+        this.saveBlocked = true;
+        if (this.loadWarning.length === 0) {
+          this.loadWarning = '书库文件损坏，已保留备份';
         }
+      }
+    }
+    this.loaded = true;
+  }
+
+  /**
+   * Keeps a damaged shelf file around before anything else touches it, so the
+   * original bytes survive even when the app writes a new shelf later.
+   */
+  private preserveDamagedFile(path: string, raw: string, backupRaw: string | null): void {
+    try {
+      FileService.writeTextAtomic(corruptLibraryFileName(path, Date.now()), raw);
+      FileService.writeTextAtomic(brokenLibraryFileName(path), raw);
+    } catch (error) {
+      // Not being able to keep the forensic copy must not stop the recovery.
+    }
+    try {
+      // A broken backup may be replaced by the damaged primary, but a
+      // known-good backup is never overwritten by a broken file.
+      if (shouldPreserveCorruptInBak(backupRaw)) {
+        FileService.writeTextAtomic(backupLibraryFileName(path), raw);
       }
     } catch (error) {
-      try {
-        if (raw.length > 0) {
-          FileService.writeText(AppPaths.libraryFile() + '.broken', raw);
-        }
-      } catch (inner) {
+    }
+  }
+
+  private applyJson(raw: string): void {
+    const root = JSON.parse(raw);
+    if (!root || typeof root !== 'object' || !Array.isArray(root.books)) {
+      throw new Error('书库 JSON 缺少 books 数组');
+    }
+    if (typeof root.lastOpenedId === 'string') {
+      this.lastOpenedId = root.lastOpenedId;
+    }
+    if (typeof root.activeSource === 'string' && root.activeSource.length > 0) {
+      this.activeSource = root.activeSource;
+    }
+    const list = root.books;
+    for (let i = 0; i < list.length; i++) {
+      const book = LibraryStore.bookFromJson(list[i]);
+      if (book !== null) {
+        this.books.push(book);
       }
     }
   }
@@ -141,14 +219,58 @@ export class LibraryStore {
   }
 
   saveNow(): void {
-    if (!this.loaded) {
+    if (!this.loaded || this.saveBlocked) {
       return;
     }
-    FileService.writeTextAtomic(AppPaths.libraryFile(), this.toJson());
+    const path = AppPaths.libraryFile();
+    const backupPath = backupLibraryFileName(path);
+    try {
+      if (FileService.exists(path)) {
+        // Only roll a valid primary into the backup so a broken file never
+        // replaces a known-good backup.
+        const previous = FileService.readText(path);
+        if (isValidLibraryJson(previous)) {
+          FileService.writeTextAtomic(backupPath, previous);
+        }
+      }
+    } catch (error) {
+      // A missing backup only costs one recovery round.
+    }
+    if (!FileService.writeTextAtomic(path, this.toJson())) {
+      this.lastSaveError = '书库写入失败：' + path;
+      this.reportSaveError(this.lastSaveError);
+      return;
+    }
+    this.lastSaveError = '';
+    this.loadWarning = '';
+  }
+
+  private reportSaveError(message: string): void {
+    const handler = LibraryStore.onSaveError;
+    if (handler === null) {
+      return;
+    }
+    try {
+      handler(message);
+    } catch (error) {
+    }
+  }
+
+  /**
+   * A real user change unlocks the writes again: the shelf the user sees is
+   * now authoritative, so it may replace the damaged file.
+   */
+  private allowUserSave(): void {
+    this.saveBlocked = false;
+  }
+
+  /** Whether automatic writes are blocked after a damaged load. */
+  get writesBlocked(): boolean {
+    return this.saveBlocked;
   }
 
   scheduleSave(): void {
-    if (!this.loaded) {
+    if (!this.loaded || this.saveBlocked) {
       return;
     }
     // A full shelf write includes the latest progress too, so cancel any
@@ -171,7 +293,7 @@ export class LibraryStore {
    * changes still use scheduleSave(), and flush() writes immediately once.
    */
   scheduleProgressSave(): void {
-    if (!this.loaded) {
+    if (!this.loaded || this.saveBlocked) {
       return;
     }
     if (this.saveTimer >= 0) {
@@ -217,6 +339,7 @@ export class LibraryStore {
   }
 
   add(book: LibraryBook): void {
+    this.allowUserSave();
     for (let i = 0; i < this.books.length; i++) {
       if (this.books[i].path === book.path) {
         this.books[i] = book;
@@ -229,6 +352,7 @@ export class LibraryStore {
   }
 
   remove(id: string): void {
+    this.allowUserSave();
     const next: LibraryBook[] = [];
     for (let i = 0; i < this.books.length; i++) {
       if (this.books[i].id !== id) {
@@ -267,6 +391,7 @@ export class LibraryStore {
     }
     book.progressUpdatedAt = Date.now();
     if (settled) {
+      this.allowUserSave();
       this.scheduleProgressSave();
     }
   }
@@ -277,6 +402,7 @@ export class LibraryStore {
     if (book === null) {
       return;
     }
+    this.allowUserSave();
     book.progress = progress;
     book.textProgress = textProgress;
     book.locatorText = locatorText;

@@ -81,6 +81,7 @@ export interface ComicPageResult {
 
 interface NativeApi {
   version(token: string): string;
+  debugFlag(token: string): boolean;
   paths(token: string): string;
   readText(token: string, path: string): string;
   readBase64(token: string, path: string): string;
@@ -213,9 +214,39 @@ function emit(event: string, payload: unknown): void {
     try {
       list[i](payload);
     } catch (error) {
-      console.error(error);
+      logError('原生事件处理失败', error);
     }
   }
+}
+
+let debugBuild: boolean | null = null;
+
+/** Whether the app runs as a debug build. */
+export function isDebugBuild(): boolean {
+  if (debugBuild !== null) {
+    return debugBuild;
+  }
+  try {
+    debugBuild = api().debugFlag(bridgeToken()) === true;
+  } catch (error) {
+    // The bridge is not ready yet; try again later.
+    return false;
+  }
+  return debugBuild;
+}
+
+/**
+ * Writes a diagnostic line.
+ *
+ * The release build must not print payloads that may hold personal data, so
+ * only a short marker is written there; the debug build gets the details.
+ */
+export function logError(message: string, error?: unknown): void {
+  if (isDebugBuild()) {
+    console.error('[EasyRead] ' + message, error);
+    return;
+  }
+  console.error('[EasyRead] ' + message);
 }
 
 interface HttpWaiter {

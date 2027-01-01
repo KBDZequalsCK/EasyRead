@@ -6,8 +6,8 @@ import { ZipArchive } from './ZipReader';
 
 /**
  * DOCX 阅读器移植自 Mac 版 DOCXRenderer.swift。
- * DOCX 是包含 WordprocessingML 的 ZIP：这里只保留段落、行内强调、标题、
- * 表格文字与内嵌图片，忽略页面布局、页眉页脚和域代码。
+ * DOCX 是包含 WordprocessingML 的 ZIP：这里保留段落、行内强调、标题、
+ * 表格网格（table/tr/td、gridSpan、vMerge）与内嵌图片，忽略页面布局、页眉页脚和域代码。
  * XML 使用手写的轻量标签扫描器，避免依赖 DOM。
  */
 
@@ -211,6 +211,32 @@ class DocxStyleInfo {
   level: number = 0;
 }
 
+class DocxTableCell {
+  html: string = '';
+  lines: string[] = [];
+  colspan: number = 1;
+  rowspan: number = 1;
+  /** '' | 'restart' | 'continue'（来自 w:vMerge）。 */
+  vMerge: string = '';
+  gridCol: number = 0;
+  lastMergeRow: number = 0;
+}
+
+class DocxTableRow {
+  /** 最终输出的 td（vMerge 继续格已并入起始格，不在此重复出现）。 */
+  cells: DocxTableCell[] = [];
+  /** 本行 w:tc 在源网格里占用的总列数（含 vMerge 继续格与 gridSpan 列）。 */
+  sourceGridCols: number = 0;
+}
+
+class DocxTable {
+  rows: DocxTableRow[] = [];
+  currentRow: DocxTableRow | null = null;
+  currentCell: DocxTableCell | null = null;
+  /** 仍处于纵向合并跨度内的网格列 -> 起始单元格。 */
+  activeMerges: Map<number, DocxTableCell> = new Map<number, DocxTableCell>();
+}
+
 /** 读取 word/_rels/document.xml.rels 中的关系 Id -> Target。 */
 function parseRelationships(xml: string): Map<string, string> {
   const result = new Map<string, string>();
@@ -333,7 +359,13 @@ class DocxDocumentParser {
   private styles: Map<string, DocxStyleInfo>;
   private book: RenderedBook;
 
-  private body: string = '';
+  /** 当前章节片段的 HTML。 */
+  private fragment: string[] = [];
+  /** 逐段消毒后的结果。 */
+  private sanitized: string[] = [];
+  /** 未消毒的片段（仅测试对照时保留）。 */
+  private rawFragments: string[] = [];
+  private keepFragments: boolean = false;
   private chapterTexts: string[] = [];
   private chapterLines: string[] = [];
   private chapterProgress: number[] = [];
@@ -349,6 +381,8 @@ class DocxDocumentParser {
   private paragraphImageRels: string[] = [];
 
   private inPPr: boolean = false;
+  private inTcPr: boolean = false;
+  private tableStack: DocxTable[] = [];
   private inRPr: boolean = false;
   private inText: boolean = false;
   private inDrawing: boolean = false;
@@ -361,11 +395,18 @@ class DocxDocumentParser {
   private runStrike: boolean = false;
 
   constructor(zip: ZipArchive, relationships: Map<string, string>,
-    styles: Map<string, DocxStyleInfo>, book: RenderedBook) {
+    styles: Map<string, DocxStyleInfo>, book: RenderedBook,
+    keepFragments: boolean = false) {
     this.zip = zip;
     this.relationships = relationships;
     this.styles = styles;
     this.book = book;
+    this.keepFragments = keepFragments;
+  }
+
+  /** 未消毒的片段（仅测试对照用）。 */
+  fragments(): string[] {
+    return this.rawFragments.slice();
   }
 
   parse(source: string): void {
@@ -418,9 +459,62 @@ class DocxDocumentParser {
         }
         return;
       case 'tbl':
+        if (tag.closing) {
+          this.closeTable();
+        } else if (!tag.selfClosing) {
+          if (this.inParagraph) {
+            this.finishParagraph();
+            this.inParagraph = false;
+          }
+          this.tableStack.push(new DocxTable());
+        }
+        return;
       case 'tr':
+        if (tag.closing) {
+          this.closeTableRow();
+        } else {
+          this.startTableRow();
+          if (tag.selfClosing) {
+            this.closeTableRow();
+          }
+        }
+        return;
       case 'tc':
-        // 表格内仍是普通段落，直接按文档顺序输出即可
+        if (tag.closing) {
+          this.closeTableCell();
+        } else {
+          this.startTableCell();
+          if (tag.selfClosing) {
+            this.closeTableCell();
+          }
+        }
+        return;
+      case 'tcpr':
+        this.inTcPr = !tag.closing && !tag.selfClosing;
+        return;
+      case 'gridspan':
+        if (!tag.closing && this.inTcPr) {
+          const cell = this.currentCell();
+          const span = parseInt(tag.attr('val'), 10);
+          if (cell !== null && !isNaN(span) && span > 0) {
+            cell.colspan = Math.min(span, 1000);
+          }
+        }
+        return;
+      case 'vmerge':
+        if (!tag.closing && this.inTcPr) {
+          const cell = this.currentCell();
+          if (cell !== null) {
+            const val = tag.attr('val').toLowerCase();
+            if (val === 'restart') {
+              cell.vMerge = 'restart';
+            } else if (val === '' || val === 'continue') {
+              cell.vMerge = 'continue';
+            } else {
+              cell.vMerge = '';
+            }
+          }
+        }
         return;
       case 'r':
         if (!tag.closing) {
@@ -589,6 +683,171 @@ class DocxDocumentParser {
       '" style="' + style + '">';
   }
 
+  private currentCell(): DocxTableCell | null {
+    if (this.tableStack.length === 0) {
+      return null;
+    }
+    return this.tableStack[this.tableStack.length - 1].currentCell;
+  }
+
+  private startTableRow(): void {
+    if (this.tableStack.length === 0) {
+      return;
+    }
+    const table = this.tableStack[this.tableStack.length - 1];
+    if (table.currentCell !== null) {
+      this.closeTableCell();
+    }
+    if (table.currentRow !== null) {
+      this.closeTableRow();
+    }
+    const row = new DocxTableRow();
+    table.rows.push(row);
+    table.currentRow = row;
+  }
+
+  private closeTableRow(): void {
+    if (this.tableStack.length === 0) {
+      return;
+    }
+    const table = this.tableStack[this.tableStack.length - 1];
+    if (table.currentCell !== null) {
+      this.closeTableCell();
+    }
+    table.currentRow = null;
+  }
+
+  private startTableCell(): void {
+    if (this.tableStack.length === 0) {
+      return;
+    }
+    const table = this.tableStack[this.tableStack.length - 1];
+    if (table.currentCell !== null) {
+      this.closeTableCell();
+    }
+    if (table.currentRow === null) {
+      this.startTableRow();
+    }
+    const row = table.currentRow;
+    if (row === null) {
+      return;
+    }
+    const cell = new DocxTableCell();
+    cell.gridCol = row.sourceGridCols;
+    table.currentCell = cell;
+  }
+
+  private closeTableCell(): void {
+    if (this.tableStack.length === 0) {
+      return;
+    }
+    const table = this.tableStack[this.tableStack.length - 1];
+    const cell = table.currentCell;
+    if (cell === null) {
+      return;
+    }
+    table.currentCell = null;
+    this.inTcPr = false;
+    if (cell.colspan < 1) {
+      cell.colspan = 1;
+    }
+    if (table.currentRow === null) {
+      const created = new DocxTableRow();
+      table.rows.push(created);
+      table.currentRow = created;
+    }
+    const row = table.currentRow;
+    if (row === null) {
+      return;
+    }
+    row.sourceGridCols += cell.colspan;
+    const rowIndex = table.rows.length - 1;
+    const endCol = cell.gridCol + cell.colspan;
+
+    if (cell.vMerge === 'continue') {
+      const origin = table.activeMerges.get(cell.gridCol);
+      if (origin !== undefined) {
+        origin.html += cell.html;
+        for (let i = 0; i < cell.lines.length; i++) {
+          origin.lines.push(cell.lines[i]);
+        }
+        if (origin.lastMergeRow !== rowIndex) {
+          origin.rowspan += 1;
+          origin.lastMergeRow = rowIndex;
+        }
+        for (let c = cell.gridCol; c < endCol; c++) {
+          table.activeMerges.set(c, origin);
+        }
+        return;
+      }
+    }
+
+    for (let c = cell.gridCol; c < endCol; c++) {
+      table.activeMerges.delete(c);
+    }
+    if (cell.vMerge === 'restart') {
+      cell.rowspan = 1;
+      cell.lastMergeRow = rowIndex;
+      for (let c = cell.gridCol; c < endCol; c++) {
+        table.activeMerges.set(c, cell);
+      }
+    }
+    row.cells.push(cell);
+  }
+
+  private closeTable(): void {
+    if (this.tableStack.length === 0) {
+      return;
+    }
+    const table = this.tableStack[this.tableStack.length - 1];
+    if (table.currentCell !== null) {
+      this.closeTableCell();
+    }
+    if (table.currentRow !== null) {
+      this.closeTableRow();
+    }
+    this.tableStack.pop();
+
+    let tableHtml = '<table style="border-collapse:collapse">';
+    const lines: string[] = [];
+    for (let r = 0; r < table.rows.length; r++) {
+      const row = table.rows[r];
+      if (row.cells.length === 0) {
+        continue;
+      }
+      tableHtml += '<tr>';
+      for (let c = 0; c < row.cells.length; c++) {
+        const cell = row.cells[c];
+        tableHtml += '<td style="border:1px solid currentColor;padding:4px"';
+        if (cell.colspan > 1) {
+          tableHtml += ' colspan="' + cell.colspan + '"';
+        }
+        if (cell.rowspan > 1) {
+          tableHtml += ' rowspan="' + cell.rowspan + '"';
+        }
+        tableHtml += '>' + cell.html + '</td>';
+        for (let k = 0; k < cell.lines.length; k++) {
+          lines.push(cell.lines[k]);
+        }
+      }
+      tableHtml += '</tr>';
+    }
+    tableHtml += '</table>';
+
+    const parentCell = this.currentCell();
+    if (parentCell !== null) {
+      parentCell.html += tableHtml;
+      for (let i = 0; i < lines.length; i++) {
+        parentCell.lines.push(lines[i]);
+      }
+      return;
+    }
+    for (let i = 0; i < lines.length; i++) {
+      this.chapterLines.push(lines[i]);
+    }
+    this.fragment.push(tableHtml);
+  }
+
   private finishParagraph(): void {
     if (!this.inParagraph) {
       return;
@@ -606,6 +865,14 @@ class DocxDocumentParser {
       return;
     }
     this.paragraphCount += 1;
+    const cell = this.currentCell();
+    if (cell !== null) {
+      cell.html += '<p>' + markup + '</p>';
+      if (plain.length > 0) {
+        cell.lines.push(plain);
+      }
+      return;
+    }
     let level = styleLevel > 0 ? styleLevel : outlineLevel;
     let tocLevel = -1;
     if (level <= 0 && plain.length > 0 && HtmlText.isChapterHeading(plain)) {
@@ -619,7 +886,9 @@ class DocxDocumentParser {
       const clamped = clampHeadingLevel(level);
       this.headingIndex += 1;
       const anchor = 'docx-h-' + this.headingIndex;
-      this.body += '<h' + clamped + ' id="' + anchor + '">' + markup + '</h' + clamped + '>';
+      // 标题另起一章：上一章的片段到此结束。
+      this.endFragment();
+      this.fragment.push('<h' + clamped + ' id="' + anchor + '">' + markup + '</h' + clamped + '>');
       const link = new ChapterLink();
       link.title = HtmlText.truncate(plain, 80);
       link.progress = 0;
@@ -631,11 +900,56 @@ class DocxDocumentParser {
       this.flushChapterText();
       this.chapterLines.push(plain);
     } else {
-      this.body += '<p>' + markup + '</p>';
+      this.fragment.push('<p>' + markup + '</p>');
       if (plain.length > 0) {
         this.chapterLines.push(plain);
       }
     }
+  }
+
+  /**
+   * HTML 按章节切成片段，每段单独过一遍消毒器：整本未消毒的 HTML 与整本
+   * 消毒结果不再同时驻留在内存里（原来峰值有三份正文）。
+   *
+   * 每一段都由完整的段落元素组成，消毒器不会跨段保留状态，所以逐段消毒
+   * 后拼接的结果与整本消毒逐字节相同。
+   */
+  private endFragment(): void {
+    if (this.fragment.length === 0) {
+      return;
+    }
+    const raw = this.fragment.join('');
+    this.fragment = [];
+    if (this.keepFragments) {
+      this.rawFragments.push(raw);
+    }
+    this.sanitized.push(HtmlSanitizer.sanitizeBody(raw));
+  }
+
+  /**
+   * 目录：与文本模型一一对应。
+   *
+   * 第一个标题之前的正文（书名页之类）在文本模型里是一章，却不是标题，
+   * 所以它也要占一条目录项，否则目录条目与文本模型章节会错位。这种条目
+   * 没有标题锚点，标题取正文的第一行。
+   */
+  private buildChapters(): ChapterLink[] {
+    for (let i = 0; i < this.book.chapters.length; i++) {
+      this.book.chapters[i].progress = this.paragraphCount > 0
+        ? this.chapterProgress[i] / this.paragraphCount
+        : 0;
+    }
+    if (this.chapterTexts.length <= this.book.chapters.length) {
+      return this.book.chapters;
+    }
+    const preamble = this.chapterTexts[0];
+    const link = new ChapterLink();
+    link.title = HtmlText.truncate(HtmlText.firstLine(preamble, 80), 80);
+    link.progress = 0;
+    link.anchorId = '';
+    link.locatorText = HtmlText.firstLine(HtmlText.normalizeNewlines(preamble), 60);
+    link.level = 1;
+    return [link].concat(this.book.chapters);
   }
 
   private flushChapterText(): void {
@@ -655,17 +969,18 @@ class DocxDocumentParser {
     this.chapterLines = [];
   }
 
-  /** 段落结束后写入 HTML、目录与文本模型，剩余段落也要收尾。 */
+  /** 段落结束后写入 HTML、目录与文本模型，剩余段落与未闭合表格也要收尾。 */
   finish(): void {
     this.finishParagraph();
-    this.flushChapterText();
-    this.book.html = HtmlSanitizer.sanitizeBody(this.body);
-    this.book.textModel = HtmlText.buildTextModel(this.chapterTexts);
-    for (let i = 0; i < this.book.chapters.length; i++) {
-      this.book.chapters[i].progress = this.paragraphCount > 0
-        ? this.chapterProgress[i] / this.paragraphCount
-        : 0;
+    this.inParagraph = false;
+    while (this.tableStack.length > 0) {
+      this.closeTable();
     }
+    this.flushChapterText();
+    this.endFragment();
+    this.book.html = this.sanitized.join('');
+    this.book.textModel = HtmlText.buildTextModel(this.chapterTexts);
+    this.book.chapters = this.buildChapters();
   }
 
   private headingLevelForStyle(styleId: string): number {
@@ -700,27 +1015,34 @@ class DocxDocumentParser {
   }
 }
 
+/** 解析 word/document.xml，返回解析器（失败时返回 null）。 */
+function parseDocx(zip: ZipArchive, book: RenderedBook,
+  keepFragments: boolean): DocxDocumentParser | null {
+  const documentBytes = zip.read('word/document.xml');
+  if (documentBytes === null) {
+    book.error = 'DOCX 缺少 word/document.xml';
+    return null;
+  }
+  let relationships = new Map<string, string>();
+  const relBytes = zip.read('word/_rels/document.xml.rels');
+  if (relBytes !== null) {
+    relationships = parseRelationships(TextCodec.decode(relBytes));
+  }
+  let styles = new Map<string, DocxStyleInfo>();
+  const styleBytes = zip.read('word/styles.xml');
+  if (styleBytes !== null) {
+    styles = parseStyles(TextCodec.decode(styleBytes));
+  }
+  const parser = new DocxDocumentParser(zip, relationships, styles, book, keepFragments);
+  parser.parse(TextCodec.decode(documentBytes));
+  parser.finish();
+  return parser;
+}
+
 export function renderDOCX(zip: ZipArchive): RenderedBook {
   const book = new RenderedBook();
   try {
-    const documentBytes = zip.read('word/document.xml');
-    if (documentBytes === null) {
-      book.error = 'DOCX 缺少 word/document.xml';
-      return book;
-    }
-    let relationships = new Map<string, string>();
-    const relBytes = zip.read('word/_rels/document.xml.rels');
-    if (relBytes !== null) {
-      relationships = parseRelationships(TextCodec.decode(relBytes));
-    }
-    let styles = new Map<string, DocxStyleInfo>();
-    const styleBytes = zip.read('word/styles.xml');
-    if (styleBytes !== null) {
-      styles = parseStyles(TextCodec.decode(styleBytes));
-    }
-    const parser = new DocxDocumentParser(zip, relationships, styles, book);
-    parser.parse(TextCodec.decode(documentBytes));
-    parser.finish();
+    parseDocx(zip, book, false);
   } catch {
     book.html = '';
     book.chapters = [];
@@ -732,4 +1054,20 @@ export function renderDOCX(zip: ZipArchive): RenderedBook {
     book.error = 'DOCX 正文为空';
   }
   return book;
+}
+
+/**
+ * 渲染前的 HTML 片段（每章一段，未消毒）。
+ *
+ * 供测试对照“整本消毒”的旧路径：把片段拼起来整本消毒，结果必须与逐段
+ * 消毒后拼接的结果逐字节相同。生产路径只用 renderDOCX。
+ */
+export function docxFragments(zip: ZipArchive): string[] {
+  const book = new RenderedBook();
+  try {
+    const parser = parseDocx(zip, book, true);
+    return parser !== null ? parser.fragments() : [];
+  } catch {
+    return [];
+  }
 }

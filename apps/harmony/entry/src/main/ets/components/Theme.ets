@@ -1,65 +1,67 @@
+import { ThemeTokens } from './ThemeTokens.generated';
+
+/**
+ * The colours of the interface.
+ *
+ * The values live in packages/design-tokens/tokens.json, which every client
+ * reads, so the four apps cannot drift apart on their palette. This file
+ * only names the roles the interface uses.
+ */
 export class Theme {
   static bg(theme: string): string {
-    if (theme === 'night') {
-      return '#101214';
-    }
-    if (theme === 'sepia') {
-      return '#F6ECD7';
-    }
-    if (theme === 'green') {
-      return '#E9F0E6';
-    }
-    return '#FBFAF7';
+    return ThemeTokens.bg(theme);
   }
 
   static surface(theme: string): string {
-    if (theme === 'night') {
-      return '#171A1D';
-    }
-    if (theme === 'sepia') {
-      return '#EFE2C8';
-    }
-    if (theme === 'green') {
-      return '#DFEADB';
-    }
-    return '#F3EFE6';
+    return ThemeTokens.surface(theme);
+  }
+
+  static surfaceStrong(theme: string): string {
+    return ThemeTokens.surfaceStrong(theme);
   }
 
   static card(theme: string): string {
-    if (theme === 'night') {
-      return '#1C2024';
-    }
-    return '#FFFFFF';
+    return ThemeTokens.card(theme);
   }
 
   static fg(theme: string): string {
-    return theme === 'night' ? '#D9D5CC' : '#2C2925';
+    return ThemeTokens.fg(theme);
   }
 
   static muted(theme: string): string {
-    return theme === 'night' ? '#8C867B' : '#857D70';
+    return ThemeTokens.muted(theme);
   }
 
   static line(theme: string): string {
-    return theme === 'night' ? '#2A2F34' : '#E7E1D5';
+    return ThemeTokens.line(theme);
   }
 
   static accent(theme: string): string {
-    return theme === 'night' ? '#C9A227' : '#8A5A2B';
+    return ThemeTokens.accent(theme);
+  }
+
+  static accentFg(theme: string): string {
+    return ThemeTokens.accentFg(theme);
   }
 
   static accentSoft(theme: string): string {
-    return theme === 'night' ? '#332A12' : '#F1E5D2';
+    return ThemeTokens.accentSoft(theme);
+  }
+
+  static danger(theme: string): string {
+    return ThemeTokens.danger(theme);
   }
 
   static isDark(theme: string): boolean {
-    return theme === 'night';
+    return theme === ThemeTokens.NIGHT;
   }
 
+  /** The colour of the reading progress bar. */
   static progress(theme: string): string {
-    return theme === 'night' ? '#C9A227' : '#A66A33';
+    return theme === ThemeTokens.NIGHT ? '#C9A227' : '#A66A33';
   }
 
+  /** The badge colour of a book format. */
   static formatColor(format: string): string {
     if (format === 'EPUB') {
       return '#3F6B4A';

@@ -67,10 +67,11 @@ function createFsNative() {
 
 const store = createFsNative();
 
-const { BookService, buildModelCacheKey, serializeTextModelCache, deserializeTextModelCache } =
+const { BookService, buildModelCacheKey, renderCacheKey, serializeTextModelCache, deserializeTextModelCache } =
   await import('../web/src/services/BookService.ts');
 const { AppPaths } = await import('../web/src/services/AppPaths.ts');
 const { LibraryBook } = await import('../web/src/model/LibraryModels.ts');
+const { READER_DOCUMENT_VERSION } = await import('../web/src/services/ReaderDocument.ts');
 
 function makeModel() {
   const model = new TextModel();
@@ -96,6 +97,18 @@ test('model cache key invalidates on size, mtime, parser version and reader doc 
   assert.notEqual(base, buildModelCacheKey('b1', 100, 200, 'p2', 'd1'));
   assert.notEqual(base, buildModelCacheKey('b1', 100, 200, 'p1', 'd2'));
   assert.ok(buildModelCacheKey('b1', 1, 2).includes(CORE_PARSER_VERSION));
+  assert.ok(buildModelCacheKey('b1', 1, 2).includes(READER_DOCUMENT_VERSION));
+});
+
+test('render and model cache keys embed bumped CORE_PARSER_VERSION and READER_DOCUMENT_VERSION', () => {
+  assert.equal(READER_DOCUMENT_VERSION, '5');
+  assert.equal(CORE_PARSER_VERSION, '2027.01.01.1');
+  const modelKey = buildModelCacheKey('b1', 100, 200);
+  const renderKey = renderCacheKey('/books/a.epub', 100, 200, 'EPUB', '1');
+  assert.ok(modelKey.includes(CORE_PARSER_VERSION) && modelKey.includes(READER_DOCUMENT_VERSION));
+  assert.ok(renderKey.includes(CORE_PARSER_VERSION) && renderKey.includes(READER_DOCUMENT_VERSION));
+  assert.notEqual(renderKey, renderCacheKey('/books/a.epub', 100, 200, 'EPUB', '1', CORE_PARSER_VERSION, '4'));
+  assert.notEqual(modelKey, buildModelCacheKey('b1', 100, 200, CORE_PARSER_VERSION, '4'));
 });
 
 test('textModel cache serializes into real TextModel/TextChapter instances usable by ZenTextLocator', () => {

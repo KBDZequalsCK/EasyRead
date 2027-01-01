@@ -150,11 +150,18 @@ final class LibraryStore {
     private(set) var loadErrorMessage: String?
 
     private let fileStore: LibraryFileStore
+    /// The cache folder this store may clean. A store backed by a custom
+    /// `library.json` (tests, secondary profiles) gets its own folder next to
+    /// that file and never touches the user's real download cache.
+    private let cacheDirectory: URL
     private let fileManager = FileManager.default
     private let saveQueue = DispatchQueue(label: "EasyRead.LibraryStore.save", qos: .utility)
     private let saveLock = NSLock()
     private var pendingBooks: [LibraryBook]?
     private var saveScheduled = false
+    /// How many batches are open. Inside a batch the changes are collected
+    /// and written once, when the batch ends.
+    private var batchDepth = 0
 
     static func defaultFileURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -163,8 +170,17 @@ final class LibraryStore {
         return directory.appendingPathComponent("library.json")
     }
 
-    init(fileURL: URL? = nil) {
+    init(fileURL: URL? = nil, cacheDirectory: URL? = nil) {
         let target = fileURL ?? Self.defaultFileURL()
+        if let cacheDirectory {
+            self.cacheDirectory = cacheDirectory
+        } else if fileURL != nil {
+            self.cacheDirectory = target
+                .deletingLastPathComponent()
+                .appendingPathComponent("ZenReaderBooks", isDirectory: true)
+        } else {
+            self.cacheDirectory = ZenBookCache.directoryURL
+        }
         fileStore = LibraryFileStore(fileURL: target)
         let outcome = fileStore.load()
         books = outcome.books
@@ -244,19 +260,46 @@ final class LibraryStore {
         saveQueue.sync { flush() }
     }
 
+    /// Groups several shelf changes into one `library.json` write.
+    ///
+    /// A sync that imports or updates N books used to rewrite the whole file
+    /// N times, each time encoding every record and rotating the backup,
+    /// right on the main thread. Inside a batch the changes are collected and
+    /// the file is written once, when the batch ends. The bytes that are
+    /// written are the same.
+    func beginBatch() {
+        saveLock.lock()
+        batchDepth += 1
+        saveLock.unlock()
+    }
+
+    /// Ends a batch and writes the collected changes.
+    func endBatch() {
+        saveLock.lock()
+        if batchDepth > 0 { batchDepth -= 1 }
+        let finished = batchDepth == 0
+        saveLock.unlock()
+        guard finished else { return }
+        flushPendingSave()
+    }
+
     func cleanupCacheOrphans() {
         let referenced = books.map(\.path)
-        _ = ZenBookCache.cleanupOrphanedFiles(referencedPaths: referenced)
+        _ = ZenBookCache.cleanupOrphanedFiles(
+            referencedPaths: referenced,
+            in: cacheDirectory
+        )
     }
 
     private func save(immediately: Bool = true) {
         saveLock.lock()
         pendingBooks = books
+        let inBatch = batchDepth > 0
         let needsSchedule = !saveScheduled
         if needsSchedule { saveScheduled = true }
         saveLock.unlock()
 
-        if immediately {
+        if immediately && !inBatch {
             saveQueue.sync { flush() }
             return
         }

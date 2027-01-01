@@ -140,7 +140,7 @@ npm start
 Other scripts:
 
 ```sh
-npm test        # shared-rule drift check, format/pager/comic/dialog/WebDAV/security suites, UI screenshots, Electron smoke
+npm test        # artefact drift checks, then every format/pager/comic/dialog/WebDAV/security suite, UI screenshots, Electron smoke
 npm run test:ui # screenshot suite only (writes work/ui-*.png)
 npm run icon    # regenerate assets/icon.png and assets/icon.ico from the source art
 npm run pack    # portable build in outputs/EasyRead
@@ -195,34 +195,52 @@ exits 0 (or exits 2 on error/30s timeout). Packaged builds never honour
 - `electron/protocols.js` — `easyread:` app shell scheme and isolated `easyread-book:` book scheme handlers (path-sandboxed, whitelist CORS, never `*`)
 - `electron/security-guards.js` / `electron/nav-rules.js` — permission deny handlers, navigation and sender trust rules
 - `electron/preload.js` — sandboxed contextBridge exposing `window.easyread` only in the `easyread:` main frame (never on `easyread-book:`)
-- `electron/shared-rules/` — generated CJS copies of `packages/spec` position/tombstone rules (`node tools/sync-shared-rules.mjs` regenerates; `--check` runs first in `npm test`)
+- `electron/core-sync-host.js` / `electron/core-transport.js` — the Windows side of the
+  shared sync kernel: the shelf bindings, the text models, the page counts and the
+  network transport the kernel drives
+- `electron/shared-core.cjs` — the shared kernel (`packages/core`) bundled for the main
+  process (`node tools/build-shared-core.mjs` regenerates; `--check` runs first in
+  `npm test`)
 - `electron/store.js` — `library.json`, `preferences.json`, `bookmarks.json`,
   `webdav.json` persistence with atomic writes
-- `electron/books.js` — book cache builder, cover extraction, folder scanning
+- `electron/books.js` — book cache builder (calls `shared-core.cjs` `renderBookBytes` /
+  `renderForBridge` for TXT, MD, EPUB, MOBI/AZW/AZW3, FB2, RTF and DOCX, keeping only
+  PDF and CBZ page shells local), cover extraction, folder scanning
 - `electron/library-scan.js` — the shelf merge rules applied by 扫描
-- `electron/zip.js` — random-access ZIP reader used by EPUB, CBZ and DOCX
+- `electron/zip.js` — random-access ZIP reader used by CBZ pages and cover fallbacks
 - `electron/webdav-client.js` — stand-alone WebDAV client (PROPFIND / MKCOL /
   PUT / GET, layouts, account-root probing); no Electron imports, so it can be
   tested against a fake server
 - `electron/webdav.js` — encrypted settings, ZenReader snapshot read/write, sync
-- `electron/formats/` — one decoder per format
-  - `txt.js` (encoding detection incl. GB18030), `markdown.js`, `epub.js`,
-    `mobi.js` (PalmDOC + HUFF/CDIC + KF8), `fb2.js`, `rtf.js`, `docx.js`
+- `electron/formats/` — platform-only helpers left beside the shared kernel
+  - `pdf-pages.js` counts PDF pages for sync without opening the reader
   - `dom.js` loads linkedom through a cached dynamic `import()` so the ESM
-    dependency works consistently in Electron's Node runtime
+    dependency works consistently in Electron's Node runtime (used by
+    `electron/text-model-core.js` to build `model.json` from `index.html`)
 - `src/index.html` — application shell
 - `src/styles/app.css` — shelf and reader chrome
 - `src/js/` — shelf, reader, dialogs, icons, i18n
-- `src/reader/pager.js` — the paging engine (columns, vertical snap, progress,
-  search highlights)
+- the paging engine (columns, vertical snap, progress, search highlights) is
+  `core.WINDOWS_PAGER_SCRIPT` from `packages/core`, served at `/reader/pager.js`
+  by `electron/protocols.js` (no `src/reader/pager.js` copy on disk)
 - `src/reader/pdf-viewer.js` — pdf.js viewer
 - `src/js/pdf-cover.js` — draws a PDF's first page for the shelf (pdf.js in the
   renderer, result persisted through IPC)
 - `src/reader/comic-viewer.js` — CBZ spread/single/scroll viewer
 - `src/reader/shell.css` — the reading surface typography
 - `src/reader/vendor/` — pdf.js runtime (worker, cmaps, standard fonts)
+- `tools/shared-rules/` — generated CJS copies of the `packages/spec` position,
+  tombstone and deletion rules. They are test fixtures only and are not part of the
+  shipped app (`node tools/sync-shared-rules.mjs` regenerates; `--check` runs first in
+  `npm test`)
+- `tools/run-tests.mjs` — the `npm test` entry point: it checks the generated
+  artefacts, then runs every `tools/*-test.js` suite
 - `tools/selftest.js` — builds synthetic books in every format and checks the
   rendered output; run with `node tools/selftest.js`
+- `tools/core-formats-test.js` — positive checks for unified core rendering on
+  Windows: DOCX `colspan`/`rowspan` tables and text models, TXT `txt-h-N`/`ch-heading`
+  markup and cache-version rebuilds, Markdown `task-checkbox` spans and https image
+  policy, RTF multi-codepage decoding and `<strong>` bold spans
 - `tools/scan-test.js` — the shelf merge rules (what a scan may and may not drop)
 - `tools/pager-test.js` — drives the paging engine in a headless window and
   asserts mode switching, position restore, font-size changes and search
@@ -262,11 +280,21 @@ exits 0 (or exits 2 on error/30s timeout). Packaged builds never honour
 
 ## Format notes
 
-- **TXT** auto-detects UTF-8, UTF-8 BOM, UTF-16 and GB18030/GBK, then splits the
-  novel at blank lines so multi-column layout stays fast on 1 MB+ files.
-- **EPUB** is parsed from the ZIP central directory: OPF spine, nav/ncx table of
-  contents, resource rewriting (`../images/x.png` becomes a flat asset name) and
-  an optional publisher-layout switch that inlines the book's own CSS.
+- **TXT** is decoded by core (UTF-8, UTF-8 BOM, UTF-16, GB18030/GBK via the injected
+  `TextDecoder`) and rendered as `<section class="txt-chapter" id="txt-h-N">` with a
+  standalone `<h2 class="ch-heading">` heading and `<p>` body blocks, so multi-column
+  layout stays fast on 1 MB+ files. Preface sections omit `<h2>`.
+- **EPUB** is parsed by core from the ZIP: OPF spine, multi-level nav/NCX TOC
+  (`level` starting at 0, `anchorId` pointing at chapter-prefixed `cK-...` element ids
+  or `epub-h-N` section ids), chapter-prefixed globally unique inner ids, spine
+  links rewritten to `href="#..."` (non-spine links lose `href`), and an optional
+  publisher-layout switch that inlines sanitized CSS. Render cache version is 11.
+- **Images and links in book pages**: the reader shell CSP allows `img-src 'self'
+  easyread: data: blob: https:` while keeping `script-src 'self'` (plus the fixed
+  PDF/CBZ boot-script hash). Core keeps `https:` images (and loopback `http://`
+  images on `127.0.0.1`/`localhost`/`[::1]`) and strips plain external `http://`
+  images; CSS `@import` and remote `url(...)` stay stripped. External links get
+  `target="_blank"` and open through the host bridge.
 - **MOBI/AZW/AZW3** use a port of the Mac build's decoder: Palm database
   records, PalmDOC and HUFF/CDIC decompression, KF8 skeleton/fragment
   reconstruction, FDST flows and resource images. DRM-protected books are
@@ -275,7 +303,16 @@ exits 0 (or exits 2 on error/30s timeout). Packaged builds never honour
   from memory when they leave the viewport.
 - **CBZ** keeps pages inside the archive; only the central directory is read
   when the book opens.
-- **DOCX** keeps tables and inline images instead of flattening them.
+- **Markdown** renders task lists with `<span class="task-checkbox">` markers
+  (no `<input>`), keeps local relative images via the Windows `imageLoader` into
+  `assets/`, keeps `https:` images direct, keeps sanitized inline HTML such as
+  `<u>`/`<br>`/`<sub>`, and strips `<script>` tags together with their contents
+  (code-span `` `<script>` `` stays escaped text).
+- **DOCX** renders real `<table>`/`<tr>`/`<td>` tables (`gridSpan` → `colspan`,
+  `vMerge` → `rowspan`, `<p>` inside cells) and inline images instead of flattening them.
+- **RTF** preserves `\b` + `\'xx` bold runs in `<strong>` and decodes code pages
+  including 936/950/932/949/1251 via core `TextCodec.externalDecoder` backed by
+  Node's `TextDecoder`.
 - **FB2** is parsed as real XML so self-closing `<image/>` elements do not
   swallow the rest of the document.
 

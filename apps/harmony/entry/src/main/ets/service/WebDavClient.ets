@@ -2,6 +2,7 @@ import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import {
   WebDavClient as CoreWebDavClient,
   WebDavError,
@@ -10,8 +11,19 @@ import {
   WebDavTransportSpec,
 } from 'easyread_core';
 import { SyncNamespace } from '../model/LibraryModels';
+import { AppLog } from './AppLog';
 import { FileService } from './FileService';
-import { buildHttpMethodOptions, buildHttpTimeoutPlan, normalizeResponseHeaders, toExactArrayBuffer } from './WebDavHttpRules';
+import {
+  buildHttpMethodOptions,
+  buildHttpTimeoutPlan,
+  evaluateRedirect,
+  headerValue,
+  isRedirectStatus,
+  MAX_REDIRECT_HOPS,
+  normalizeResponseHeaders,
+  toExactArrayBuffer,
+  uploadSizeNotice,
+} from './WebDavHttpRules';
 
 export { WebDavError, SnapshotInfo } from 'easyread_core';
 
@@ -19,12 +31,25 @@ class RequestCancelState {
   cancelled: boolean = false;
 }
 
+/** The error code NetworkKit reports when it refuses to follow a redirect. */
+const REDIRECT_LIMIT_ERROR: number = 2300047;
+
+/** The status a refused redirect is reported with, so that it is not retried. */
+const REDIRECT_STATUS: number = 310;
+
 /**
  * Network transport over HarmonyOS NetworkKit.
  *
  * SDK @ohos.net.http documents one HttpRequest per request, so handles are not
  * shared concurrently; the OS network stack still pools and reuses underlying
  * TCP/TLS connections. Tracks every active handle so cancel() aborts promptly.
+ *
+ * Redirects are handled here and not by the SDK: the request carries a Basic
+ * authentication header, so a hop to another host would hand the account
+ * password to that host. The SDK can be told not to follow redirects
+ * (maxRedirects, API 23 and newer); the hop is then validated against the
+ * origin of the request and only a same-origin, non-downgrading hop is
+ * followed by this class.
  */
 export class HarmonyWebDavTransport implements WebDavTransport {
   private activeRequests: Map<http.HttpRequest, RequestCancelState> =
@@ -35,22 +60,40 @@ export class HarmonyWebDavTransport implements WebDavTransport {
     if (this.cancelled) {
       throw new WebDavError('同步已取消', -1);
     }
-    const client = http.createHttp();
-    const state = new RequestCancelState();
-    this.activeRequests.set(client, state);
-    try {
-      if (spec.destPath.length > 0) {
-        return await this.sendStream(client, spec, state);
-      }
-      return await this.sendBuffered(client, spec, state);
-    } finally {
-      this.activeRequests.delete(client);
+    let url = spec.url;
+    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+      const client = http.createHttp();
+      const state = new RequestCancelState();
+      this.activeRequests.set(client, state);
       try {
-        client.destroy();
-      } catch (error) {
+        const response = spec.destPath.length > 0
+          ? await this.sendStream(client, spec, url, state)
+          : await this.sendBuffered(client, spec, url, state);
+        if (!isRedirectStatus(response.status)) {
+          return response;
+        }
+        // Only the Location header of the redirect response is read here. The
+        // headers of the hop are never merged into the final result.
+        const decision = evaluateRedirect(url, headerValue(response.headers, 'location'));
+        if (!decision.allowed) {
+          throw new WebDavError(decision.error, response.status);
+        }
+        if (hop >= MAX_REDIRECT_HOPS) {
+          throw new WebDavError('服务器重定向次数过多，已中止', response.status);
+        }
+        AppLog.debug('[ER] redirect hop=' + (hop + 1) + ' status=' + response.status);
+        url = decision.targetUrl;
+      } finally {
+        this.activeRequests.delete(client);
+        try {
+          client.destroy();
+        } catch (error) {
+        }
       }
     }
+    throw new WebDavError('服务器重定向次数过多，已中止', REDIRECT_STATUS);
   }
+
 
   cancel(): void {
     this.cancelled = true;
@@ -78,6 +121,13 @@ export class HarmonyWebDavTransport implements WebDavTransport {
       readTimeout: timeouts.readTimeout,
       usingCache: false
     };
+    // Redirects are followed by this class, never by the SDK, so that the
+    // Basic authentication header can not be handed to another host. The
+    // option exists from API 23; on older systems the SDK keeps its default
+    // of following redirects on its own.
+    if (deviceInfo.sdkApiVersion >= 23) {
+      options.maxRedirects = 0;
+    }
     if (spec.destPath.length === 0) {
       options.expectDataType = http.HttpDataType.ARRAY_BUFFER;
       options.maxLimit = timeouts.maxLimit > 0 ? timeouts.maxLimit : 32 * 1024 * 1024;
@@ -93,6 +143,13 @@ export class HarmonyWebDavTransport implements WebDavTransport {
       // string | Object | ArrayBuffer, not a file path. multiFormDataList would
       // rewrite the WebDAV PUT body as multipart, so upload bytes directly.
       // readBytes returns an exact full buffer, avoiding a second full copy.
+      // The whole book therefore has to be in memory while it is uploaded;
+      // the SDK offers no streaming body, so a very large file is reported to
+      // the user instead of failing silently.
+      const notice = uploadSizeNotice(FileService.size(spec.bodyPath));
+      if (notice.length > 0) {
+        AppLog.warn('[ER] upload ' + notice);
+      }
       options.extraData = toExactArrayBuffer(FileService.readBytes(spec.bodyPath));
     } else if (spec.bodyText.length > 0) {
       options.extraData = toExactArrayBuffer(new util.TextEncoder().encodeInto(spec.bodyText));
@@ -109,7 +166,7 @@ export class HarmonyWebDavTransport implements WebDavTransport {
     return headers;
   }
 
-  private sendBuffered(client: http.HttpRequest, spec: WebDavTransportSpec,
+  private sendBuffered(client: http.HttpRequest, spec: WebDavTransportSpec, url: string,
     state: RequestCancelState): Promise<WebDavTransportResponse> {
     const options = this.buildOptions(spec, this.copyRequestHeaders(spec));
     return new Promise<WebDavTransportResponse>((resolve, reject): void => {
@@ -137,7 +194,7 @@ export class HarmonyWebDavTransport implements WebDavTransport {
         }
       }, 150);
       try {
-        client.request(spec.url, options).then((response: http.HttpResponse): void => {
+        client.request(url, options).then((response: http.HttpResponse): void => {
           if (settled) {
             return;
           }
@@ -161,15 +218,31 @@ export class HarmonyWebDavTransport implements WebDavTransport {
           }
           resolve(result);
         }).catch((error: Object): void => {
-          finishError(error);
+          finishError(this.describeRequestError(error));
         });
       } catch (error) {
-        finishError(error as Object);
+        finishError(this.describeRequestError(error as Object));
       }
     });
   }
 
-  private sendStream(client: http.HttpRequest, spec: WebDavTransportSpec,
+  /**
+   * Turns the error of a refused redirect into something the user can act
+   * on. The SDK refuses to follow a redirect when it is not allowed to, and
+   * reports it as a plain error code.
+   */
+  private describeRequestError(error: Object): Object {
+    if (error instanceof Error) {
+      const business = error as BusinessError;
+      if (business.code === REDIRECT_LIMIT_ERROR) {
+        return new WebDavError('服务器返回了重定向，出于账号安全没有自动跟随；请检查服务器地址',
+          REDIRECT_STATUS);
+      }
+    }
+    return error;
+  }
+
+  private sendStream(client: http.HttpRequest, spec: WebDavTransportSpec, url: string,
     state: RequestCancelState): Promise<WebDavTransportResponse> {
     const options = this.buildOptions(spec, this.copyRequestHeaders(spec));
     const destination = spec.destPath;
@@ -322,13 +395,18 @@ export class HarmonyWebDavTransport implements WebDavTransport {
             failRequest(new WebDavError('同步已取消', -1));
           }
         }, 150);
-        client.requestInStream(spec.url, options).then((code: number): void => {
+        client.requestInStream(url, options).then((code: number): void => {
           if (settled) {
             return;
           }
           status = code;
           statusKnown = true;
           if (code === 204 || code === 304) {
+            dataEnded = true;
+          }
+          if (code >= 300 && code < 400) {
+            // A redirect carries no body. The caller reads the Location header
+            // and decides whether the hop may be followed.
             dataEnded = true;
           }
           if (code < 200 || code >= 300) {
@@ -340,10 +418,10 @@ export class HarmonyWebDavTransport implements WebDavTransport {
           }
           finishIfReady();
         }).catch((error: Object): void => {
-          failRequest(error);
+          failRequest(this.describeRequestError(error));
         });
       } catch (error) {
-        failRequest(error as Object);
+        failRequest(this.describeRequestError(error as Object));
       }
     });
   }

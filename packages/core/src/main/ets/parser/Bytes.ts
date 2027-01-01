@@ -83,6 +83,8 @@ export class TextDecodeResult {
   text: string = '';
   encoding: string = '';
   usedFallback: boolean = false;
+  /** Ready-to-display warning for the reader UI, empty when nothing degraded. */
+  warning: string = '';
 }
 
 /**
@@ -270,7 +272,54 @@ export class TextCodec {
     result.text = TextCodec.decodeUtf8(data);
     result.encoding = 'utf-8';
     result.usedFallback = true;
+    result.warning = TextCodec.fallbackWarning(normalized);
     return result;
+  }
+
+  /**
+   * The single warning wording for a decoding downgrade. Every parser that
+   * falls back to UTF-8 reports it the same way, so the reader UI shows one
+   * consistent message instead of one message per format.
+   */
+  static fallbackWarning(encoding: string): string {
+    const name = encoding.trim().toUpperCase();
+    if (name === 'GB18030') {
+      return '平台不支持 GBK/GB18030 解码，已按 UTF-8 尝试解码，可能出现乱码';
+    }
+    return '平台不支持 ' + name + ' 解码，已按 UTF-8 尝试解码，可能出现乱码';
+  }
+
+  /**
+   * Decodes a document without an encoding hint: BOM first, then a UTF-8
+   * validity probe, then GB18030 through the platform decoder.
+   *
+   * Formats whose bytes reach the renderer as a plain string (Markdown, FB2)
+   * use this so a Chinese book stored in GBK is decoded correctly and a
+   * missing platform decoder is reported through `warning`.
+   */
+  static decodeDocument(data: Uint8Array): TextDecodeResult {
+    const result = new TextDecodeResult();
+    if (data.length >= 3 && data[0] === 0xEF && data[1] === 0xBB && data[2] === 0xBF) {
+      result.text = TextCodec.decodeUtf8(data.subarray(3));
+      result.encoding = 'utf-8';
+      return result;
+    }
+    if (data.length >= 2 && data[0] === 0xFF && data[1] === 0xFE) {
+      result.text = TextCodec.decodeUtf16(data.subarray(2), true);
+      result.encoding = 'utf-16le';
+      return result;
+    }
+    if (data.length >= 2 && data[0] === 0xFE && data[1] === 0xFF) {
+      result.text = TextCodec.decodeUtf16(data.subarray(2), false);
+      result.encoding = 'utf-16be';
+      return result;
+    }
+    if (TextCodec.looksLikeUtf8(data)) {
+      result.text = TextCodec.decodeUtf8(data);
+      result.encoding = 'utf-8';
+      return result;
+    }
+    return TextCodec.decodeWithInfo(data, 'gb18030');
   }
 
   static decode(data: Uint8Array, encodingHint: string = ''): string {

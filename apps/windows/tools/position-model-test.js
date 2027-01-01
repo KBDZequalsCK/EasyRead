@@ -11,7 +11,7 @@ const path = require('path');
 
 process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-position-model-'));
 const { modelFromPageHTML, textModelFor } = require('../electron/text-model');
-const positionRules = require('../electron/position-rules');
+const positionRules = require('./shared-rules/position-rules');
 
 let checks = 0;
 let failures = 0;
@@ -50,6 +50,19 @@ async function main() {
 
   const empty = await modelFromPageHTML('<div id="page"></div>', chapters);
   check('empty page produces an empty model', empty.totalLength === 0 && empty.chapters.length === 0);
+
+  const epubLikeHtml = '<div id="page"><section class="epub-chapter" id="epub-h-0"><h1 id="c0-h1">第一章</h1><p>章一正文</p><h2 id="c0-sec1">第一节</h2><p>节正文</p></section><section class="epub-chapter" id="epub-h-1"><h1 id="c1-part">第二章</h1><p>章二正文</p></section></div>';
+  const epubModel = await modelFromPageHTML(epubLikeHtml, [
+    { anchor: 'epub-h-0' },
+    { anchor: 'c0-sec1' },
+    { anchor: 'c1-part' },
+  ]);
+  check('EPUB prefixed cK-* inner anchors slice model at exact target element offsets',
+    epubModel.chapters.length === 3 &&
+    epubModel.chapters[0].text.indexOf('章一正文') >= 0 && epubModel.chapters[0].text.indexOf('第一节') < 0 &&
+    epubModel.chapters[1].text.indexOf('第一节') === 0 &&
+    epubModel.chapters[2].text.indexOf('第二章') === 0,
+    epubModel);
 
   const txtPath = path.join(process.env.APPDATA, 'sample.txt');
   const head0 = '第一章 起笔';

@@ -106,6 +106,36 @@ export function normalizeWebDavRoots(server: string, collection: string): WebDav
   return roots;
 }
 
+/**
+ * Whether a relative path may be sent to the server.
+ *
+ * A snapshot comes from another device, so a path it records is untrusted
+ * input. A ".." segment would walk out of the library folder, and the server
+ * resolves it, so every path is checked here, whatever it came from.
+ */
+export function isSafeRelativePath(path: string): boolean {
+  if (path.length === 0 || path.startsWith('/')) {
+    return false;
+  }
+  const segments = path.split('/');
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i];
+    if (segment === '.' || segment === '..') {
+      return false;
+    }
+    if (segment.indexOf('\\') >= 0 || segment.indexOf('?') >= 0 || segment.indexOf('#') >= 0) {
+      return false;
+    }
+    for (let j = 0; j < segment.length; j++) {
+      const code = segment.charCodeAt(j);
+      if (code < 0x20 || code === 0x7f) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** Joins a base (with or without a trailing slash) and a relative path. */
 export function webDavUrl(baseUrl: string, relativePath: string): string {
   let base = baseUrl;

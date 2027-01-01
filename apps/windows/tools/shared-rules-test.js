@@ -38,8 +38,8 @@ async function main() {
   const specDir = findSpecDir();
   const specPosition = await import(pathToFileURL(path.join(specDir, 'position-rule.mjs')).href);
   const specTombstone = await import(pathToFileURL(path.join(specDir, 'tombstone-rule.mjs')).href);
-  const position = require('../electron/position-rules');
-  const tombstone = require('../electron/tombstone-rules');
+  const position = require('./shared-rules/position-rules');
+  const tombstone = require('./shared-rules/tombstone-rules');
 
   const legacyPositionKeys = [
     'locate',

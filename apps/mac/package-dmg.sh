@@ -5,12 +5,20 @@ ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$ROOT_DIR/outputs/EasyRead.app"
 OUTPUT_DIR="$ROOT_DIR/outputs"
 EXECUTABLE="$APP_DIR/Contents/MacOS/EasyRead"
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/easyread-dmg.XXXXXX")"
+STAGE_ROOT="${TMPDIR:-/tmp}"
+STAGE_DIR="$(mktemp -d "$STAGE_ROOT/easyread-dmg.XXXXXX")"
+DMG_PATH=""
+DMG_OK=0
 
 cleanup() {
   rm -rf "$STAGE_DIR"
+  if (( DMG_OK == 0 )) && [[ -n "$DMG_PATH" ]]; then
+    # Remove a partial or unverified DMG left by an interrupted/failed package run.
+    rm -f "$DMG_PATH"
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 
 if [[ ! -x "$EXECUTABLE" ]]; then
   echo "Missing app bundle: $APP_DIR" >&2
@@ -116,3 +124,4 @@ fi
 
 echo "Created ($ARCH_LABEL): $DMG_PATH"
 file "$DMG_PATH"
+DMG_OK=1

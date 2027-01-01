@@ -265,10 +265,21 @@ public class MainActivity extends Activity {
                     }
                 }
                 decor.setSystemUiVisibility(flags);
-                window.setNavigationBarDividerColor(background);
-            } catch (Exception ignored) {
+                if (shouldSetNavigationBarDividerColor(Build.VERSION.SDK_INT)) {
+                    window.setNavigationBarDividerColor(background);
+                }
+            } catch (Exception | LinkageError ignored) {
             }
         });
+    }
+
+    /**
+     * The navigation bar divider colour only exists from API 28 on. Calling it
+     * on an older device raises NoSuchMethodError, which is a LinkageError and
+     * therefore not caught by a plain Exception handler.
+     */
+    static boolean shouldSetNavigationBarDividerColor(int sdkInt) {
+        return sdkInt >= 28;
     }
 
     public void setImmersive(boolean immersive) {

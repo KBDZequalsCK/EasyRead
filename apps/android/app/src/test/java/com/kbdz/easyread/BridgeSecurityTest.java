@@ -71,6 +71,7 @@ public class BridgeSecurityTest {
             }
         }
         assertNotNull(Bridge.class.getMethod("version", String.class));
+        assertNotNull(Bridge.class.getMethod("debugFlag", String.class));
         assertNotNull(Bridge.class.getMethod("readChunkBase64", String.class, String.class, long.class, int.class));
         assertNotNull(Bridge.class.getMethod("sha256Async", String.class, String.class, String.class));
         assertNotNull(Bridge.class.getMethod("httpCancel", String.class, String.class));

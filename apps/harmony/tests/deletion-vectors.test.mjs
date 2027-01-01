@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vectors from '../../../packages/spec/fixtures/deletion-semantics.json' with { type: 'json' };
 
-import { JsonNode, resolveDeletions } from 'easyread_core';
+import { JsonNode, orphanBlobPaths, resolveDeletions, staleUnreferencedObjectPaths } from 'easyread_core';
 
 
 /** The vectors describe plain objects; the client works on a JSON tree. */
@@ -36,5 +36,16 @@ test('the deletion rule matches the shared vectors', () => {
     const keptPaths = result.keptPaths;
     assert.deepEqual(deletedPaths, vector.expect.deletedPaths, vector.description + ' (deleted)');
     assert.deepEqual(keptPaths, vector.expect.keptPaths, vector.description + ' (kept)');
+  }
+  for (const vector of vectors.orphanCases || []) {
+    const files = vector.files.map(toNode);
+    assert.deepEqual(orphanBlobPaths(files), vector.expect, vector.description);
+  }
+  for (const vector of vectors.agedOrphanCases || []) {
+    const files = vector.files.map(toNode);
+    assert.deepEqual(
+      staleUnreferencedObjectPaths(vector.entries, files, vector.nowMs, vector.minAgeMs),
+      vector.expect, vector.description
+    );
   }
 });

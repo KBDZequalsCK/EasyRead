@@ -9,12 +9,14 @@
  * - apps/mac/Sources/EasyRead/PrivacyPolicyText.generated.swift
  *
  * Pass --check to fail without writing when any generated output is stale.
+ * The check covers the public web page (docs/privacy/index.html) as well, so
+ * one command verifies every generated artifact of the privacy policy.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderPrivacyBody } from './build-privacy-page.mjs';
+import { checkPrivacyPage, renderPrivacyBody } from './build-privacy-page.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -99,6 +101,19 @@ for (const [target, content] of outputs) {
     console.log('privacy resource written to ' + target);
   }
 }
+
+if (checkOnly) {
+  const page = checkPrivacyPage(join(root, 'docs', 'privacy', 'index.html'), markdown);
+  if (!page.ok) {
+    console.error('隐私政策网页已过期：' + page.target);
+    if (page.detail.length > 0) {
+      console.error(page.detail);
+    }
+    console.error('请运行 node docs/build-privacy-page.mjs 重新生成。');
+    failed = true;
+  }
+}
+
 if (failed) {
   process.exit(1);
 }

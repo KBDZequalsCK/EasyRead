@@ -19,26 +19,51 @@ export class ZipEntry {
 export class ZipArchive {
   static readonly DEFAULT_MAX_ENTRY_BYTES: number = 256 * 1024 * 1024;
   static readonly DEFAULT_MAX_TOTAL_BYTES: number = 1536 * 1024 * 1024;
+  /**
+   * Compression-ratio guard: an entry that inflates more than 200x its
+   * compressed size is a decompression bomb, not a book. Same limit as the
+   * macOS native reader so both ends accept exactly the same archives.
+   */
+  static readonly DEFAULT_MAX_COMPRESSION_RATIO: number = 200;
+  /**
+   * The ratio guard only applies to entries above this decompressed size, so
+   * legitimately tiny high-compression text (a 2 KB chapter that inflates to
+   * 400 KB) is never rejected.
+   */
+  static readonly RATIO_GUARD_MIN_BYTES: number = 32 * 1024 * 1024;
 
   private data: Uint8Array;
   readonly entries: ZipEntry[] = [];
   private byName: Map<string, ZipEntry> = new Map<string, ZipEntry>();
   private maxEntryBytes: number = ZipArchive.DEFAULT_MAX_ENTRY_BYTES;
   private maxTotalBytes: number = ZipArchive.DEFAULT_MAX_TOTAL_BYTES;
+  private maxCompressionRatio: number = ZipArchive.DEFAULT_MAX_COMPRESSION_RATIO;
   private totalInflatedBytes: number = 0;
+  /**
+   * Set when an entry name could not be decoded with the platform decoder
+   * (typically a GBK file name on a platform without a GBK decoder). The
+   * renderers copy it into `RenderedBook.encodingWarning`.
+   */
+  encodingWarning: string = '';
 
-  private constructor(data: Uint8Array, maxEntryBytes: number, maxTotalBytes: number) {
+  private constructor(data: Uint8Array, maxEntryBytes: number, maxTotalBytes: number,
+    maxCompressionRatio: number) {
     if (!isFinite(maxEntryBytes) || maxEntryBytes < 0 || !isFinite(maxTotalBytes) || maxTotalBytes < 0) {
       throw new Error('ZIP 解压预算参数非法');
+    }
+    if (!isFinite(maxCompressionRatio) || maxCompressionRatio <= 0) {
+      throw new Error('ZIP 压缩比上限参数非法');
     }
     this.data = data;
     this.maxEntryBytes = Math.floor(maxEntryBytes);
     this.maxTotalBytes = Math.floor(maxTotalBytes);
+    this.maxCompressionRatio = maxCompressionRatio;
   }
 
   static open(data: Uint8Array, maxEntryBytes: number = ZipArchive.DEFAULT_MAX_ENTRY_BYTES,
-    maxTotalBytes: number = ZipArchive.DEFAULT_MAX_TOTAL_BYTES): ZipArchive {
-    const archive = new ZipArchive(data, maxEntryBytes, maxTotalBytes);
+    maxTotalBytes: number = ZipArchive.DEFAULT_MAX_TOTAL_BYTES,
+    maxCompressionRatio: number = ZipArchive.DEFAULT_MAX_COMPRESSION_RATIO): ZipArchive {
+    const archive = new ZipArchive(data, maxEntryBytes, maxTotalBytes, maxCompressionRatio);
     archive.readCentralDirectory();
     return archive;
   }
@@ -115,7 +140,7 @@ export class ZipArchive {
       }
 
       const nameBytes = this.data.subarray(cursor + 46, cursor + 46 + nameLength);
-      entry.name = ZipArchive.decodeName(nameBytes);
+      entry.name = this.decodeName(nameBytes, entry.flags);
 
       if (entry.compressedSize === 0xFFFFFFFF || entry.uncompressedSize === 0xFFFFFFFF ||
         entry.localHeaderOffset === 0xFFFFFFFF) {
@@ -162,14 +187,40 @@ export class ZipArchive {
     }
   }
 
-  private static decodeName(bytes: Uint8Array): string {
-    if (TextCodec.looksLikeUtf8(bytes)) {
+  /**
+   * Decodes an entry name. The UTF-8 flag (bit 11) wins, then a UTF-8
+   * heuristic, then the platform GBK decoder for Chinese archives.
+   *
+   * The platform decoder is allowed to fail: a throwing decoder must not make
+   * the whole archive unopenable, so the raw bytes are decoded as Latin-1
+   * (the historic ZIP fallback) and the degradation is reported through
+   * `encodingWarning`.
+   */
+  private decodeName(bytes: Uint8Array, flags: number): string {
+    const utf8Flag = (flags & 0x0800) !== 0;
+    if (utf8Flag || TextCodec.looksLikeUtf8(bytes)) {
       return TextCodec.decodeUtf8(bytes);
     }
     if (TextCodec.externalDecoder !== null) {
-      return TextCodec.externalDecoder(bytes, 'gbk');
+      try {
+        const decoded = TextCodec.externalDecoder(bytes, 'gbk');
+        if (decoded.length > 0 || bytes.length === 0) {
+          return decoded;
+        }
+      } catch (error) {
+        // Fall through to the Latin-1 fallback below.
+      }
     }
+    this.noteEncodingFallback('GBK');
     return TextCodec.decodeLatin1(bytes);
+  }
+
+  private noteEncodingFallback(encoding: string): void {
+    if (this.encodingWarning.length > 0) {
+      return;
+    }
+    this.encodingWarning = 'ZIP 内文件名不是 UTF-8，平台不支持 ' + encoding +
+      ' 解码，文件名可能乱码';
   }
 
   get count(): number {
@@ -219,6 +270,10 @@ export class ZipArchive {
     if (entry.uncompressedSize > maxAllowed) {
       throw new Error('ZIP 条目解压大小超出预算上限');
     }
+    // Compression-ratio guard, checked before the inflate allocates memory.
+    if (entry.method === 8 && this.exceedsCompressionRatio(entry.uncompressedSize, entry.compressedSize)) {
+      throw new Error('ZIP 条目压缩比超过上限（疑似压缩炸弹）');
+    }
 
     const payload = this.data.subarray(dataStart, dataEnd);
     if (entry.method === 0) {
@@ -242,10 +297,26 @@ export class ZipArchive {
         // zero-size compatibility path is bounded by maxAllowed above.
         throw new Error('ZIP 解压长度不一致');
       }
+      // The declared size may lie; the real inflated size still has to obey
+      // the compression-ratio guard.
+      if (this.exceedsCompressionRatio(inflated.length, payload.length)) {
+        throw new Error('ZIP 条目压缩比超过上限（疑似压缩炸弹）');
+      }
       this.totalInflatedBytes += inflated.length;
       return inflated;
     }
     throw new Error('不支持的 ZIP 压缩方式：' + entry.method);
+  }
+
+  /**
+   * True when the entry inflates more than the allowed ratio. Small entries
+   * are exempt so that legitimate high-compression text is never rejected.
+   */
+  private exceedsCompressionRatio(uncompressedSize: number, compressedSize: number): boolean {
+    if (uncompressedSize <= ZipArchive.RATIO_GUARD_MIN_BYTES) {
+      return false;
+    }
+    return uncompressedSize > Math.max(compressedSize, 1) * this.maxCompressionRatio;
   }
 
   read(name: string): Uint8Array | null {

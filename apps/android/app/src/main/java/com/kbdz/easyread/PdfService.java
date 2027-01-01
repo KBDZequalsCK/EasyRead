@@ -9,11 +9,8 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -221,51 +218,7 @@ public class PdfService {
     }
 
     private static void trimCache(File root, long maxBytes, int maxFiles, File keep) {
-        try {
-            List<File> files = new ArrayList<>();
-            collectFiles(root, 0, files);
-            long totalBytes = 0;
-            for (File file : files) {
-                totalBytes += file.length();
-            }
-            if (files.size() <= maxFiles && totalBytes <= maxBytes) {
-                return;
-            }
-            files.sort(Comparator.comparingLong(File::lastModified));
-            String keepPath = keep.getAbsolutePath();
-            int remainingCount = files.size();
-            for (File file : files) {
-                if (remainingCount <= maxFiles && totalBytes <= maxBytes) {
-                    break;
-                }
-                if (file.getAbsolutePath().equals(keepPath)) {
-                    continue;
-                }
-                long length = file.length();
-                if (file.delete()) {
-                    totalBytes -= length;
-                    remainingCount--;
-                }
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void collectFiles(File dir, int depth, List<File> out) {
-        if (dir == null || depth > 2 || !dir.isDirectory()) {
-            return;
-        }
-        File[] entries = dir.listFiles();
-        if (entries == null) {
-            return;
-        }
-        for (File entry : entries) {
-            if (entry.isDirectory()) {
-                collectFiles(entry, depth + 1, out);
-            } else {
-                out.add(entry);
-            }
-        }
+        CacheTrim.trim(root, maxBytes, maxFiles, keep);
     }
 
     public void clear(String path) {

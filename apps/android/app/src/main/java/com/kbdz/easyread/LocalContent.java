@@ -169,31 +169,91 @@ public class LocalContent {
      * Injects the per-process bridge token immediately before the main bundle
      * script. Only hex tokens are accepted so the snippet cannot break out of
      * the script or string literal. The on-disk index.html never has it.
+     *
+     * The page also gets a content security policy with a fresh nonce, and
+     * the inline snippet carries that nonce, so the parent page does not have
+     * to allow inline scripts in general.
      */
     static String injectBridgeToken(String html, String token) {
         if (html == null) {
             return "";
         }
+        String nonce = randomNonce();
+        String page = applyParentCsp(html, nonce);
         if (token == null || token.length() == 0) {
-            return html;
+            return page;
         }
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
             boolean hexChar = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
             if (!hexChar) {
-                return html;
+                return page;
             }
         }
-        String snippet = "<script id=\"er-boot\" data-er-token=\"1\">window.__EASYREAD_BOOT_TOKEN__=\""
-                + token + "\";</script>\n";
-        int at = html.indexOf("<script");
+        String snippet = "<script id=\"er-boot\" data-er-token=\"1\" nonce=\"" + nonce + "\">"
+                + "window.__EASYREAD_BOOT_TOKEN__=\"" + token + "\";</script>\n";
+        int at = page.indexOf("<script");
         if (at < 0) {
-            at = html.lastIndexOf("</body>");
+            at = page.lastIndexOf("</body>");
         }
         if (at < 0) {
-            return html + snippet;
+            return page + snippet;
         }
-        return html.substring(0, at) + snippet + html.substring(at);
+        return page.substring(0, at) + snippet + page.substring(at);
+    }
+
+    /** The placeholder in index.html that carries the policy of the page. */
+    static final String CSP_PLACEHOLDER = "__EASYREAD_PARENT_CSP__";
+
+    /**
+     * Puts the content security policy of the parent page in place.
+     *
+     * Without the placeholder there is nothing to fill in, and the page is
+     * returned unchanged so it keeps working instead of losing its scripts.
+     */
+    static String applyParentCsp(String html, String nonce) {
+        if (html == null || nonce == null || nonce.length() == 0) {
+            return html;
+        }
+        int at = html.indexOf(CSP_PLACEHOLDER);
+        if (at < 0) {
+            return html;
+        }
+        return html.substring(0, at) + parentCsp(nonce)
+                + html.substring(at + CSP_PLACEHOLDER.length());
+    }
+
+    /**
+     * The policy of the parent page.
+     *
+     * Only the app's own origin may be used, the inline scripts need the
+     * nonce and nothing may be loaded from the network.
+     */
+    static String parentCsp(String nonce) {
+        return "default-src 'none'; "
+                + "script-src 'self' 'nonce-" + nonce + "'; "
+                + "style-src 'self' 'unsafe-inline'; "
+                + "img-src 'self' data: blob:; "
+                + "font-src 'self' data:; "
+                + "media-src 'self'; "
+                + "connect-src 'self'; "
+                + "frame-src 'self'; "
+                + "child-src 'self'; "
+                + "object-src 'none'; "
+                + "base-uri 'none'; "
+                + "form-action 'none'";
+    }
+
+    /** A fresh random nonce for the content security policy. */
+    static String randomNonce() {
+        byte[] random = new byte[16];
+        new java.security.SecureRandom().nextBytes(random);
+        StringBuilder builder = new StringBuilder(random.length * 2);
+        for (byte value : random) {
+            builder.append(Character.forDigit((value >> 4) & 0xF, 16));
+            builder.append(Character.forDigit(value & 0xF, 16));
+        }
+        return builder.toString();
     }
 
     /**

@@ -188,6 +188,8 @@ class FakeHost {
     this.shelf = [];
     this.models = new Map();
     this.pageCounts = new Map();
+    this.filePageCounts = new Map();
+    this.comicPageCount = 0;
     this.removed = [];
     this.booksSeq = 1;
     this.cfg = { server: 'https://dav.jianguoyun.com/dav/', username: 'user', password: 'pass', deviceId: '' };
@@ -238,6 +240,11 @@ class FakeHost {
   shownPercentOf(b) { return b.shown !== undefined ? b.shown : -1; }
   setShownPercentOf(b, v) { b.shown = v; }
   pdfPageCountOf(b) { return this.pageCounts.get(b.id) || 0; }
+  async pageCountOfFile(path, format) {
+    if (this.filePageCounts.has(path)) { return this.filePageCounts.get(path); }
+    // The real clients count the pages of the local file.
+    return String(format || '').toUpperCase() === 'CBZ' ? this.comicPageCount : 0;
+  }
   textModelOf(b) { return this.models.get(b.id) || null; }
   fileExists(p) { return Object.prototype.hasOwnProperty.call(this.files, p); }
   fileSize(p) { return this.fileExists(p) ? this.files[p].length : 0; }
@@ -341,6 +348,9 @@ test('deleteCloudBook writes a tombstone and removes the cloud blob', async () =
   const files = snap.get('files').arrayValue;
   assert.equal(files.length, 1);
   assert.equal(files[0].get('isRemove').asNumber(), 1);
+  const indexBooks = manifest.get('books');
+  assert.equal(indexBooks ? indexBooks.arrayValue.length : 0, 0,
+    'root manifest index omits deleted books instead of listing them as available');
 });
 
 test('a phone tombstone removes a matched book from the local shelf on download sync', async () => {
@@ -358,20 +368,49 @@ test('a phone tombstone removes a matched book from the local shelf on download 
   assert.deepEqual(host.removed, [b.id]);
 });
 
-test('a purged entry with only a tombstone record still removes a legacy local book', async () => {
-  const host = new FakeHost();
-  host.putLocal('/cache/cloud/三体.epub', 'book content A');
-  host.putShelfBook('/cache/cloud/三体.epub', '三体', { size: 13, objectID: '', addedAt: 500 });
-  const t = host.transportObj();
-  seedSnapshot(t, '20260101-120000-000', {
-    files: [{ objectID: 'gone-1', displayName: '三体', fileType: 'epub', fileSize: '13', isRemove: 0, updatedAt: 900 }],
-  }, false);
-  seedSnapshot(t, '20260102-120000-000', {
+test('a purged tombstone removes a book sharing its objectID, never a book only sharing its name and size', async () => {
+  // PROTOCOL.md 4.3: deletion matches hard identity only (objectID / path /
+  // sha256), never a title or size guess. Same objectID -> removed.
+  const known = new FakeHost();
+  known.putLocal('/cache/cloud/三体.epub', 'book content A');
+  known.putShelfBook('/cache/cloud/三体.epub', '三体（本地改过名）', { size: 13, objectID: 'gone-1', addedAt: 500 });
+  const t1 = known.transportObj();
+  seedSnapshot(t1, '20260102-120000-000', {
     files: [{ objectID: 'live-2', displayName: '别的书', fileType: 'epub', fileSize: '20', isRemove: 0, updatedAt: 2000 }],
     tombstones: [{ entity: 'file', objectID: 'gone-1', deletedAt: 1500 }],
   });
-  await new ZenSyncEngine(host).sync('download', null);
-  assert.equal(host.shelf.length, 0, 'legacy book matched from older snapshot is removed');
+  await new ZenSyncEngine(known).sync('download', null);
+  assert.equal(known.shelf.length, 0, 'book with the tombstoned objectID is removed');
+
+  // No objectID on the shelf record and the tombstone only shares a title and
+  // byte count -> the book must stay.
+  const unknown = new FakeHost();
+  unknown.putLocal('/cache/cloud/三体.epub', 'book content A');
+  unknown.putShelfBook('/cache/cloud/三体.epub', '三体', { size: 13, objectID: '', addedAt: 500 });
+  const t2 = unknown.transportObj();
+  seedSnapshot(t2, '20260102-120000-000', {
+    files: [{ objectID: 'live-2', displayName: '别的书', fileType: 'epub', fileSize: '20', isRemove: 0, updatedAt: 2000 }],
+    tombstones: [{ entity: 'file', objectID: 'gone-1', deletedAt: 1500 }],
+  });
+  await new ZenSyncEngine(unknown).sync('download', null);
+  assert.equal(unknown.shelf.length, 1, 'a book matched only by title and size is NOT deleted');
+
+  // An isRemove=1 entry on the server with the same name and byte count but a
+  // different (unknown-to-us) identity must not delete this book. Uses a record
+  // with no learned objectID and a non-cache path so the unrelated vanished-sweep
+  // rule is not what is being tested here.
+  const twin = new FakeHost();
+  twin.putLocal('/local/心理罪.epub', '1234567890123');
+  twin.putShelfBook('/local/心理罪.epub', '心理罪', { size: 13, objectID: '', addedAt: 500 });
+  const t3 = twin.transportObj();
+  seedSnapshot(t3, '20260102-120000-000', {
+    files: [
+      { objectID: 'someone-else-deleted', displayName: '心理罪', fileType: 'epub', fileSize: '13', isRemove: 1, updatedAt: 900 },
+    ],
+    tombstones: [],
+  }, true);
+  await new ZenSyncEngine(twin).sync('download', null);
+  assert.equal(twin.shelf.length, 1, 'an isRemove=1 twin with another objectID does not delete this book');
 });
 
 test('a deliberate rewind to the first page (0%) is pushed over newer cloud position', async () => {
@@ -409,6 +448,47 @@ test('download sync never re-downloads a book whose object is tombstoned', async
   const result = await new ZenSyncEngine(host).sync('download', null);
   assert.equal(result.downloadedBooks, 0, 'tombstoned book is not re-downloaded');
   assert.equal(host.shelf.length, 0);
+});
+
+test('deleteCloudBook still publishes a tombstone when the entry already left files, and never deletes a fuzzy twin', async () => {
+  // 1. Entry already purged from files, book still has its objectID -> tombstone published.
+  const host = new FakeHost();
+  host.putLocal('/local/a.epub', 'book content A');
+  const a = host.putShelfBook('/local/a.epub', '书A', { size: 13, objectID: 'gone-obj' });
+  a.progressUpdatedAt = 1;
+  const t = host.transportObj();
+  // Cloud has a DIFFERENT live book plus an unrelated live blob; the entry for gone-obj is already gone.
+  seedSnapshot(t, '20260101-120000-000', {
+    files: [{ objectID: 'other-live', displayName: '书A', fileType: 'epub', fileSize: '13', isRemove: 0, updatedAt: 1000 }],
+    tombstones: [],
+  });
+  const otherBlob = 'objects/books/other-blob.epub';
+  t.objects.set(otherBlob, utf8Encode('other bytes'));
+
+  const name = await new ZenSyncEngine(host).deleteCloudBook(a);
+  assert.ok(name !== null, 'tombstone snapshot published even when the entry left files');
+  const snap = JsonCodec.parse(utf8Decode(t.objects.get(
+    JsonCodec.parse(utf8Decode(t.objects.get('manifest.json'))).get('dataPath').asString())));
+  const files = snap.get('files').arrayValue;
+  assert.ok(files.some((f) => f.get('isRemove').asNumber() === 1 && f.get('objectID').asString() === 'gone-obj'),
+    'a tombstone files entry is written for gone-obj');
+  assert.ok(snap.get('tombstones').arrayValue.some((n) => n.get('objectID').asString() === 'gone-obj'),
+    'tombstones array also records gone-obj');
+  assert.equal(t.objects.get(otherBlob) !== undefined, true, 'a fuzzy twin live book is never deleted');
+
+  // 2. Without an objectID, an explicit delete refuses to guess by title/size.
+  const none = new FakeHost();
+  none.putLocal('/local/b.epub', 'b');
+  const b = none.putShelfBook('/local/b.epub', '书A', { size: 13, objectID: '' });
+  const t2 = none.transportObj();
+  seedSnapshot(t2, '20260101-120000-000', {
+    files: [{ objectID: 'real-cloud-book', displayName: '书A', fileType: 'epub', fileSize: '13', isRemove: 0, updatedAt: 1000 }],
+  });
+  const res = await new ZenSyncEngine(none).deleteCloudBook(b);
+  assert.equal(res, null, 'refuses to delete a cloud entry matched only by title and size');
+  const snap2 = JsonCodec.parse(utf8Decode(t2.objects.get(
+    JsonCodec.parse(utf8Decode(t2.objects.get('manifest.json'))).get('dataPath').asString())));
+  assert.equal(snap2.get('files').arrayValue[0].get('isRemove').asNumber(), 0, 'cloud entry left untouched');
 });
 
 test('deleteCloudBook refuses to delete a shared blob used by another live book', async () => {
@@ -545,10 +625,10 @@ test('cancel() during download aborts sync and never publishes a root manifest',
   assert.ok(result !== null);
 });
 
-test('purged history lookup reads Windows hex-suffixed snapshot folders', async () => {
+test('tombstones still remove by objectID when snapshots use Windows hex-suffixed names', async () => {
   const host = new FakeHost();
   host.putLocal('/cache/cloud/三体.epub', 'book content A');
-  host.putShelfBook('/cache/cloud/三体.epub', '三体', { size: 13, objectID: '', addedAt: 500 });
+  host.putShelfBook('/cache/cloud/三体.epub', '三体', { size: 13, objectID: 'gone-win', addedAt: 500 });
   const t = host.transportObj();
   // Older snapshot uses Windows yyyyMMdd-HHmmss-mmm-hex naming (3 numeric + hex suffix).
   seedSnapshot(t, '20261229-120000-123-abcdef', {
@@ -559,5 +639,170 @@ test('purged history lookup reads Windows hex-suffixed snapshot folders', async 
     tombstones: [{ entity: 'file', objectID: 'gone-win', deletedAt: 1500 }],
   }, true);
   await new ZenSyncEngine(host).sync('download', null);
-  assert.equal(host.shelf.length, 0, 'legacy book matched via Windows-named historical snapshot is removed');
+  assert.equal(host.shelf.length, 0, 'book with the tombstoned objectID is removed');
+});
+
+test('an unknown sync mode is rejected instead of silently syncing both ways', async () => {
+  const host = new FakeHost();
+  const engine = new ZenSyncEngine(host);
+  await assert.rejects(() => engine.sync('uplod', null),
+    (e) => /同步模式/.test(e.message), 'a typo must not fall through to the two way sync');
+  await assert.rejects(() => engine.sync('', null), (e) => /同步模式/.test(e.message));
+  assert.equal(host.lastSyncAt, 0, 'a rejected mode never starts a sync');
+
+  // The modes the clients use are accepted.
+  for (const mode of ['sync', 'both', 'auto', 'upload', 'download']) {
+    const local = new FakeHost();
+    local.putLocal('/cache/cloud/a.epub', 'book content A');
+    local.putShelfBook('/cache/cloud/a.epub', '云端书', { size: 13, objectID: 'obj-1' });
+    const t = local.transportObj();
+    seedSnapshot(t, '20261230-120000-000', {
+      files: [{ objectID: 'obj-1', displayName: '云端书', fileType: 'epub', fileSize: '13', isRemove: 0, updatedAt: 1000 }],
+    });
+    const result = await new ZenSyncEngine(local).sync(mode, null);
+    assert.ok(result !== null, 'mode ' + mode + ' is accepted');
+  }
+});
+
+test('cancelling a sync does not stop the next cleanup on the same engine', async () => {
+  const host = new FakeHost();
+  const t = host.transportObj();
+  const deadPath = 'objects/books/dead.epub';
+  t.objects.set(deadPath, utf8Encode('dead bytes'));
+  seedSnapshot(t, '20261230-120000-000', {
+    files: [{ objectID: 'dead-1', displayName: '已删除的书', fileType: 'epub', fileSize: '10',
+      isRemove: 1, updatedAt: 1000,
+      extraJSON: JSON.stringify({ webdav: { path: deadPath, sha256: 'dead' } }) }],
+  });
+
+  const engine = new ZenSyncEngine(host);
+  let cancelled = false;
+  t.hooks.push((spec) => {
+    if (!cancelled && spec.method === 'GET' && spec.url.indexOf('readerzen.json') >= 0) {
+      cancelled = true;
+      engine.cancel();
+    }
+    return null;
+  });
+  await assert.rejects(() => engine.sync('download', null), (e) => /取消/.test(e.message));
+
+  // The manual cleanup owns its own cancel flag, so it still runs.
+  const removed = await engine.cleanupOrphanBlobs();
+  assert.equal(removed, 1, 'the cleanup still removes the orphan after a cancelled sync');
+  assert.equal(t.objects.has(deadPath), false);
+});
+
+test('cancelling a cleanup leaves the next sync alone', async () => {
+  const host = new FakeHost();
+  const t = host.transportObj();
+  seedSnapshot(t, '20261230-120000-000', {
+    files: [{ objectID: 'live-1', displayName: '活着的书', fileType: 'epub', fileSize: '10', isRemove: 0, updatedAt: 1000 }],
+  });
+  host.putLocal('/local/b.epub', 'local book bytes');
+  host.putShelfBook('/local/b.epub', '本机书', { size: 16 });
+
+  const engine = new ZenSyncEngine(host);
+  let cancelled = false;
+  t.hooks.push((spec) => {
+    if (!cancelled && spec.method === 'PROPFIND' && spec.url.indexOf('objects/books') >= 0) {
+      cancelled = true;
+      engine.cancel();
+    }
+    return null;
+  });
+  await engine.cleanupOrphanBlobs();
+
+  // The cleanup's cancel flag is its own: the sync that follows is unaffected.
+  const result = await new ZenSyncEngine(host).sync('upload', null);
+  assert.ok(result.uploadedSnapshot.length > 0, 'the sync after a cancelled cleanup runs normally');
+});
+
+test('a PDF with an unknown page count never writes a polluted progress to the cloud', async () => {
+  const host = new FakeHost();
+  host.putLocal('/local/a.pdf', 'pdf bytes');
+  host.putShelfBook('/local/a.pdf', '一本书', { size: 9, format: 'PDF', shown: 0.42, progress: 0.42 });
+  const t = host.transportObj();
+
+  await new ZenSyncEngine(host).sync('upload', null);
+
+  const name = latestSnapshotName(t);
+  const snap = JsonCodec.parse(utf8Decode(t.objects.get('snapshots/' + name + '/readerzen.json')));
+  const files = snap.get('files').arrayValue;
+  assert.equal(files.length, 1);
+  assert.equal(files[0].get('progress'), null,
+    'no progress is written when the page count is unknown (the shelf display value is not a page percent)');
+});
+
+test('a PDF push over an existing cloud entry leaves the cloud progress alone', async () => {
+  const host = new FakeHost();
+  host.putLocal('/local/a.pdf', 'pdf bytes');
+  const book = host.putShelfBook('/local/a.pdf', '一本书', { size: 9, format: 'PDF', shown: 0.42, progress: 0.42 });
+  book.objectID = 'pdf-1';
+  const t = host.transportObj();
+  seedSnapshot(t, '20261230-120000-000', {
+    files: [{ objectID: 'pdf-1', displayName: '一本书', fileType: 'pdf', fileSize: '9',
+      progress: '30', readPage: 3, isRemove: 0, updatedAt: 1000 }],
+  });
+
+  const result = await new ZenSyncEngine(host).sync('upload', null);
+
+  const name = latestSnapshotName(t);
+  const snap = JsonCodec.parse(utf8Decode(t.objects.get('snapshots/' + name + '/readerzen.json')));
+  const files = snap.get('files').arrayValue;
+  assert.equal(files.length, 1);
+  assert.equal(files[0].get('progress').asString(), '30', 'the cloud page percent is not overwritten');
+  assert.equal(files[0].get('readPage').asNumber(), 3, 'the cloud page number is kept');
+  assert.equal(files[0].get('updatedAt').asNumber(), 1000,
+    'the cloud entry is not touched at all, so its timestamp does not look fresher than it is');
+  assert.equal(result.pushed, 0, 'nothing was pushed');
+  assert.equal(result.uploadedSnapshot, '', 'no snapshot is published for a push that changed nothing');
+});
+
+test('a downloaded PDF or CBZ keeps no shelf display percentage', async () => {
+  const host = new FakeHost();
+  const t = host.transportObj();
+  const content = utf8Encode('pdf bytes');
+  const sha = sha256Hex(content);
+  t.objects.set(`objects/books/${sha}.pdf`, content);
+  seedSnapshot(t, '20261230-120000-000', {
+    files: [{ objectID: 'pdf-1', displayName: 'PDF书', fileType: 'pdf', fileSize: String(content.length),
+      isRemove: 0, progress: '30', updatedAt: 1000,
+      extraJSON: JSON.stringify({ webdav: { path: `objects/books/${sha}.pdf`, sha256: sha } }) }],
+  });
+
+  await new ZenSyncEngine(host).sync('download', null);
+  const book = host.shelf[0];
+  assert.equal(book.format, 'PDF');
+  assert.equal(book.shown, -1, 'a page based book keeps no separate display percentage');
+});
+
+test('a foreign snapshot with a same named local book never sweeps the local shelf', async () => {
+  const host = new FakeHost();
+  host.putLocal('/cache/cloud/同名.epub', 'local bytes');
+  host.putShelfBook('/cache/cloud/同名.epub', '同名', { size: 11, objectID: '' });
+  const t = host.transportObj();
+  seedSnapshot(t, '20261230-120000-000', {
+    files: [{ objectID: 'foreign-1', displayName: '同名', fileType: 'epub', fileSize: '11', isRemove: 0, updatedAt: 1000 }],
+  });
+
+  const result = await new ZenSyncEngine(host).sync('download', null);
+  assert.equal(host.shelf.length, 1, 'a local book without a hard identity is never swept');
+  assert.deepEqual(result.removedBookIds, []);
+});
+
+test('a snapshot anchored by an objectID may still sweep a vanished cloud mirror', async () => {
+  const host = new FakeHost();
+  host.putLocal('/cache/cloud/anchor.epub', 'anchor bytes');
+  host.putShelfBook('/cache/cloud/anchor.epub', '锚定书', { size: 11, objectID: 'anchor-1' });
+  host.putLocal('/cache/cloud/gone.epub', 'gone bytes');
+  host.putShelfBook('/cache/cloud/gone.epub', '消失书', { size: 13, objectID: 'gone-1' });
+  const t = host.transportObj();
+  seedSnapshot(t, '20261230-120000-000', {
+    files: [{ objectID: 'anchor-1', displayName: '锚定书', fileType: 'epub', fileSize: '11', isRemove: 0, updatedAt: 1000 }],
+  });
+
+  const result = await new ZenSyncEngine(host).sync('download', null);
+  assert.equal(result.removedBookIds.length, 1, 'the vanished cloud mirror is swept');
+  assert.ok(!host.shelf.some((b) => b.objectID === 'gone-1'));
+  assert.ok(host.shelf.some((b) => b.objectID === 'anchor-1'));
 });

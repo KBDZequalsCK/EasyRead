@@ -27,4 +27,6 @@ await build({
 });
 await copyFile(resolve(here, 'index.html'), resolve(outDir, 'index.html'));
 await copyFile(resolve(here, 'src/styles.css'), resolve(outDir, 'styles.css'));
+// The stylesheet imports the shared palette, so it travels with it.
+await copyFile(resolve(here, 'src/styles/tokens.css'), resolve(outDir, 'tokens.css'));
 console.log('EasyRead web assets written to ' + outDir);

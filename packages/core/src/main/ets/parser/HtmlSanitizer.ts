@@ -89,6 +89,24 @@ const LEGACY_NO_SEMICOLON: Set<string> = stringSet([
   'amp', 'lt', 'gt', 'quot', 'nbsp'
 ]);
 
+/**
+ * Maps a numeric character reference to a valid Unicode code point.
+ * NUL, values above U+10FFFF and the UTF-16 surrogate range become U+FFFD,
+ * which is the HTML5 / WHATWG rule for numeric character references.
+ * Shared by every decoder so one bad reference can never throw a RangeError
+ * and take the whole book down.
+ */
+export function safeCodePoint(codePoint: number): number {
+  if (!isFinite(codePoint) || codePoint <= 0 || codePoint > 0x10FFFF) {
+    return 0xFFFD;
+  }
+  const value = Math.floor(codePoint);
+  if (value < 0xD800 || value > 0xDFFF) {
+    return value;
+  }
+  return 0xFFFD;
+}
+
 class HtmlToken {
   type: number = TOKEN_TEXT;
   text: string = '';
@@ -358,7 +376,11 @@ export class HtmlSanitizer {
     return out.join('');
   }
 
-  /** Returns safe URL or '' (drop attribute). kind: 'link' or 'image'. */
+  /**
+   * Returns safe URL or '' (drop attribute). kind: 'link' or 'image' (or 'stylesheet').
+   * Images allow relative paths, #fragments, whitelisted bitmap data: URLs,
+   * remote https: URLs and plain http: only on loopback (127.0.0.1/localhost/[::1]).
+   */
   static safeUrl(value: string, kind: string): string {
     const original = value.trim();
     if (original.length === 0) {
@@ -374,8 +396,14 @@ export class HtmlSanitizer {
     if (/^data:/i.test(normalized)) {
       return kind === 'image' && HtmlSanitizer.isSafeImageDataUrl(normalized) ? original : '';
     }
-    if (/^https?:/i.test(normalized)) {
-      return kind === 'link' ? original : '';
+    if (/^https:/i.test(normalized)) {
+      return kind === 'link' || kind === 'image' ? original : '';
+    }
+    if (/^http:/i.test(normalized)) {
+      if (kind === 'link' || (kind === 'image' && HtmlSanitizer.isLoopbackHttpUrl(normalized))) {
+        return original;
+      }
+      return '';
     }
     if (/^(?:mailto|tel):/i.test(normalized)) {
       return kind === 'link' ? original : '';
@@ -763,7 +791,7 @@ export class HtmlSanitizer {
           }
           next += 1;
         }
-        const cp = value > 0 && value <= 0x10FFFF && (value < 0xD800 || value > 0xDFFF) ? value : 0xFFFD;
+        const cp = safeCodePoint(value);
         out.push(String.fromCodePoint(cp));
       } else {
         out.push(css.charAt(next));
@@ -788,7 +816,7 @@ export class HtmlSanitizer {
   }
 
   private static normalizedUrl(value: string): string {
-    let text = HtmlSanitizer.decodeEntitiesOnce(value)
+    let text = decodeEntitiesOnce(value)
       .replace(/[\u0000-\u0020\u007f-\u009f]/g, '');
     for (let i = 0; i < 3; i++) {
       try {
@@ -806,6 +834,10 @@ export class HtmlSanitizer {
 
   private static isSafeImageDataUrl(value: string): boolean {
     return /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]+$/i.test(value);
+  }
+
+  private static isLoopbackHttpUrl(normalized: string): boolean {
+    return /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?(?:[/?#]|$)/i.test(normalized);
   }
 
   private static skipBalancedElement(reader: HtmlTokenReader, tag: string): number {
@@ -897,8 +929,10 @@ export class HtmlSanitizer {
           continue;
         }
         let candidate = value;
-        if (resolveResource !== null && name === 'src' &&
-          value.trim().indexOf('data:') !== 0 && value.trim().indexOf('#') !== 0) {
+        const normalizedValue = HtmlSanitizer.normalizedUrl(value);
+        const keepDirect = normalizedValue.indexOf('data:') === 0 ||
+          normalizedValue.indexOf('#') === 0 || /^https?:/i.test(normalizedValue);
+        if (resolveResource !== null && name === 'src' && !keepDirect) {
           candidate = resolveResource(value);
         }
         outputValue = HtmlSanitizer.safeUrl(candidate, 'image');
@@ -1011,7 +1045,7 @@ export class HtmlSanitizer {
       }
       seen.add(name);
       names.push(name);
-      values.push(HtmlSanitizer.decodeEntitiesOnce(rawValue));
+      values.push(decodeEntitiesOnce(rawValue));
     }
   }
 
@@ -1051,127 +1085,130 @@ export class HtmlSanitizer {
       .replace(/'/g, '&#39;');
   }
 
-  /**
-   * HTML5-style single-pass attribute entity decoding. Never re-scans decoded
-   * characters, so `&amp;lt;` becomes literal `&lt;` (not `<`). Numeric refs
-   * allow a missing semicolon per HTML5; legacy named refs without semicolon
-   * follow the attribute rule (not followed by alnum or '=').
-   */
-  private static decodeEntitiesOnce(text: string): string {
-    if (text.indexOf('&') < 0) {
-      return text;
-    }
-    const parts: string[] = [];
-    const length = text.length;
-    let cursor = 0;
-    while (cursor < length) {
-      const amp = text.indexOf('&', cursor);
-      if (amp < 0) {
-        parts.push(text.substring(cursor));
-        break;
-      }
-      if (amp > cursor) {
-        parts.push(text.substring(cursor, amp));
-      }
-      const match = HtmlSanitizer.matchEntityAt(text, amp);
-      if (match !== null) {
-        parts.push(match.value);
-        cursor = match.end;
-      } else {
-        parts.push('&');
-        cursor = amp + 1;
-      }
-    }
-    return parts.join('');
+}
+
+/**
+ * HTML5-style single-pass entity decoding. Never re-scans decoded characters,
+ * so `&amp;lt;` becomes the literal text `&lt;` (not `<`). Numeric references
+ * may omit the semicolon per HTML5; legacy named references without a
+ * semicolon follow the attribute rule (not followed by alnum or '=').
+ *
+ * This is the only entity decoder in the core: the sanitizer, the HTML text
+ * extractor and the XML reader resolve references with the same rules, so the
+ * extracted text matches what the browser DOM shows.
+ */
+export function decodeEntitiesOnce(text: string): string {
+  if (text.indexOf('&') < 0) {
+    return text;
   }
+  const parts: string[] = [];
+  const length = text.length;
+  let cursor = 0;
+  while (cursor < length) {
+    const amp = text.indexOf('&', cursor);
+    if (amp < 0) {
+      parts.push(text.substring(cursor));
+      break;
+    }
+    if (amp > cursor) {
+      parts.push(text.substring(cursor, amp));
+    }
+    const match = matchEntityAt(text, amp);
+    if (match !== null) {
+      parts.push(match.value);
+      cursor = match.end;
+    } else {
+      parts.push('&');
+      cursor = amp + 1;
+    }
+  }
+  return parts.join('');
+}
 
-  private static matchEntityAt(text: string, amp: number): EntityMatch | null {
-    const length = text.length;
-    if (amp + 1 >= length) {
-      return null;
+function matchEntityAt(text: string, amp: number): EntityMatch | null {
+  const length = text.length;
+  if (amp + 1 >= length) {
+    return null;
+  }
+  const next = text.charCodeAt(amp + 1);
+  if (next === 0x23) {
+    // Numeric character reference: &#123; / &#x1F600;
+    let pos = amp + 2;
+    let base = 10;
+    if (pos < length && (text.charCodeAt(pos) === 0x78 || text.charCodeAt(pos) === 0x58)) {
+      base = 16;
+      pos += 1;
     }
-    const next = text.charCodeAt(amp + 1);
-    if (next === 0x23) {
-      // Numeric character reference: &#123; / &#x1F600;
-      let pos = amp + 2;
-      let base = 10;
-      if (pos < length && (text.charCodeAt(pos) === 0x78 || text.charCodeAt(pos) === 0x58)) {
-        base = 16;
-        pos += 1;
+    const digitsStart = pos;
+    let codePoint = 0;
+    while (pos < length) {
+      const code = text.charCodeAt(pos);
+      let digit = -1;
+      if (code >= 48 && code <= 57) {
+        digit = code - 48;
+      } else if (base === 16 && code >= 65 && code <= 70) {
+        digit = code - 65 + 10;
+      } else if (base === 16 && code >= 97 && code <= 102) {
+        digit = code - 97 + 10;
       }
-      const digitsStart = pos;
-      let codePoint = 0;
-      while (pos < length) {
-        const code = text.charCodeAt(pos);
-        let digit = -1;
-        if (code >= 48 && code <= 57) {
-          digit = code - 48;
-        } else if (base === 16 && code >= 65 && code <= 70) {
-          digit = code - 65 + 10;
-        } else if (base === 16 && code >= 97 && code <= 102) {
-          digit = code - 97 + 10;
-        }
-        if (digit < 0 || digit >= base) {
-          break;
-        }
-        if (codePoint <= 0x110000) {
-          codePoint = codePoint * base + digit;
-        }
-        pos += 1;
-      }
-      if (pos === digitsStart) {
-        return null;
-      }
-      if (pos < length && text.charCodeAt(pos) === 0x3B) {
-        pos += 1;
-      }
-      const valid = codePoint > 0 && codePoint <= 0x10FFFF &&
-        (codePoint < 0xD800 || codePoint > 0xDFFF);
-      const match = new EntityMatch();
-      match.value = String.fromCodePoint(valid ? codePoint : 0xFFFD);
-      match.end = pos;
-      return match;
-    }
-
-    if (!(next >= 65 && next <= 90) && !(next >= 97 && next <= 122)) {
-      return null;
-    }
-    let nameEnd = amp + 1;
-    while (nameEnd < length) {
-      const code = text.charCodeAt(nameEnd);
-      const isAlphaNum = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
-        (code >= 48 && code <= 57);
-      if (!isAlphaNum) {
+      if (digit < 0 || digit >= base) {
         break;
       }
-      nameEnd += 1;
-    }
-    const hasSemicolon = nameEnd < length && text.charCodeAt(nameEnd) === 0x3B;
-    const name = text.substring(amp + 1, nameEnd);
-    const value = NAMED_ENTITIES.get(name);
-    if (value === undefined) {
-      return null;
-    }
-    if (hasSemicolon) {
-      const match = new EntityMatch();
-      match.value = value;
-      match.end = nameEnd + 1;
-      return match;
-    }
-    if (LEGACY_NO_SEMICOLON.has(name) && nameEnd < length) {
-      const after = text.charCodeAt(nameEnd);
-      const isAlnumOrEq = (after >= 48 && after <= 57) || (after >= 65 && after <= 90) ||
-        (after >= 97 && after <= 122) || after === 0x3D;
-      if (isAlnumOrEq) {
-        return null;
+      if (codePoint <= 0x110000) {
+        codePoint = codePoint * base + digit;
       }
+      pos += 1;
     }
-    if (!hasSemicolon && !LEGACY_NO_SEMICOLON.has(name)) {
+    if (pos === digitsStart) {
       return null;
+    }
+    if (pos < length && text.charCodeAt(pos) === 0x3B) {
+      pos += 1;
     }
     const match = new EntityMatch();
-    match.value = value;
-    match.end = nameEnd;
+    match.value = String.fromCodePoint(safeCodePoint(codePoint));
+    match.end = pos;
     return match;
   }
+
+  if (!(next >= 65 && next <= 90) && !(next >= 97 && next <= 122)) {
+    return null;
+  }
+  let nameEnd = amp + 1;
+  while (nameEnd < length) {
+    const code = text.charCodeAt(nameEnd);
+    const isAlphaNum = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57);
+    if (!isAlphaNum) {
+      break;
+    }
+    nameEnd += 1;
+  }
+  const hasSemicolon = nameEnd < length && text.charCodeAt(nameEnd) === 0x3B;
+  const name = text.substring(amp + 1, nameEnd);
+  const value = NAMED_ENTITIES.get(name);
+  if (value === undefined) {
+    return null;
+  }
+  if (hasSemicolon) {
+    const match = new EntityMatch();
+    match.value = value;
+    match.end = nameEnd + 1;
+    return match;
+  }
+  if (LEGACY_NO_SEMICOLON.has(name) && nameEnd < length) {
+    const after = text.charCodeAt(nameEnd);
+    const isAlnumOrEq = (after >= 48 && after <= 57) || (after >= 65 && after <= 90) ||
+      (after >= 97 && after <= 122) || after === 0x3D;
+    if (isAlnumOrEq) {
+      return null;
+    }
+  }
+  if (!hasSemicolon && !LEGACY_NO_SEMICOLON.has(name)) {
+    return null;
+  }
+  const match = new EntityMatch();
+  match.value = value;
+  match.end = nameEnd;
+  return match;
 }

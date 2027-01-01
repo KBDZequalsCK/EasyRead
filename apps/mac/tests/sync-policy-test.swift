@@ -114,6 +114,70 @@ struct SyncPolicyTest {
               TombstoneRule.isTombstoned(mergedIDs, objectID: "dead1", entryUpdatedAt: 799) &&
               !TombstoneRule.isTombstoned(mergedIDs, objectID: "dead1", entryUpdatedAt: 801))
 
+        // A publish attempt merges the baseline with the desired list and the
+        // next attempt feeds the already merged list back in. Non-file records
+        // have to stay at one copy each, otherwise every publish multiplies
+        // them.
+        let nonFileBase: [[String: Any]] = [
+            ["entity": "file", "objectID": "live1", "deletedAt": 100],
+            ["entity": "bookmark", "objectID": "bm1", "deletedAt": 77],
+        ]
+        var roundMerged = TombstoneRule.mergeTombstones([nonFileBase, nonFileBase])
+        check("mergeTombstones does not duplicate identical records", roundMerged.count == 2)
+        for _ in 0..<8 {
+            roundMerged = TombstoneRule.mergeTombstones([nonFileBase, roundMerged])
+        }
+        check("repeated tombstone merges do not multiply non-file records",
+              roundMerged.count == 2)
+        let distinctMerged = TombstoneRule.mergeTombstones([
+            [["entity": "bookmark", "objectID": "bm1", "deletedAt": 1]],
+            [["entity": "bookmark", "objectID": "bm2", "deletedAt": 2]],
+        ])
+        check("mergeTombstones keeps non-file records with different content",
+              distinctMerged.count == 2)
+
+        // MARK: 2b. Repairing cloud shelf records whose local file is missing.
+        let repairFiles: [[String: Any]] = [
+            ["objectID": "m1", "fileType": "mobi", "isRemove": 0, "updatedAt": 100],
+            ["objectID": "m2", "fileType": "mobi", "isRemove": 0, "updatedAt": 100],
+            ["objectID": "m3", "fileType": "mobi", "isRemove": 0, "updatedAt": 100],
+            ["objectID": "m4", "fileType": "mobi", "isRemove": 0, "updatedAt": 100],
+            ["objectID": "m5", "fileType": "mobi", "isRemove": 1, "updatedAt": 100],
+            ["objectID": "m6", "fileType": "mobi", "isRemove": 0, "updatedAt": 50],
+        ]
+        let repairPlan = ZenSyncPolicy.mirrorRepairPlan(
+            books: [
+                (path: "/c/m1.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: 0),
+                (path: "/c/m2.mobi", isCloudShelf: true, localBytes: 5000, matchedEntryIndex: 1),
+                (path: "/local/m3.mobi", isCloudShelf: false, localBytes: 0, matchedEntryIndex: 2),
+                (path: "/c/m4.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: 3),
+                (path: "/c/m5.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: 4),
+                (path: "/c/m6.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: 5),
+                (path: "/c/nil.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: nil),
+            ],
+            files: repairFiles,
+            tombstonedIDs: ["m6": 500],
+            supportedFormats: ["mobi"]
+        )
+        check("missing cloud mirror files are scheduled to be downloaded again",
+              repairPlan.map { $0.objectID } == ["m1", "m4"])
+        check("repair downloads go back to the path the shelf record already uses",
+              repairPlan.first.map { $0.destinationPath } == "/c/m1.mobi")
+        check("tombstoned, removed and unmatched entries are never repaired",
+              !repairPlan.contains { $0.objectID == "m5" || $0.objectID == "m6" })
+
+        let dupPlan = ZenSyncPolicy.mirrorRepairPlan(
+            books: [
+                (path: "/c/a.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: 0),
+                (path: "/c/b.mobi", isCloudShelf: true, localBytes: 0, matchedEntryIndex: 0),
+            ],
+            files: repairFiles,
+            tombstonedIDs: [:],
+            supportedFormats: ["mobi"]
+        )
+        check("two records matching the same entry repair it only once",
+              dupPlan.count == 1 && dupPlan[0].destinationPath == "/c/a.mobi")
+
         // MARK: 3. Shelf removal + anchor guard.
         func shelfBook(
             _ label: String,
@@ -491,7 +555,7 @@ struct SyncPolicyTest {
         }
 
 
-        // MARK: 7. Unified ZenPositionRules.positionPayload with localTextAnchor priority.
+        // MARK: 7. Test-only reference ZenPositionRules.positionPayload with localTextAnchor priority (production uses CorePositionBridge).
         let ch1 = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
         let ch2 = "TargetAnchorSentence appears here in chapter two for exact match."
         let posModel = ZenPositionModel(

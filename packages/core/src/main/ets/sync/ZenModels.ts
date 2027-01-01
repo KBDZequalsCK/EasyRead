@@ -67,4 +67,6 @@ export class SyncResult {
   removedBookIds: string[] = [];
   uploadedSnapshot: string = '';
   manifestWarning: string = '';
+  /** Leftover cloud blob files removed by the post-sync cleanup passes. */
+  orphanBlobsRemoved: number = 0;
 }

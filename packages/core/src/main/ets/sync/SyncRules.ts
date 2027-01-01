@@ -165,17 +165,20 @@ export class SyncRules {
     return bytes + ' B';
   }
   static remoteSizeMatches(entry: JsonNode, localBytes: number): boolean {
+    return SyncRules.remoteSizeMatchesNode(entry.get('fileSize'), localBytes);
+  }
+  /** The same size rule, on an already looked up `fileSize` node. */
+  static remoteSizeMatchesNode(sizeNode: JsonNode | null, localBytes: number): boolean {
     if (localBytes <= 0) {
       return false;
     }
-    const value = entry.get('fileSize');
-    if (value === null) {
+    if (sizeNode === null) {
       return false;
     }
-    if (value.kind === JsonKind.NUMBER) {
-      return Math.trunc(value.numberValue) === localBytes;
+    if (sizeNode.kind === JsonKind.NUMBER) {
+      return Math.trunc(sizeNode.numberValue) === localBytes;
     }
-    const text = value.asString().trim();
+    const text = sizeNode.asString().trim();
     if (text.length === 0) {
       return false;
     }
@@ -293,6 +296,23 @@ export class SyncRules {
     }
     return display;
   }
+  /**
+   * Hard-identity match for deletion decisions (PROTOCOL.md 4.3): only an
+   * exact `objectID` match counts, never a title or size resemblance.
+   */
+  static matchByObjectID(objectID: string, files: JsonNode[]): number {
+    const id = objectID.trim();
+    if (id.length === 0) {
+      return -1;
+    }
+    for (let index = 0; index < files.length; index++) {
+      if (SyncRules.str(files[index], 'objectID', '').trim() === id) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
   static matchIndex(book: ZenMatchBook, files: JsonNode[], localBytes: number): number {
     const format = book.format.toLowerCase();
     const bookObjectID = book.objectID.trim();
@@ -311,7 +331,9 @@ export class SyncRules {
       // cloud book matched even when the display name no longer agrees.
       const idMatches = bookObjectID.length > 0 &&
         SyncRules.str(entry, 'objectID', '').trim() === bookObjectID;
-      if (score <= 0 && !sizeMatches && !idMatches) {
+      // Size alone is never a reason to pair two entries: two different books
+      // of the same format often share a byte count. Size only breaks ties.
+      if (score <= 0 && !idMatches) {
         continue;
       }
       let total = 10 + score;
@@ -379,7 +401,10 @@ export class SyncRules {
       payload.readPage = page;
       payload.readChapter = 0;
       payload.readText = '';
-      return SyncRules.withShownPercent(input.shownPercent, payload);
+      // A page-based book has no separate display percentage: `percent` is
+      // the native one, so the reading end can recover the page from
+      // `readPage` and the local page count.
+      return payload;
     }
     if (model === null) {
       return null;
@@ -421,6 +446,51 @@ export class SyncRules {
     }
     return Math.min(Math.max(percent / 100, 0), 1);
   }
+  /**
+   * Cloud entries that must be downloaded again because a shelf record that
+   * matches them has no local file.
+   *
+   * Such entries are "matched", so the ordinary missing-book pass skips them.
+   * Without this pass a shelf record pointing at a deleted or never-downloaded
+   * file stays unopenable forever. Only live, non-tombstoned entries in a
+   * supported format are returned, and each entry is returned once.
+   */
+  static missingMirrorPlan(
+    shelf: Array<{ path: string; exists: boolean; matchedIndex: number }>,
+    files: Array<{ objectID: string; fileType: string; isRemove: number; updatedAt: number }>,
+    isTombstoned: (objectID: string, updatedAt: number) => boolean,
+    isSupportedFormat: (fileType: string) => boolean
+  ): Array<{ entryIndex: number; destinationPath: string; objectID: string; fileType: string }> {
+    const result: Array<{ entryIndex: number; destinationPath: string; objectID: string; fileType: string }> = [];
+    const seenEntries: Map<number, boolean> = new Map<number, boolean>();
+    const seenObjects: Map<string, boolean> = new Map<string, boolean>();
+    for (let i = 0; i < shelf.length; i++) {
+      const item = shelf[i];
+      if (item.exists || item.matchedIndex < 0 || item.matchedIndex >= files.length) {
+        continue;
+      }
+      if (seenEntries.get(item.matchedIndex) !== undefined) {
+        continue;
+      }
+      const entry = files[item.matchedIndex];
+      const objectID = entry.objectID;
+      if (entry.isRemove !== 0 || objectID.length === 0 ||
+          seenObjects.get(objectID) !== undefined ||
+          isTombstoned(objectID, entry.updatedAt) || !isSupportedFormat(entry.fileType)) {
+        continue;
+      }
+      seenEntries.set(item.matchedIndex, true);
+      seenObjects.set(objectID, true);
+      result.push({
+        entryIndex: item.matchedIndex,
+        destinationPath: item.path,
+        objectID: objectID,
+        fileType: entry.fileType,
+      });
+    }
+    return result;
+  }
+
   private static withShownPercent(shownPercent: number, payload: ZenPositionPayload | null): ZenPositionPayload | null {
     if (payload !== null && shownPercent >= 0) {
       payload.percent = Math.min(Math.max(shownPercent * 100, 0), 100);

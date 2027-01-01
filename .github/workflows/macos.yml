@@ -13,12 +13,14 @@ on:
       - 'apps/mac/**'
       - 'packages/spec/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - '.github/workflows/macos.yml'
   pull_request:
     paths:
       - 'apps/mac/**'
       - 'packages/spec/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
 
@@ -36,6 +38,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: packages/core/package-lock.json
+      - name: Install esbuild for the shared-core bundle
+        working-directory: packages/core
+        run: npm ci
       - name: Run the protocol and safety vectors
         run: ./apps/mac/tests/run-protocol-vectors.sh
 
@@ -46,6 +53,14 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: packages/core/package-lock.json
+      - name: Install esbuild for the shared-core bundle
+        working-directory: packages/core
+        run: npm ci
       - name: Build the universal binary
         working-directory: apps/mac
         env:

@@ -96,14 +96,12 @@ class ImageStore {
     if (this.loader === null || source.length === 0) {
       return null;
     }
-    const lower = source.toLowerCase();
-    if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('data:')) {
+    // Only local relative paths use imageLoader. http(s)/data/file URLs and
+    // protocol-relative URLs stay untouched here for HtmlSanitizer to judge.
+    if (/^[a-z][a-z0-9+.-]*:/i.test(source) || source.startsWith('//') || source.startsWith('\\')) {
       return null;
     }
-    let path = source;
-    if (lower.startsWith('file://')) {
-      path = source.substring(7);
-    }
+    const path = source;
     const bytes = this.loader(path);
     if (bytes === null || bytes.length === 0) {
       return null;
@@ -813,8 +811,9 @@ class MarkdownBuilder {
       const inner = this.renderBlocks(new BlockLines(itemLines, offsets), true);
       if (task !== null) {
         hasTaskItem = true;
-        const checked = task.checked ? ' checked' : '';
-        itemHTML.push('<li class="task-list-item"><input type="checkbox" disabled' + checked + '> ' + inner + '</li>');
+        const symbol = task.checked ? '☑' : '☐';
+        itemHTML.push('<li class="task-list-item"><span class="task-checkbox" aria-hidden="true">' +
+          symbol + '</span> ' + inner + '</li>');
       } else {
         itemHTML.push('<li>' + inner + '</li>');
       }
@@ -1079,6 +1078,7 @@ class InlineRenderer {
         const destination = match[1];
         return '<a href="' + HtmlText.escape(destination) + '">' + HtmlText.escape(destination) + '</a>';
       });
+    value = this.extractRawHtmlTags(value);
     value = HtmlText.escape(value);
     value = this.applyEmphasis(value);
     value = value.split(HARD_BREAK).join('<br>');
@@ -1126,8 +1126,99 @@ class InlineRenderer {
     return result;
   }
 
+  /**
+   * Keeps HTML-shaped tags (e.g. <br>, <sub>, <u>) as raw markup tokens so the
+   * final HtmlSanitizer.sanitizeBody pass can whitelist tags/attributes/URLs
+   * instead of showing escaped tag text. Isolated `<` (such as `1 < 2`) and
+   * unterminated/malformed tag openers stay in the stream and get escaped.
+   */
+  private extractRawHtmlTags(input: string): string {
+    const parts: string[] = [];
+    const length = input.length;
+    let index = 0;
+    while (index < length) {
+      const lt = input.indexOf('<', index);
+      if (lt < 0) {
+        parts.push(input.substring(index));
+        break;
+      }
+      if (lt > index) {
+        parts.push(input.substring(index, lt));
+      }
+      if (input.startsWith('<!--', lt)) {
+        const commentEnd = input.indexOf('-->', lt + 4);
+        if (commentEnd >= 0) {
+          index = commentEnd + 3;
+        } else {
+          parts.push('<');
+          index = lt + 1;
+        }
+        continue;
+      }
+      let p = lt + 1;
+      if (p < length && input.charAt(p) === '/') {
+        p += 1;
+      }
+      if (p >= length || !InlineRenderer.isAsciiAlpha(input.charCodeAt(p))) {
+        parts.push('<');
+        index = lt + 1;
+        continue;
+      }
+      p += 1;
+      while (p < length) {
+        const code = input.charCodeAt(p);
+        if (!InlineRenderer.isAsciiAlpha(code) && !(code >= 48 && code <= 57) &&
+          code !== 45 && code !== 58) {
+          break;
+        }
+        p += 1;
+      }
+      if (p < length) {
+        const afterName = input.charAt(p);
+        if (afterName !== ' ' && afterName !== '\t' && afterName !== '\n' &&
+          afterName !== '\r' && afterName !== '\f' && afterName !== '/' && afterName !== '>') {
+          parts.push('<');
+          index = lt + 1;
+          continue;
+        }
+      }
+      let quote = 0;
+      let end = -1;
+      let cursor = p;
+      while (cursor < length) {
+        const ch = input.charAt(cursor);
+        const code = input.charCodeAt(cursor);
+        if (quote !== 0) {
+          if (code === quote) {
+            quote = 0;
+          }
+        } else if (ch === '"' || ch === '\'') {
+          quote = code;
+        } else if (ch === '<') {
+          break;
+        } else if (ch === '>') {
+          end = cursor;
+          break;
+        }
+        cursor += 1;
+      }
+      if (end < 0) {
+        parts.push('<');
+        index = lt + 1;
+        continue;
+      }
+      parts.push(this.stash(input.substring(lt, end + 1)));
+      index = end + 1;
+    }
+    return parts.join('');
+  }
+
+  private static isAsciiAlpha(code: number): boolean {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  }
+
   private protectEscapes(text: string): string {
-    const escapable = '\\`*_{}[]()#+-.!~>|';
+    const escapable = '\\`*_{}[]()#+-.!~>|<';
     let result = '';
     let index = 0;
     while (index < text.length) {

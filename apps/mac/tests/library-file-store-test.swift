@@ -156,6 +156,118 @@ struct LibraryFileStoreTest {
               fm.fileExists(atPath: cacheDir.appendingPathComponent("subfolder").path))
         check("remainingBytes reports still-referenced cache size", cleanupResult.remainingBytes == Int64(keepData.count))
 
+
+        // 7. Regression: a store backed by its own `library.json` cleans the
+        // cache folder next to that file and never another folder (this used
+        // to clean the real ZenReaderBooks folder and wipe the user's books).
+        let isolatedDir = root.appendingPathComponent("isolated", isDirectory: true)
+        let ownCache = isolatedDir.appendingPathComponent("ZenReaderBooks", isDirectory: true)
+        try? fm.createDirectory(at: ownCache, withIntermediateDirectories: true)
+        let ownOrphan = ownCache.appendingPathComponent("own-orphan.epub")
+        try? Data("own".utf8).write(to: ownOrphan)
+        let foreignCache = root.appendingPathComponent("foreign-cache", isDirectory: true)
+        try? fm.createDirectory(at: foreignCache, withIntermediateDirectories: true)
+        let foreignBook = foreignCache.appendingPathComponent("user-book.mobi")
+        try? Data("user book".utf8).write(to: foreignBook)
+
+        let isolatedStore = LibraryStore(fileURL: isolatedDir.appendingPathComponent("library.json"))
+        let keepInOwn = LibraryBook(
+            id: UUID(), path: ownCache.appendingPathComponent("kept.epub").path,
+            title: "保留", format: "EPUB", author: "", progress: 0,
+            textProgress: 0, addedAt: Date(), source: .jianguoyun, zenObjectID: nil
+        )
+        let dropInOwn = LibraryBook(
+            id: UUID(), path: ownCache.appendingPathComponent("dropped.epub").path,
+            title: "移除", format: "EPUB", author: "", progress: 0,
+            textProgress: 0, addedAt: Date(), source: .jianguoyun, zenObjectID: nil
+        )
+        isolatedStore.add(keepInOwn)
+        isolatedStore.add(dropInOwn)
+        isolatedStore.remove(dropInOwn)
+        // The orphan created above is also removed once cleanup runs.
+        isolatedStore.remove(keepInOwn)
+        check("cleanup runs in the cache folder belonging to this store",
+              !fm.fileExists(atPath: ownOrphan.path))
+        check("a store with a custom library.json never cleans foreign cache folders",
+              fm.fileExists(atPath: foreignBook.path))
+
+        // 8. Regression: importing before removing keeps the freshly downloaded
+        // files. The old order (remove -> import) ran orphan cleanup over a
+        // shelf that did not contain the new records yet and deleted them.
+        let orderCache = root.appendingPathComponent("order-cache", isDirectory: true)
+        try? fm.createDirectory(at: orderCache, withIntermediateDirectories: true)
+        let oldPath = orderCache.appendingPathComponent("old.epub")
+        let newPath = orderCache.appendingPathComponent("new.epub")
+        try? Data("old".utf8).write(to: oldPath)
+        try? Data("new".utf8).write(to: newPath)
+        func cacheBook(_ name: String, path: String) -> LibraryBook {
+            LibraryBook(
+                id: UUID(), path: path, title: name, format: "EPUB", author: "",
+                progress: 0, textProgress: 0, addedAt: Date(), source: .jianguoyun, zenObjectID: nil
+            )
+        }
+        let oldBook = cacheBook("old", path: oldPath.path)
+        let newBook = cacheBook("new", path: newPath.path)
+        let orderStore = LibraryStore(fileURL: root.appendingPathComponent("order/library.json"), cacheDirectory: orderCache)
+        orderStore.add(oldBook)
+        // Same sequence as the sync completion handler in main.swift.
+        orderStore.add(newBook)
+        orderStore.remove(oldBook)
+        check("a file imported before removals survives orphan cleanup",
+              fm.fileExists(atPath: newPath.path))
+        check("removing a book still drops its unreferenced cache file",
+              !fm.fileExists(atPath: oldPath.path))
+        check("the shelf keeps the imported book and drops the removed one",
+              orderStore.books.count == 1 && orderStore.books[0].id == newBook.id)
+
+        // 9. A batch writes library.json once, with the same content.
+        let batchURL = root.appendingPathComponent("batch", isDirectory: true)
+            .appendingPathComponent("library.json")
+        let batchStore = LibraryStore(fileURL: batchURL)
+        var batchBooks: [LibraryBook] = []
+        for index in 0..<5 {
+            batchBooks.append(makeBook("b\(index)"))
+        }
+        batchStore.beginBatch()
+        for book in batchBooks {
+            batchStore.add(book)
+        }
+        // Inside the batch the file was not written yet.
+        check("a batch does not write library.json before it ends",
+              !fm.fileExists(atPath: batchURL.path))
+        batchStore.endBatch()
+        check("the batch wrote library.json", fm.fileExists(atPath: batchURL.path))
+        let batchReloaded = LibraryStore(fileURL: batchURL)
+        check("the batch wrote every book",
+              batchReloaded.books.count == batchBooks.count)
+        check("the batch wrote the books in the same order",
+              batchReloaded.books.map(\.title) == batchBooks.reversed().map(\.title))
+
+        // The batch must write exactly what the same changes write one by
+        // one.
+        let oneByOneURL = root.appendingPathComponent("onebyone", isDirectory: true)
+            .appendingPathComponent("library.json")
+        let oneByOneStore = LibraryStore(fileURL: oneByOneURL)
+        for book in batchBooks {
+            oneByOneStore.add(book)
+        }
+        check("the batch writes the same library.json as the changes one by one",
+              (try? Data(contentsOf: batchURL)) == (try? Data(contentsOf: oneByOneURL)))
+
+        // A batch that ends without a change writes nothing new.
+        let batchStamp = (try? fm.attributesOfItem(atPath: batchURL.path)[.modificationDate]) as? Date
+        batchStore.beginBatch()
+        batchStore.endBatch()
+        let batchStampAfter = (try? fm.attributesOfItem(atPath: batchURL.path)[.modificationDate]) as? Date
+        check("an empty batch does not touch library.json", batchStamp == batchStampAfter)
+
+        // Without a batch every change is written at once, as before.
+        let plainURL = root.appendingPathComponent("plain", isDirectory: true)
+            .appendingPathComponent("library.json")
+        let plainStore = LibraryStore(fileURL: plainURL)
+        plainStore.add(makeBook("p0"))
+        check("a change outside a batch is written at once", fm.fileExists(atPath: plainURL.path))
+
         print("library file store & cache orphan tests: \(checks) checks, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

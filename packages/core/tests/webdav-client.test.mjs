@@ -273,6 +273,30 @@ test('deleteObject deletes blobs and refuses paths outside objects/', async () =
   await assert.rejects(() => client.deleteObject('objects/../../escape'), WebDavError);
 });
 
+test('a path from the cloud cannot walk out of the library folder', async () => {
+  const { client, transport } = makeClient('zenreader');
+  const sent = [];
+  const original = transport.send;
+  transport.send = (spec) => {
+    sent.push(spec.url);
+    return original.call(transport, spec);
+  };
+
+  // A snapshot comes from another device, so the paths it records are
+  // untrusted input. A ".." segment would leave the library folder.
+  await assert.rejects(() => client.getText('snapshots/../../escape.json'), WebDavError);
+  await assert.rejects(() => client.download('objects/books/../../escape.epub'), WebDavError);
+  await assert.rejects(() => client.downloadTo('objects/../escape.epub', '/tmp/x'), WebDavError);
+  await assert.rejects(() => client.readSnapshotBody('snapshots/../../escape.json'), WebDavError);
+  assert.equal(sent.length, 0, 'no request may be sent for a path that walks out');
+
+  // A normal path still works.
+  transport.objects.set('manifest.json', utf8Encode('{"a":1}'));
+  await client.getText('manifest.json');
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].endsWith('/manifest.json'), sent[0]);
+});
+
 test('Basic auth header is UTF-8 base64 of account and app password', () => {
   assert.equal(base64Utf8('user:应用密码'), Buffer.from('user:应用密码', 'utf8').toString('base64'));
   assert.equal(base64Utf8('a'), Buffer.from('a').toString('base64'));
@@ -687,4 +711,41 @@ test('cleanupOldSnapshots removes only old unprotected snapshots and never touch
   assert.equal(transport.objects.has(`snapshots/${recent}/readerzen.json`), true, 'snapshot < 7 days kept');
   assert.equal(transport.objects.has(`snapshots/${oldFailing}/readerzen.json`), true, 'failed DELETE left intact');
   assert.equal(transport.objects.has('objects/books/keep.epub'), true, 'objects/ never touched by GC');
+});
+
+test('a root manifest without a dataPath is an error instead of a silent directory fallback', async () => {
+  const { client, transport } = makeClient('easyread');
+  seedFolder(transport, '20261230-120000-000', { files: [{ objectID: 'x' }] }, true);
+  // The root manifest exists but names no snapshot body.
+  transport.objects.set('manifest.json', utf8Encode(JSON.stringify({
+    snapshotRoot: 'snapshots/20261230-120000-000',
+  })));
+  await assert.rejects(() => client.latestSnapshotOrNull(),
+    (e) => e instanceof WebDavError && /dataPath/.test(e.message));
+
+  // A root manifest that is not an object is refused as well.
+  transport.objects.set('manifest.json', utf8Encode('[]'));
+  await assert.rejects(() => client.latestSnapshotOrNull(),
+    (e) => e instanceof WebDavError);
+});
+
+test('the fallback picks the newest body even when its folder name is the oldest one', async () => {
+  const { client, transport } = makeClient('easyread');
+  // 15 folders: the names run from 20260101 to 20260115, so the three oldest
+  // names are outside the first twelve by name.
+  const names = [];
+  for (let day = 1; day <= 15; day++) {
+    const name = '202601' + String(day).padStart(2, '0') + '-120000-000-aaaaaa';
+    names.push(name);
+    // Every folder but the first has an older body than the one before it,
+    // except the very first one, whose body is the newest of all.
+    const createdAt = day === 1 ? 1900000009000 : 1700000000000 + day;
+    seedFolder(transport, name, { createdAt, files: [{ objectID: 'book-' + day }] }, true);
+  }
+
+  // No root manifest at all: the directory listing is the only source.
+  const info = await client.latestSnapshotOrNull();
+  assert.equal(info.name, names[0],
+    'the body with the largest createdAt wins, even when its folder name is the oldest');
+  assert.equal(info.node.get('files').arrayValue[0].get('objectID').asString(), 'book-1');
 });

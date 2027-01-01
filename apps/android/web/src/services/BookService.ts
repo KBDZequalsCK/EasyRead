@@ -1,4 +1,4 @@
-import { ChapterLink, CORE_PARSER_VERSION, HtmlText, RenderedBook, TextChapter, TextModel } from 'easyread_core';
+import { AssetBlob, ChapterLink, CORE_PARSER_VERSION, HtmlText, RenderedBook, TextChapter, TextModel } from 'easyread_core';
 import { BookFormats, LibraryStore } from './LibraryStore';
 import { LibraryBook, ReaderChapter, ReaderSettings } from '../model/LibraryModels';
 import { AppPaths } from './AppPaths';
@@ -25,11 +25,19 @@ class CachedTextModel {
   model: TextModel | null = null;
 }
 
+class CachedRender {
+  key: string = '';
+  rendered: RenderedBook | null = null;
+}
+
 export const MODEL_CACHE_FORMAT_VERSION = 1;
+export const RENDER_CACHE_FORMAT_VERSION = 1;
 const MODEL_CACHE_MAX_FILES = 50;
 const MODEL_CACHE_MAX_BYTES = 200 * 1024 * 1024;
 const MODEL_MEMORY_LIMIT = 8;
 const MODEL_DISK_MAX_CHARS = 48 * 1024 * 1024;
+/** How many books keep their parsed result in memory. */
+const RENDER_MEMORY_LIMIT = 4;
 
 export function buildModelCacheKey(
   bookId: string,
@@ -39,6 +47,112 @@ export function buildModelCacheKey(
   docVersion: string = READER_DOCUMENT_VERSION
 ): string {
   return [bookId, size, mtime, parserVersion, docVersion].join('|');
+}
+
+/**
+ * Only EPUB honours the publisher styles, so the other formats share one
+ * parse result whatever the reader settings are.
+ */
+export function renderStylesFlag(format: string, publisherStyles: boolean): string {
+  return format.toUpperCase() === 'EPUB' && publisherStyles ? '1' : '0';
+}
+
+/**
+ * Key of a cached parse result.
+ *
+ * The file identity (path, size, mtime) and the parser version decide
+ * whether a cached result may be used; the reading position, the theme and
+ * the typography are not part of it because they do not change the parse.
+ */
+export function renderCacheKey(path: string, size: number, mtime: number, format: string,
+  styles: string, parserVersion: string = CORE_PARSER_VERSION,
+  docVersion: string = READER_DOCUMENT_VERSION): string {
+  return [path, size, mtime, format, styles, parserVersion, docVersion].join('|');
+}
+
+/** Serializes the parts of a parse result that the reader needs. */
+export function serializeRenderCache(key: string, rendered: RenderedBook): string {
+  const chapters: Record<string, unknown>[] = [];
+  const source = rendered.chapters || [];
+  for (let i = 0; i < source.length; i++) {
+    chapters.push({
+      title: source[i].title || '',
+      progress: source[i].progress,
+      anchorId: source[i].anchorId || '',
+      locatorText: source[i].locatorText || '',
+      level: source[i].level,
+      pageIndex: source[i].pageIndex
+    });
+  }
+  const assets: Record<string, unknown>[] = [];
+  for (let i = 0; i < rendered.assets.length; i++) {
+    assets.push({ path: rendered.assets[i].path, size: rendered.assets[i].bytes.length });
+  }
+  return JSON.stringify({
+    version: RENDER_CACHE_FORMAT_VERSION,
+    key: key,
+    title: rendered.title || '',
+    author: rendered.author || '',
+    encodingWarning: rendered.encodingWarning || '',
+    coverPath: rendered.coverPath || '',
+    chapters: chapters,
+    assets: assets
+  });
+}
+
+/** Rebuilds a parse result from its cached form, or null when it is unusable. */
+export function deserializeRenderCache(raw: string, expectedKey: string): RenderedBook | null {
+  try {
+    if (!raw || raw.length === 0) {
+      return null;
+    }
+    const root = JSON.parse(raw);
+    if (!root || root.version !== RENDER_CACHE_FORMAT_VERSION || root.key !== expectedKey) {
+      return null;
+    }
+    const list = root.chapters;
+    if (!Array.isArray(list)) {
+      return null;
+    }
+    const rendered = new RenderedBook();
+    rendered.title = typeof root.title === 'string' ? root.title : '';
+    rendered.author = typeof root.author === 'string' ? root.author : '';
+    rendered.encodingWarning = typeof root.encodingWarning === 'string' ? root.encodingWarning : '';
+    rendered.coverPath = typeof root.coverPath === 'string' ? root.coverPath : '';
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const link = new ChapterLink();
+      link.title = typeof item.title === 'string' ? item.title : '';
+      link.progress = typeof item.progress === 'number' && isFinite(item.progress) ? item.progress : 0;
+      link.anchorId = typeof item.anchorId === 'string' ? item.anchorId : '';
+      link.locatorText = typeof item.locatorText === 'string' ? item.locatorText : '';
+      link.level = typeof item.level === 'number' && isFinite(item.level) ? item.level : 0;
+      link.pageIndex = typeof item.pageIndex === 'number' && isFinite(item.pageIndex) ? item.pageIndex : -1;
+      rendered.chapters.push(link);
+    }
+    const assets = root.assets;
+    if (assets !== undefined && assets !== null) {
+      if (!Array.isArray(assets)) {
+        return null;
+      }
+      for (let i = 0; i < assets.length; i++) {
+        const item = assets[i];
+        if (!item || typeof item.path !== 'string') {
+          return null;
+        }
+        const asset = new AssetBlob();
+        asset.path = item.path;
+        asset.bytes = new Uint8Array(typeof item.size === 'number' ? item.size : 0);
+        rendered.assets.push(asset);
+      }
+    }
+    return rendered;
+  } catch (error) {
+    return null;
+  }
 }
 
 export function serializeTextModelCache(key: string, model: TextModel): string {
@@ -111,6 +225,7 @@ export function deserializeTextModelCache(raw: string, expectedKey: string): Tex
 export class BookService {
   private static instance: BookService | null = null;
   private modelCache: Map<string, CachedTextModel> = new Map<string, CachedTextModel>();
+  private renderCache: Map<string, CachedRender> = new Map<string, CachedRender>();
   private pdfPages: Map<string, number> = new Map<string, number>();
   private pdfSizes: Map<string, { width: number; height: number }> = new Map();
 
@@ -177,12 +292,16 @@ export class BookService {
       return prepared;
     }
 
-    let rendered: RenderedBook;
-    try {
-      rendered = this.render(book, settings);
-    } catch (error) {
-      prepared.error = '解析失败：' + BookService.errorText(error);
-      return prepared;
+    const cacheKey = this.renderKey(book, settings);
+    let rendered: RenderedBook | null = this.loadRenderCache(book, cacheKey);
+    let fromCache = rendered !== null;
+    if (rendered === null) {
+      try {
+        rendered = this.renderShared(book, settings);
+      } catch (error) {
+        prepared.error = '解析失败：' + BookService.errorText(error);
+        return prepared;
+      }
     }
     if (rendered.error.length > 0) {
       prepared.error = rendered.error;
@@ -227,12 +346,24 @@ export class BookService {
       }
       FileService.writeBytes(target, asset.bytes);
     }
+    if (!fromCache) {
+      // The parse result is kept so the next time the book is opened it does
+      // not have to be parsed again.
+      this.writeRenderCache(book, cacheKey, rendered);
+    }
     const document = ReaderDocument.build(book, rendered.html, rendered.css, settings);
-    FileService.writeText(directory + '/index.html', document);
+    if (!FileService.writeTextAtomic(directory + '/index.html', document)) {
+      prepared.error = '无法写入阅读缓存：' + directory;
+      return prepared;
+    }
     prepared.url = '/book/' + encodeURIComponent(book.id) + '/index.html';
 
     if (rendered.coverPath.length > 0) {
-      this.writeCoverFromAssets(book, rendered);
+      if (fromCache) {
+        this.restoreCoverFromCache(book, rendered);
+      } else {
+        this.writeCoverFromAssets(book, rendered);
+      }
     }
     this.storeModel(book, rendered.textModel);
     return prepared;
@@ -246,6 +377,103 @@ export class BookService {
       }
       return FileService.readBytes(resolved);
     });
+  }
+
+  private renderKey(book: LibraryBook, settings: ReaderSettings): string {
+    const format = book.format.toUpperCase();
+    return renderCacheKey(book.path, FileService.size(book.path), FileService.mtimeMs(book.path),
+      format, renderStylesFlag(format, settings.publisherStyles));
+  }
+
+  /**
+   * Parses a book, or reuses the result of the last parse.
+   *
+   * Opening a book, looking up its text model and pulling out its cover all
+   * need the same parse result, so they share one instead of parsing the
+   * whole book again and again.
+   */
+  private renderShared(book: LibraryBook, settings: ReaderSettings): RenderedBook {
+    const key = this.renderKey(book, settings);
+    const cached = this.renderCache.get(key);
+    if (cached !== undefined && cached.rendered !== null) {
+      return cached.rendered;
+    }
+    const rendered = this.render(book, settings);
+    const entry = new CachedRender();
+    entry.key = key;
+    entry.rendered = rendered;
+    this.renderCache.delete(key);
+    this.renderCache.set(key, entry);
+    while (this.renderCache.size > RENDER_MEMORY_LIMIT) {
+      const oldest = this.renderCache.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      this.renderCache.delete(oldest.value);
+    }
+    return rendered;
+  }
+
+  private renderCacheDirectory(book: LibraryBook): string {
+    return AppPaths.readerCache() + '/' + book.id;
+  }
+
+  /**
+   * Reads the parse result of the last open, so the book does not have to be
+   * parsed again. The cached text is only used when the key still matches
+   * the file on disk.
+   */
+  private loadRenderCache(book: LibraryBook, key: string): RenderedBook | null {
+    const directory = this.renderCacheDirectory(book);
+    const metaPath = directory + '/meta.json';
+    const bodyPath = directory + '/body.html';
+    try {
+      if (!FileService.exists(metaPath) || !FileService.exists(bodyPath)) {
+        return null;
+      }
+      const meta = deserializeRenderCache(FileService.readText(metaPath), key);
+      if (meta === null) {
+        return null;
+      }
+      meta.html = FileService.readText(bodyPath);
+      if (meta.html.trim().length === 0) {
+        return null;
+      }
+      const stylePath = directory + '/style.css';
+      if (FileService.exists(stylePath)) {
+        meta.css = FileService.readText(stylePath);
+      }
+      // The images of the book must still be there, otherwise the cached
+      // text would show a book without its pictures.
+      for (let i = 0; i < meta.assets.length; i++) {
+        const relative = BookService.safeAssetPath(meta.assets[i].path);
+        if (relative.length === 0) {
+          return null;
+        }
+        const target = directory + '/' + relative;
+        if (!FileService.exists(target) || FileService.size(target) !== meta.assets[i].bytes.length) {
+          return null;
+        }
+      }
+      return meta;
+    } catch (error) {
+      // A damaged cache only costs one parse.
+      return null;
+    }
+  }
+
+  private writeRenderCache(book: LibraryBook, key: string, rendered: RenderedBook): void {
+    try {
+      const directory = this.renderCacheDirectory(book);
+      FileService.ensureDir(directory);
+      FileService.writeTextAtomic(directory + '/body.html', rendered.html);
+      FileService.writeTextAtomic(directory + '/style.css', rendered.css);
+      // The metadata is written last, so its presence means the cached text
+      // and the images are on the disk.
+      FileService.writeTextAtomic(directory + '/meta.json', serializeRenderCache(key, rendered));
+    } catch (error) {
+      // A cache that cannot be written only costs a re-parse next time.
+    }
   }
 
   private static toReaderChapter(link: ChapterLink): ReaderChapter {
@@ -266,6 +494,30 @@ export class BookService {
         this.writeCover(book, rendered.assets[i].bytes, extension);
         return;
       }
+    }
+  }
+
+  /**
+   * Puts the cover back when the cached parse result is used and the cover
+   * file was deleted in the meantime.
+   */
+  private restoreCoverFromCache(book: LibraryBook, rendered: RenderedBook): void {
+    if (book.coverPath.length > 0 && FileService.exists(book.coverPath)) {
+      return;
+    }
+    const relative = BookService.safeAssetPath(rendered.coverPath);
+    if (relative.length === 0) {
+      return;
+    }
+    const source = this.renderCacheDirectory(book) + '/' + relative;
+    try {
+      if (!FileService.exists(source)) {
+        return;
+      }
+      this.writeCover(book, FileService.readBytes(source),
+        BookService.extensionOf(rendered.coverPath));
+    } catch (error) {
+      // The cover is optional.
     }
   }
 
@@ -416,7 +668,9 @@ export class BookService {
     }
     let model: TextModel | null = null;
     try {
-      const rendered = RenderService.render(book, new ReaderSettings(), null);
+      // The same parse result the reader uses, so the book is not parsed
+      // twice for the text model.
+      const rendered = this.renderShared(book, new ReaderSettings());
       model = rendered.textModel;
     } catch (error) {
       model = null;
@@ -582,11 +836,12 @@ export class BookService {
           return;
         }
         let rendered: RenderedBook;
-        if (book.format === 'MOBI' || book.format === 'AZW' || book.format === 'AZW3' ||
-          book.format === 'FB2') {
-          rendered = RenderService.render(book, new ReaderSettings(), null);
-        } else {
-          rendered = RenderService.render(book, new ReaderSettings(), null);
+        try {
+          // The cover comes out of the same parse result the text model and
+          // the reader use.
+          rendered = this.renderShared(book, new ReaderSettings());
+        } catch (error) {
+          return;
         }
         if (rendered.coverPath.length > 0) {
           for (let i = 0; i < rendered.assets.length; i++) {
@@ -607,6 +862,23 @@ export class BookService {
         // Cover extraction is optional.
       }
     }, 80);
+  }
+
+  /**
+   * Drops the page caches of a book that is no longer open.
+   *
+   * The rendered PDF and comic pages are kept in the app cache; without this
+   * they would stay there until the device runs out of space.
+   */
+  releaseReaderCaches(book: LibraryBook): void {
+    try {
+      Native.pdfClear(book.path);
+    } catch (error) {
+    }
+    try {
+      Native.comicClear(book.path);
+    } catch (error) {
+    }
   }
 
   deleteBookData(book: LibraryBook): void {

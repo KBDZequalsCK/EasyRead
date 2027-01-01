@@ -1,61 +1,9 @@
 /* EasyRead for Windows — application chrome.
-   Palette and metrics follow the macOS build: a 300 px paper-grey sidebar, a
-   fixed reading toolbar, and a warm reading surface. */
+   The colours come from the shared design tokens, so the four clients show
+   the same palette. This file only describes the chrome layout: a 300 px
+   sidebar, a fixed reading toolbar and a warm reading surface. */
 
-:root {
-  --sidebar-bg: #f6f6f6;
-  --sidebar-card: #fefefe;
-  --sidebar-border: #dedede;
-  --sidebar-text: #242424;
-  --sidebar-dim: #757575;
-  --sidebar-hover: #e6e6e6;
-  --sidebar-active: #dedede;
-
-  --reader-bg: #fcfcfc;
-  --reader-text: #262626;
-  --reader-dim: #8a8a8a;
-  --reader-border: #ececec;
-
-  --divider: #d4d4d4;
-  --accent: #3f7560;
-  --accent-soft: rgba(63, 117, 96, 0.12);
-  --accent-text: #2f5e4b;
-
-  --btn-bg: #ffffff;
-  --btn-border: #dcdcdc;
-  --btn-hover: #f1f1f1;
-  --btn-active: #e6e6e6;
-
-  --shadow-panel: 0 10px 30px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
-  --radius: 8px;
-}
-
-html[data-chrome='dark'] {
-  --sidebar-bg: #1b1c1a;
-  --sidebar-card: #232522;
-  --sidebar-border: #34362f;
-  --sidebar-text: #e7e4dc;
-  --sidebar-dim: #94918a;
-  --sidebar-hover: #2b2d29;
-  --sidebar-active: #33352f;
-
-  --reader-bg: #161714;
-  --reader-text: #e7e4dc;
-  --reader-dim: #8f8c85;
-  --reader-border: #2a2c27;
-
-  --divider: #2f312c;
-  --accent: #8db6a0;
-  --accent-soft: rgba(141, 182, 160, 0.16);
-  --accent-text: #b6d4c3;
-
-  --btn-bg: #262823;
-  --btn-border: #3a3c36;
-  --btn-hover: #2f322b;
-  --btn-active: #383b33;
-
-  --shadow-panel: 0 14px 34px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.4);
-}
+@import url('./tokens.css');
 
 * {
   box-sizing: border-box;

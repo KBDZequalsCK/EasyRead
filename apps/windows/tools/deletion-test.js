@@ -14,9 +14,9 @@
 const fs = require('fs');
 const path = require('path');
 
-const { resolveDeletions } = require('../electron/webdav')._test;
-const tombstoneRules = require('../electron/tombstone-rules');
-const { canonicalize } = require('../electron/zen-json');
+const { resolveDeletions } = require('./shared-rules/deletion-rules');
+const tombstoneRules = require('./shared-rules/tombstone-rules');
+const { canonicalize } = require('./shared-rules/zen-json');
 
 const fixtures = path.join(__dirname, '..', '..', '..', 'packages', 'spec', 'fixtures');
 const vectors = JSON.parse(
@@ -40,6 +40,15 @@ for (const vector of vectors.cases) {
   const plan = resolveDeletions(vector.files, vector.deleteObjectID);
   check(vector.description + ' (deleted)', plan.deletedPaths, vector.expect.deletedPaths);
   check(vector.description + ' (kept)', plan.keptPaths, vector.expect.keptPaths);
+}
+
+const { orphanBlobPaths } = require('./shared-rules/deletion-rules');
+for (const vector of vectors.orphanCases || []) {
+  check(vector.description, orphanBlobPaths(vector.files), vector.expect);
+}
+const { staleUnreferencedObjectPaths } = require('./shared-rules/deletion-rules');
+for (const vector of vectors.agedOrphanCases || []) {
+  check(vector.description, staleUnreferencedObjectPaths(vector.entries, vector.files, vector.nowMs, vector.minAgeMs), vector.expect);
 }
 
 const tombstoneVectors = JSON.parse(

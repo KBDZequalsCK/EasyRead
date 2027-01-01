@@ -91,7 +91,7 @@ const positionCases = [
     input: { format: 'PDF', pageCount: 0, progress: 0.5 },
   },
   {
-    description: 'PDF payload keeps the shelf percent when shownPercent is set',
+    description: 'PDF payload keeps the native percent even when shownPercent is set',
     op: 'payload',
     input: { format: 'PDF', pageCount: 200, progress: 0.5, shownPercent: 0.1234 },
   },

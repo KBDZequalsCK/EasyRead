@@ -1,5 +1,6 @@
 import { CORE_PARSER_VERSION, ChapterLink, HtmlText, JsonCodec, JsonKind, JsonNode, RenderedBook, RenderedComic, TextModel, ZipArchive, comicChapters, imageSize, renderCBZ } from 'easyread_core';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { taskpool } from '@kit.ArkTS';
 import { BookFormats, LibraryStore } from './LibraryStore';
 import { LibraryBook, ReaderChapter, ReaderSettings } from '../model/LibraryModels';
 import { AppPaths, FileService } from './FileService';
@@ -8,6 +9,9 @@ import { ReaderDocument } from './ReaderDocument';
 import { coverExtensionForEntry, inspectEpubCover } from './EpubCover';
 import { htmlVisibleTextLength, normalizedHtmlText } from './WindowTextRules';
 import { CoverThumbnailService, coverThumbnailPath } from './CoverThumbnail';
+import { AppLog } from './AppLog';
+import { COVER_IMPORT_MAX_BYTES } from '../model/ImportPlan';
+import { CoverTaskResult, extractCoverTask } from './CoverTask';
 
 interface EncodingWarningCarrier {
   encodingWarning?: string;
@@ -122,10 +126,26 @@ export class BookService {
     return BookService.instance;
   }
 
+  /**
+   * Prepares a book for the reader.
+   *
+   * The reader thread is given a turn before the work starts, so the loading
+   * state is on screen before the book is parsed. The parsing itself still
+   * runs on this thread: the result is a rendered book with class instances
+   * and several image buffers, and such a value can not be handed over a
+   * taskpool boundary without losing its shape. The file that has to be
+   * parsed is therefore still read here, but nothing else blocks the reader
+   * from showing that the book is being opened.
+   */
+  async prepareAsync(book: LibraryBook, settings: ReaderSettings): Promise<PreparedBook> {
+    await BookService.yieldToUi();
+    return this.prepare(book, settings);
+  }
+
   prepare(book: LibraryBook, settings: ReaderSettings): PreparedBook {
     const prepared = new PreparedBook();
     if (!FileService.exists(book.path)) {
-      prepared.error = '书籍文件已不存在：' + book.path;
+      prepared.error = '书籍文件已不存在：' + FileService.fileName(book.path);
       return prepared;
     }
     const format = book.format.toUpperCase();
@@ -160,11 +180,11 @@ export class BookService {
     }
 
     const cached = this.loadRenderCache(book, settings);
-    console.info('[ER] cache ' + (cached === null ? 'miss' : 'hit'));
+    AppLog.debug('[ER] cache ' + (cached === null ? 'miss' : 'hit'));
     if (cached !== null) {
       const body = this.readCachedText(book.id + '/body.html');
       const css = this.readCachedText(book.id + '/style.css');
-      console.info('[ER] cache body=' + body.length + ' css=' + css.length);
+      AppLog.debug('[ER] cache body=' + body.length + ' css=' + css.length);
       if (body.length > 0) {
         prepared.kind = 'html';
         prepared.encodingWarning = cached.encodingWarning;
@@ -186,7 +206,7 @@ export class BookService {
         let window = this.reuseWindow(book, settings);
         if (window !== null) {
           prepared.windowReused = true;
-          console.info('[ER] window reuse base=' + window.windowBase.toFixed(6) +
+          AppLog.debug('[ER] window reuse base=' + window.windowBase.toFixed(6) +
             ' span=' + window.windowSpan.toFixed(6));
         } else {
           window = this.buildWindow(book, settings, book.syncedPosition(), 'start',
@@ -202,7 +222,7 @@ export class BookService {
           LibraryStore.shared().scheduleSave();
           return prepared;
         }
-        console.info('[ER] cache window error=' + window.error);
+        AppLog.debug('[ER] cache window error=' + window.error);
       }
     }
 
@@ -250,7 +270,7 @@ export class BookService {
       FileService.writeBytes(directory + '/' + asset.path, asset.bytes);
     }
     const bodyCss = rendered.css ? rendered.css : '';
-    console.info('[ER] render html=' + rendered.html.length + ' css=' + bodyCss.length +
+    AppLog.debug('[ER] render html=' + rendered.html.length + ' css=' + bodyCss.length +
       ' chapters=' + rendered.chapters.length);
     FileService.writeTextAtomic(directory + '/body.html', rendered.html);
     FileService.writeTextAtomic(directory + '/style.css', bodyCss);
@@ -297,7 +317,7 @@ export class BookService {
     const bodyPath = directory + '/body.html';
     const metaPath = directory + '/meta.json';
     if (!FileService.exists(bodyPath) || !FileService.exists(metaPath)) {
-      console.info('[ER] cache files body=' + FileService.exists(bodyPath) +
+      AppLog.debug('[ER] cache files body=' + FileService.exists(bodyPath) +
         ' meta=' + FileService.exists(metaPath));
       return null;
     }
@@ -306,7 +326,7 @@ export class BookService {
       const keyNode = root.get('key');
       const expected = BookService.cacheKey(book, settings);
       if (keyNode === null || keyNode.asString() !== expected) {
-        console.info('[ER] cache key expected=' + expected + ' actual=' +
+        AppLog.debug('[ER] cache key expected=' + expected + ' actual=' +
           (keyNode !== null ? keyNode.asString() : 'null'));
         return null;
       }
@@ -342,7 +362,7 @@ export class BookService {
       }
       return meta;
     } catch (error) {
-      console.info('[ER] cache read failed ' + BookService.errorText(error));
+      AppLog.debug('[ER] cache read failed ' + BookService.errorText(error));
       return null;
     }
   }
@@ -532,7 +552,9 @@ export class BookService {
 
   /**
    * Moves a cut point back to a paragraph boundary (within a small distance)
-   * so a window never starts or ends in the middle of a word.
+   * so a window never starts or ends in the middle of a word. A fallback cut
+   * inside markup moves past the tag's closing '>' so the slice never starts
+   * or ends with half of a tag.
    */
   private paragraphCut(offset: number, floor: number): number {
     const body = this.bodyHtml;
@@ -544,7 +566,21 @@ export class BookService {
     if (cut < lowest) {
       cut = body.lastIndexOf('</p', offset);
     }
-    return cut >= lowest ? cut : offset;
+    if (cut < lowest) {
+      cut = offset;
+    }
+    if (cut <= 0 || cut >= body.length || body.charAt(cut) === '<') {
+      return cut;
+    }
+    const openAt = body.lastIndexOf('<', cut);
+    const closeAt = body.lastIndexOf('>', cut);
+    if (openAt > closeAt) {
+      const tagEnd = body.indexOf('>', cut);
+      if (tagEnd >= 0) {
+        return tagEnd + 1;
+      }
+    }
+    return cut;
   }
 
   /**
@@ -769,11 +805,18 @@ export class BookService {
 
   private writeSlice(book: LibraryBook, settings: ReaderSettings, start: number, end: number,
     target: number, locator: string): WindowDocument {
-    const base = start <= 0 ? 0 : this.startProgress(start);
-    const endChapter = this.chapterIndexForOffset(end);
-    const endProgress = end > this.bodyTagStarts[endChapter]
-      ? this.progressAtOffset(endChapter, end)
-      : this.bodyChapters[endChapter].progress;
+    const wholeBook = start <= 0 && end >= this.bodyHtml.length;
+    const base = wholeBook || start <= 0 ? 0 : this.startProgress(start);
+    let endProgress = 1;
+    if (!wholeBook) {
+      const endChapter = this.chapterIndexForOffset(end);
+      if (endChapter >= 0 && endChapter < this.bodyChapters.length &&
+        endChapter < this.bodyTagStarts.length && endChapter < this.bodyChapterEnds.length) {
+        endProgress = end > this.bodyTagStarts[endChapter]
+          ? this.progressAtOffset(endChapter, end)
+          : this.bodyChapters[endChapter].progress;
+      }
+    }
     let span = Math.max(0.0001, Math.min(1, endProgress) - base);
     if (base + span > 1) {
       span = Math.max(0.0001, 1 - base);
@@ -985,6 +1028,20 @@ export class BookService {
     return count;
   }
 
+  /** The number of comic pages of a CBZ file, or 0 when it cannot be read. */
+  comicPageCountForPath(path: string, title: string): number {
+    try {
+      if (!FileService.exists(path)) {
+        return 0;
+      }
+      const zip = ZipArchive.open(FileService.readBytes(path));
+      const comic = renderCBZ(zip, title);
+      return comic.pages.length;
+    } catch (error) {
+      return 0;
+    }
+  }
+
   textModel(book: LibraryBook): TextModel | null {
     const key = book.path + '|' + FileService.size(book.path) + '|' + FileService.mtimeMs(book.path);
     const cached = this.modelCache.get(book.path);
@@ -1027,67 +1084,13 @@ export class BookService {
     this.modelCache.set(book.path, entry);
   }
 
-  importBooks(uris: string[], source: string): LibraryBook[] {
-    const store = LibraryStore.shared();
-    const imported: LibraryBook[] = [];
-    const destinationDir = source === 'jianguoyun' ? AppPaths.cloudBooks() : AppPaths.localBooks();
-    for (let i = 0; i < uris.length; i++) {
-      const uri = uris[i];
-      const fileName = FileService.uriFileName(uri);
-      const extension = FileService.extension(fileName);
-      const format = BookFormats.fromExtension(extension);
-      if (format.length === 0) {
-        continue;
-      }
-      let size = 0;
-      try {
-        const sourceFile = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-        size = fs.statSync(sourceFile.fd).size;
-        fs.closeSync(sourceFile.fd);
-      } catch (error) {
-        size = 0;
-      }
-      const stem = fileName.lastIndexOf('.') > 0 ? fileName.substring(0, fileName.lastIndexOf('.')) : fileName;
-      let duplicate = false;
-      for (let b = 0; b < store.books.length; b++) {
-        if (store.books[b].source === source && store.books[b].format === format &&
-          store.books[b].title === stem && store.books[b].size === size) {
-          duplicate = true;
-          break;
-        }
-      }
-      if (duplicate) {
-        continue;
-      }
-      try {
-        const copied = FileService.copyFromUri(uri, destinationDir, fileName);
-        const book = new LibraryBook();
-        book.id = LibraryStore.makeId();
-        book.title = stem;
-        book.format = format;
-        book.path = copied;
-        book.size = FileService.size(copied);
-        book.source = source;
-        book.addedAt = Date.now();
-        store.add(book);
-        imported.push(book);
-        if (format === 'EPUB' || format === 'CBZ' || format === 'MOBI' ||
-          format === 'AZW' || format === 'AZW3' || format === 'FB2') {
-          this.extractCoverQuickly(book);
-        }
-      } catch (error) {
-        // Skip this file; the picker can be used again.
-      }
-    }
-    store.flush();
-    return imported;
-  }
-
   /**
-   * Folder imports can contain dozens of books and hundreds of megabytes.
-   * Copying and parsing them on the UI thread freezes the shelf for long
-   * enough that the system kills the app, so this variant copies through the
-   * asynchronous native file API and yields to the UI thread between books.
+   * Imports picked files without blocking the shelf.
+   *
+   * The copy runs through the asynchronous native file API, the reader thread
+   * is given a turn between the books, and the cover is taken in a taskpool
+   * worker, so no whole book is read on the UI thread while the import is
+   * running.
    */
   async importBooksAsync(uris: string[], source: string,
     onProgress: ((done: number, total: number, name: string) => void) | null): Promise<LibraryBook[]> {
@@ -1124,10 +1127,7 @@ export class BookService {
         store.add(book);
         imported.push(book);
         await BookService.yieldToUi();
-        if (candidate.format === 'EPUB' || candidate.format === 'CBZ' || candidate.format === 'MOBI' ||
-          candidate.format === 'AZW' || candidate.format === 'AZW3' || candidate.format === 'FB2') {
-          this.extractCoverQuickly(book);
-        }
+        await this.extractCoverAsync(book);
       } catch (error) {
         // Skip this file and keep importing the rest of the folder.
       }
@@ -1137,6 +1137,76 @@ export class BookService {
     }
     store.flush();
     return imported;
+  }
+
+  /**
+   * Takes the cover of an imported book in a taskpool worker.
+   *
+   * The book has to be read as a whole to find its cover, so the work is
+   * done off the UI thread. A book that is too large for that is left alone;
+   * its cover is taken when the book is opened for the first time, where the
+   * file has to be read anyway.
+   */
+  private async extractCoverAsync(book: LibraryBook): Promise<void> {
+    if (book.size > COVER_IMPORT_MAX_BYTES) {
+      return;
+    }
+    if (!BookService.hasCoverFormat(book.format)) {
+      return;
+    }
+    let payload = '';
+    try {
+      payload = await taskpool.execute(extractCoverTask, book.path, AppPaths.coverCache(),
+        book.id, book.format, book.title) as string;
+    } catch (error) {
+      AppLog.debug('[ER] cover task failed ' + BookService.errorText(error));
+      payload = '';
+    }
+    if (payload.length === 0) {
+      // The worker could not run. The cover is worth one more try, but only
+      // for a book that is small enough to read without stalling the shelf.
+      this.extractCoverQuickly(book);
+      return;
+    }
+    let result: CoverTaskResult;
+    try {
+      result = JSON.parse(payload) as CoverTaskResult;
+    } catch (error) {
+      this.extractCoverQuickly(book);
+      return;
+    }
+    if (result.pageCount > 0 && book.pageCount !== result.pageCount) {
+      book.pageCount = result.pageCount;
+    }
+    if (!book.metadataEdited) {
+      if (result.title.length > 0) {
+        book.title = result.title;
+      }
+      if (result.author.length > 0) {
+        book.author = result.author;
+      }
+    }
+    if (result.coverPath.length > 0) {
+      this.adoptCover(book, result.coverPath);
+    }
+    LibraryStore.shared().scheduleSave();
+  }
+
+  /** Records a cover that a worker has written to the cover cache. */
+  private adoptCover(book: LibraryBook, path: string): void {
+    const previousCover = book.coverPath;
+    if (previousCover.length > 0 && previousCover !== path) {
+      CoverThumbnailService.invalidate(previousCover);
+    }
+    FileService.delete(coverThumbnailPath(path));
+    book.coverPath = path;
+    CoverThumbnailService.ensure(path);
+  }
+
+  private static hasCoverFormat(format: string): boolean {
+    const upper = format.toUpperCase();
+    return upper === 'EPUB' || upper === 'CBZ' || upper === 'MOBI' ||
+      upper === 'AZW' || upper === 'AZW3' || upper === 'FB2';
   }
 
   private prepareImport(uri: string): ImportCandidate | null {
@@ -1196,8 +1266,16 @@ export class BookService {
     });
   }
 
+  /**
+   * Takes the cover on the calling thread.
+   *
+   * This is the fallback for the case where the taskpool worker can not run.
+   * The shared zip reader takes the whole file as a buffer, so the book is
+   * read into memory here; the size limit keeps that memory bounded and the
+   * cover of a larger book is taken when it is opened.
+   */
   private extractCoverQuickly(book: LibraryBook): void {
-    if (book.size > 120 * 1024 * 1024) {
+    if (book.size > COVER_IMPORT_MAX_BYTES) {
       // Huge comics/MOBI files get their cover when they are first opened;
       // reading them twice during import would make the picker feel stuck.
       return;

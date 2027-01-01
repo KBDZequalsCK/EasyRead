@@ -56,6 +56,18 @@ export class ReaderSettings {
   showProgress: boolean = true;
 }
 
+/**
+ * The cloud folders this app can write to.
+ *
+ * New installations use the app's own folder, so the four clients agree on
+ * where an account's books live. ZenReader stays available for accounts that
+ * were set up before the choice existed.
+ */
+export class SyncNamespace {
+  static readonly EASYREAD: string = 'easyread';
+  static readonly ZENREADER: string = 'zenreader';
+}
+
 export class SyncConfig {
   server: string = 'https://dav.jianguoyun.com/dav/';
   username: string = '';
@@ -63,6 +75,8 @@ export class SyncConfig {
   autoSync: boolean = true;
   lastSyncAt: number = 0;
   deviceId: string = '';
+  /** The cloud folder this account writes to: 'easyread' or 'zenreader'. */
+  namespace: string = SyncNamespace.EASYREAD;
 }
 
 export class BookmarkItem {

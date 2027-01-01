@@ -8,6 +8,7 @@ on:
       - 'apps/windows/**'
       - 'packages/spec/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - '.github/workflows/windows.yml'
     tags:
       - 'windows-v*'
@@ -16,6 +17,7 @@ on:
       - 'apps/windows/**'
       - 'packages/spec/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
@@ -42,6 +44,8 @@ jobs:
           cache: npm
           cache-dependency-path: apps/windows/package-lock.json
       - run: npm ci
+      - name: Verify shared core bundle matches packages/core
+        run: npm run check:core
       - run: npm test
       - name: Keep the screenshots if a test fails
         if: failure()

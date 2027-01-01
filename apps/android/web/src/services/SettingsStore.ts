@@ -1,9 +1,32 @@
-import { ReaderSettings, SyncConfig } from '../model/LibraryModels';
+import { ReaderSettings, SyncConfig, SyncNamespace } from '../model/LibraryModels';
 import { AppPaths } from './AppPaths';
 import { FileService } from './FileService';
 import * as Native from './NativeBridge';
 
 export const WEBDAV_PASSWORD_SECRET_KEY = 'webdav.password';
+
+/**
+ * Decides which cloud folder an account writes to.
+ *
+ * Before the folder choice existed every configuration wrote to ZenReader/v1.
+ * Existing accounts keep that folder so their cloud books do not appear to
+ * vanish; new or empty configurations start in the app's own EasyRead folder,
+ * which is what the other three clients use by default.
+ */
+export function migrateNamespace(saved: string, server: string, configured: boolean): string {
+  const value = saved.trim().toLowerCase();
+  if (value === SyncNamespace.EASYREAD || value === SyncNamespace.ZENREADER) {
+    return value;
+  }
+  const lowerServer = server.toLowerCase();
+  if (lowerServer.indexOf('/zenreader/v1') >= 0 || lowerServer.endsWith('/zenreader')) {
+    return SyncNamespace.ZENREADER;
+  }
+  if (lowerServer.indexOf('/easyread/v1') >= 0 || lowerServer.endsWith('/easyread')) {
+    return SyncNamespace.EASYREAD;
+  }
+  return configured ? SyncNamespace.ZENREADER : SyncNamespace.EASYREAD;
+}
 
 export interface SecretBackend {
   put(key: string, value: string): boolean;
@@ -74,12 +97,25 @@ export class SettingsStore {
   private static instance: SettingsStore | null = null;
   reader: ReaderSettings = new ReaderSettings();
   sync: SyncConfig = new SyncConfig();
+  /** Called when a settings file could not be written. */
+  static onSaveError: ((message: string) => void) | null = null;
 
   static shared(): SettingsStore {
     if (SettingsStore.instance === null) {
       SettingsStore.instance = new SettingsStore();
     }
     return SettingsStore.instance;
+  }
+
+  private static reportSaveError(message: string): void {
+    const handler = SettingsStore.onSaveError;
+    if (handler === null) {
+      return;
+    }
+    try {
+      handler(message);
+    } catch (error) {
+    }
   }
 
   load(): void {
@@ -139,6 +175,7 @@ export class SettingsStore {
         if (typeof root.deviceId === 'string') {
           sync.deviceId = root.deviceId;
         }
+        const savedNamespace = typeof root.namespace === 'string' ? root.namespace : '';
         const legacyPassword = typeof root.password === 'string' ? root.password : '';
         let keystorePassword = '';
         try {
@@ -149,6 +186,13 @@ export class SettingsStore {
         const resolved = resolvePasswordOnLoad(keystorePassword, legacyPassword,
           (value: string): string => SettingsStore.decodePassword(value));
         sync.password = resolved.password;
+        const migratedNamespace = migrateNamespace(savedNamespace, sync.server,
+          sync.username.trim().length > 0 || sync.password.length > 0 || sync.lastSyncAt > 0);
+        sync.namespace = migratedNamespace;
+        if (migratedNamespace !== savedNamespace) {
+          // The folder was inferred, so write the choice down.
+          this.saveSync();
+        }
         if (resolved.rewriteWithoutLegacy) {
           // Migrates legacy Base64 into Keystore, or rewrites sync.json without
           // a stale password once Keystore already holds the active password.
@@ -173,7 +217,9 @@ export class SettingsStore {
       fontFamily: reader.fontFamily,
       showProgress: reader.showProgress
     };
-    FileService.writeTextAtomic(AppPaths.settingsFile(), JSON.stringify(payload, null, 2));
+    if (!FileService.writeTextAtomic(AppPaths.settingsFile(), JSON.stringify(payload, null, 2))) {
+      SettingsStore.reportSaveError('阅读设置保存失败：' + AppPaths.settingsFile());
+    }
   }
 
   saveSync(): void {
@@ -187,9 +233,12 @@ export class SettingsStore {
       passwordInKeystore: plan.passwordInKeystore,
       autoSync: sync.autoSync,
       lastSyncAt: sync.lastSyncAt,
-      deviceId: sync.deviceId
+      deviceId: sync.deviceId,
+      namespace: sync.namespace
     };
-    FileService.writeTextAtomic(AppPaths.syncFile(), JSON.stringify(payload, null, 2));
+    if (!FileService.writeTextAtomic(AppPaths.syncFile(), JSON.stringify(payload, null, 2))) {
+      SettingsStore.reportSaveError('同步设置保存失败：' + AppPaths.syncFile());
+    }
   }
 
   clearPassword(): void {

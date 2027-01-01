@@ -4,19 +4,52 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { supportDir } = require('./store');
-const { escapeHTML, bodyContents, stripTags, naturalCompare, decodeEntities } = require('./formats/util');
-const { sanitizeBody } = require('./formats/sanitize');
-const txt = require('./formats/txt');
-const markdown = require('./formats/markdown');
-const epub = require('./formats/epub');
-const mobi = require('./formats/mobi');
-const fb2 = require('./formats/fb2');
-const rtf = require('./formats/rtf');
-const docx = require('./formats/docx');
 const { ZipFile } = require('./zip');
-const { MODEL_VERSION, modelFromDomRoot } = require('./text-model-core');
+const { MODEL_VERSION, modelFromPageHTML } = require('./text-model-core');
+const { pdfPageCount } = require('./formats/pdf-pages');
+const core = require('./shared-core.cjs');
 
-const CACHE_VERSION = 9;
+if (core.TextCodec && !core.TextCodec.externalDecoder) {
+  core.TextCodec.externalDecoder = (bytes, encoding) => {
+    try {
+      return new TextDecoder(encoding).decode(bytes);
+    } catch {
+      return Buffer.from(bytes).toString('latin1');
+    }
+  };
+}
+
+const naturalCompare = core.naturalCompare;
+
+function escapeHTML(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function safeCodePoint(code) {
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return '';
+  }
+}
+
+function decodeEntities(text) {
+  return String(text)
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => safeCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => safeCodePoint(parseInt(dec, 10)))
+    .replace(/&nbsp;/g, '\u00a0')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+const CACHE_VERSION = 11;
 
 const BOOT_SCRIPTS = {
   comic: 'window.__COMIC_PAGES=JSON.parse(document.body.getAttribute("data-comic-pages")||"[]");',
@@ -27,8 +60,15 @@ function scriptHash(source) {
   return `'sha256-${crypto.createHash('sha256').update(source, 'utf8').digest('base64')}'`;
 }
 
-const SUPPORTED = ['txt', 'md', 'markdown', 'epub', 'pdf', 'mobi', 'azw', 'azw3', 'fb2', 'cbz', 'rtf', 'docx'];
-const PHONE_SYNCABLE = ['txt', 'epub', 'pdf', 'mobi', 'azw', 'azw3'];
+/**
+ * The formats the Windows client reads.
+ *
+ * The shared kernel owns the list of formats the four clients sync, so the
+ * Windows client never keeps a second copy of it: a format the kernel syncs
+ * is a format this client can open, and a format it cannot sync is not one
+ * the shelf accepts either.
+ */
+const SUPPORTED = core.BookFormats.SYNCABLE_EXTENSIONS.slice();
 
 const IMAGE_ENTRY_RE = /\.(jpe?g|png|gif|webp|bmp|avif)$/i;
 
@@ -66,10 +106,6 @@ function formatOf(filePath) {
 
 function isSupported(filePath) {
   return SUPPORTED.includes(formatOf(filePath));
-}
-
-function isPhoneSyncable(filePath) {
-  return PHONE_SYNCABLE.includes(formatOf(filePath));
 }
 
 // ------------------------------------------------------------------ images
@@ -142,7 +178,7 @@ function readerShell({ title, lang, css, body, kind, bootScript, bootData }) {
     "default-src 'none'",
     `script-src 'self'${fixedBoot ? ' ' + scriptHash(fixedBoot) : ''}`,
     "style-src 'self' easyread: 'unsafe-inline'",
-    "img-src 'self' easyread: data: blob:",
+    "img-src 'self' easyread: data: blob: https:",
     "font-src 'self' easyread: data:",
     "connect-src 'self' easyread: blob:",
     "worker-src 'self' easyread: blob:",
@@ -156,7 +192,7 @@ function readerShell({ title, lang, css, body, kind, bootScript, bootData }) {
     .map(([name, value]) => ` ${name}="${escapeHTML(value)}"`)
     .join('');
   return `<!doctype html>
-<html lang="${escapeHTML(lang || 'zh')}" data-theme="light">
+<html lang="${escapeHTML(lang || 'zh')}" data-theme="paper">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -165,7 +201,7 @@ function readerShell({ title, lang, css, body, kind, bootScript, bootData }) {
 <script src="/reader/host-api.js"></script>
 <link rel="stylesheet" href="/reader/shell.css">
 <style>
-${css || ''}
+${core.escapeStyleCloseTag(css || '')}
 </style>
 </head>
 <body data-kind="${escapeHTML(readerKind)}"${dataAttributes}>
@@ -184,178 +220,137 @@ ${readerKind === 'text' ? '<script src="/reader/pager.js"></script>' : ''}
 
 // ------------------------------------------------------------------ builders
 
-async function buildText(filePath, format, outDir, options) {
-  const writeAsset = (name, buffer) => {
-    const target = path.join(outDir, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, buffer);
-  };
+const CORE_TEXT_FORMATS = new Set(['txt', 'md', 'markdown', 'epub', 'mobi', 'azw', 'azw3', 'fb2', 'rtf', 'docx']);
 
-  if (format === 'md' || format === 'markdown') {
-    const source = txt.decodeText(fs.readFileSync(filePath));
-    const rendered = markdown.render(source, {
-      imageResolver: (src) => {
-        if (/^(https?:|data:)/i.test(src)) return src;
-        const clean = decodeURI(src.split('#')[0].split('?')[0]);
-        const target = path.resolve(path.dirname(filePath), clean);
-        if (!fs.existsSync(target)) return null;
-        const stat = fs.statSync(target);
-        if (stat.size > 10 * 1024 * 1024) return null;
-        const ext = (path.extname(target).slice(1) || 'png').toLowerCase();
-        const name = `assets/md-${sha1(target).slice(0, 10)}.${ext}`;
-        writeAsset(name, fs.readFileSync(target));
-        return name;
-      },
-    });
-    const title = path.basename(filePath, path.extname(filePath));
-    return {
-      bodyHTML: `<article class="md-body">${rendered.html}</article>`,
-      extraCSS: `.md-body h1, .md-body h2, .md-body h3 { margin-top: 1.7em; }
-        .md-body h1:first-child, .md-body h2:first-child { margin-top: 0; }
-        .md-body table { width: 100%; }
-        .md-body blockquote { border-left: 3px solid var(--rule); padding-left: 1em; margin-left: 0; }`,
-      chapters: rendered.headings.map((heading) => ({
-        title: heading.title,
-        anchor: heading.id,
-        level: Math.max(0, heading.level - 1),
-      })),
-      title,
-    };
-  }
-
-  const text = txt.read(filePath);
-  const title = path.basename(filePath, path.extname(filePath));
-  const rendered = txt.build({ text, title });
-  return {
-    bodyHTML: rendered.bodyHTML,
-    extraCSS: rendered.extraCSS,
-    chapters: rendered.chapters,
-    title,
+function markdownImageLoader(filePath) {
+  const baseDir = path.dirname(filePath);
+  return (source) => {
+    try {
+      let clean = String(source || '').split('#')[0].split('?')[0];
+      if (!clean || /^(https?:|data:)/i.test(clean)) return null;
+      try {
+        clean = decodeURI(clean);
+      } catch {
+        /* keep the raw relative path */
+      }
+      const target = path.resolve(baseDir, clean);
+      if (!fs.existsSync(target)) return null;
+      const stat = fs.statSync(target);
+      if (!stat.isFile() || stat.size > 10 * 1024 * 1024) return null;
+      return new Uint8Array(fs.readFileSync(target));
+    } catch {
+      return null;
+    }
   };
 }
 
-async function buildEpub(filePath, outDir, options) {
-  const writeAsset = (name, buffer) => {
-    const target = path.join(outDir, name);
+function writeCoreAssets(outDir, assets) {
+  if (!Array.isArray(assets)) return;
+  const base = path.resolve(outDir);
+  for (const asset of assets) {
+    if (!asset || !asset.path || !asset.bytes) continue;
+    const rel = String(asset.path).replace(/^[/\\]+/, '');
+    if (!rel || rel.includes('\0')) continue;
+    const target = path.resolve(base, rel);
+    if (target === base || !target.startsWith(base + path.sep)) continue;
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, buffer);
-  };
-  let rendered;
-  try {
-    rendered = await epub.build({
-      filePath,
-      publishedStyles: !!options.publishedStyles,
-      writeAsset,
-    });
-    return {
-      bodyHTML: rendered.bodyHTML,
-      extraCSS: `${
-        options.publishedStyles
-          ? ''
-          : `.epub-doc img { display: block; margin: 1.2em auto; }
-             .epub-doc h1, .epub-doc h2, .epub-doc h3 { text-align: left; }`
-      }\n${rendered.extraCSS}`,
-      chapters: rendered.chapters,
-      title: rendered.title || path.basename(filePath, '.epub'),
-      author: rendered.author,
-      coverAsset: rendered.coverAsset,
-    };
-  } finally {
-    if (rendered) rendered.close();
+    fs.writeFileSync(target, Buffer.from(asset.bytes));
   }
 }
 
-function buildMobi(filePath, outDir) {
-  let book;
-  try {
-    book = mobi.parse(filePath);
-  } catch (error) {
-    if (error.kind === 'encrypted') {
-      throw new Error('这本书带有 DRM 保护，无法解码');
-    }
-    if (error.kind === 'unsupportedCompression') {
-      throw new Error(`不支持的压缩格式（${error.detail}）`);
-    }
-    throw new Error('无法解析这本 Kindle 电子书');
+/**
+ * Windows reader shell adjustments on core's already-sanitized body markup.
+ * Core EPUB already rewrites spine links to merged-fragment href="#..." and
+ * strips href from non-spine targets; both pass through byte-for-byte untouched.
+ * External http(s) links open in the system browser via target=_blank. Only
+ * unrewritten relative links from other formats still keep just their fragment
+ * so they never navigate beside index.html. FB2 title divs get ch-heading so
+ * pager.js pins their anchor hint on goToAnchor.
+ */
+function adaptCoreBody(format, html) {
+  let out = String(html || '');
+  if (format === 'fb2') {
+    out = out.replace(/<div class="fb2-title" id="/g, '<div class="fb2-title ch-heading" id="');
   }
+  return out.replace(/<a\b[^>]*>/gi, (tag) => {
+    const hrefMatch = /\s+href="([^"]*)"/i.exec(tag);
+    if (!hrefMatch) return tag;
+    const href = hrefMatch[1];
+    if (href.startsWith('#') || /^(mailto|tel):/i.test(href)) return tag;
+    if (/^https?:/i.test(href)) {
+      if (/\s+target="[^"]*"/i.test(tag)) {
+        return tag.replace(/\s+target="[^"]*"/i, ' target="_blank"');
+      }
+      return tag.slice(0, -1) + ' target="_blank">';
+    }
+    const hashAt = href.indexOf('#');
+    const fragment = hashAt >= 0 ? href.slice(hashAt + 1) : '';
+    return fragment
+      ? tag.replace(/\s+href="[^"]*"/i, ` href="#${fragment}"`)
+      : tag.replace(/\s+href="[^"]*"/i, '');
+  });
+}
 
-  for (const [name, buffer] of book.images) {
-    const target = path.join(outDir, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, buffer);
+function coreBaseCss(format) {
+  if (format === 'md') {
+    return `.md-body h1, .md-body h2, .md-body h3 { margin-top: 1.7em; }
+      .md-body h1:first-child, .md-body h2:first-child { margin-top: 0; }
+      .md-body table { width: 100%; }
+      .md-body blockquote { border-left: 3px solid var(--rule); padding-left: 1em; margin-left: 0; }
+      .md-body .table-wrap { overflow-x: auto; }`;
   }
+  if (format === 'epub') {
+    return '.epub-chapter { display: block; }\n.epub-chapter img { max-width: 100%; height: auto; }';
+  }
+  if (format === 'mobi' || format === 'azw' || format === 'azw3') {
+    return '.mobi-chapter { display: block; }\n.mobi-chapter img { max-width: 100%; height: auto; }';
+  }
+  if (format === 'txt') {
+    return '.txt-chapter { display: block; }';
+  }
+  return '';
+}
 
-  const chapters = [];
-  const sections = [];
-  book.parts.forEach((part, index) => {
-    const inner = bodyContents(part);
-    const anchor = `mobi-${index}`;
-    sections.push(`<section class="mobi-part" id="${anchor}">${inner}</section>`);
-    const text = stripTags(inner);
-    const first = text.slice(0, 60).trim();
-    chapters.push({
-      title: first || `${index + 1}`,
+function mapCoreChapters(links, format) {
+  if (!Array.isArray(links)) return [];
+  return links.map((link) => {
+    const rawLevel = typeof link.level === 'number' ? link.level : 1;
+    const level = format === 'epub' ? Math.max(0, rawLevel) : Math.max(0, rawLevel - 1);
+    const anchor = link.anchorId || '';
+    const locator = link.locatorText || '';
+    return {
+      title: link.title || '',
       anchor,
-      level: 0,
-      locator: first.slice(0, 40),
-    });
+      anchorId: anchor,
+      level,
+      progress: typeof link.progress === 'number' ? link.progress : 0,
+      locator,
+      locatorText: locator,
+      pageIndex: typeof link.pageIndex === 'number' ? link.pageIndex : -1,
+    };
   });
-
-  return {
-    bodyHTML: sections.join('\n<hr class="chapter-break">\n'),
-    extraCSS: `.mobi-part img { max-width: 100%; height: auto; }
-      .mobi-part { display: block; }
-      .mbp_pagebreak { display: none; }`,
-    chapters,
-    title: book.title,
-    author: book.author,
-  };
 }
 
-async function buildFb2(filePath, outDir) {
-  const writeAsset = (name, buffer) => {
-    const target = path.join(outDir, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, buffer);
-  };
-  const rendered = await fb2.build({ filePath, writeAsset });
+async function buildCoreBook(filePath, format, outDir, options = {}) {
+  const dispatchFormat = format === 'markdown' ? 'md' : format;
+  const renderOptions = new core.RenderDispatchOptions();
+  renderOptions.publisherStyles = !!options.publishedStyles;
+  if (dispatchFormat === 'md') {
+    renderOptions.imageLoader = markdownImageLoader(filePath);
+  }
+  const rendered = core.renderBookBytes(dispatchFormat, new Uint8Array(fs.readFileSync(filePath)), renderOptions);
+  if (!rendered || rendered.error) {
+    throw new Error((rendered && rendered.error) || '无法解析这本书');
+  }
+  writeCoreAssets(outDir, rendered.assets);
+  const bodyHtml = adaptCoreBody(dispatchFormat, rendered.html);
   return {
-    bodyHTML: rendered.bodyHTML,
-    extraCSS: rendered.extraCSS,
-    chapters: rendered.chapters,
+    kind: 'text',
+    bodyHTML: dispatchFormat === 'md' ? `<article class="md-body">${bodyHtml}</article>` : bodyHtml,
+    extraCSS: `${coreBaseCss(dispatchFormat)}\n${rendered.css || ''}`.trim(),
+    chapters: mapCoreChapters(rendered.chapters, dispatchFormat),
     title: rendered.title || path.basename(filePath, path.extname(filePath)),
-    author: rendered.author,
-  };
-}
-
-function buildRtf(filePath) {
-  const rendered = rtf.build({ filePath });
-  return {
-    bodyHTML: rendered.bodyHTML,
-    extraCSS: rendered.extraCSS,
-    chapters: rendered.chapters,
-    title: path.basename(filePath, path.extname(filePath)),
-  };
-}
-
-async function buildDocx(filePath, outDir) {
-  const writeAsset = (name, buffer) => {
-    const target = path.join(outDir, name);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, buffer);
-  };
-  // DOCX images are copied by the renderer through this shim so the renderer
-  // does not need to know about the filesystem layout.
-  const rendered = await docx.build({
-    filePath,
-    writeAsset,
-    readEntry: null,
-  });
-  return {
-    bodyHTML: rendered.bodyHTML,
-    extraCSS: rendered.extraCSS,
-    chapters: rendered.chapters,
-    title: path.basename(filePath, path.extname(filePath)),
+    author: rendered.author || '',
   };
 }
 
@@ -402,7 +397,14 @@ async function buildComic(filePath, outDir) {
   }
 }
 
-function buildPdf(filePath, outDir) {
+/**
+ * The reader shell of a PDF.
+ *
+ * The page count is counted from the file and kept in `meta.json`: the sync
+ * kernel needs it to map a phone's `readPage` onto a local page, and the
+ * book may never be opened in this client.
+ */
+async function buildPdf(filePath, outDir) {
   return {
     kind: 'pdf',
     bodyHTML: '',
@@ -411,6 +413,7 @@ function buildPdf(filePath, outDir) {
     title: path.basename(filePath, path.extname(filePath)),
     bootData: { 'data-pdf-source': `/source/${path.basename(outDir)}` },
     bootScript: `<script>${BOOT_SCRIPTS.pdf}</script>\n<script type="module" src="/reader/pdf-viewer.js"></script>`,
+    pageCount: pdfPageCount(filePath),
   };
 }
 
@@ -458,36 +461,22 @@ async function prepare(filePath, options = {}) {
   fs.mkdirSync(outDir, { recursive: true });
 
   let rendered;
-  if (format === 'epub') {
-    rendered = await buildEpub(filePath, outDir, options);
-  } else if (format === 'pdf') {
-    rendered = buildPdf(filePath, outDir);
+  if (format === 'pdf') {
+    rendered = await buildPdf(filePath, outDir);
   } else if (format === 'cbz') {
     rendered = await buildComic(filePath, outDir);
-  } else if (['txt', 'md', 'markdown'].includes(format)) {
-    rendered = await buildText(filePath, format, outDir, options);
-  } else if (['mobi', 'azw', 'azw3'].includes(format)) {
-    rendered = buildMobi(filePath, outDir);
-  } else if (format === 'fb2') {
-    rendered = await buildFb2(filePath, outDir);
-  } else if (format === 'rtf') {
-    rendered = buildRtf(filePath);
-  } else if (format === 'docx') {
-    rendered = await buildDocx(filePath, outDir);
+  } else if (CORE_TEXT_FORMATS.has(format)) {
+    rendered = await buildCoreBook(filePath, format, outDir, options);
   } else {
     throw new Error(`不支持的格式：${format}`);
   }
 
-  let sanitizedRoot = null;
-  const cleanBody = await sanitizeBody(rendered.bodyHTML, {
-    onRoot: (root) => {
-      sanitizedRoot = root;
-    },
-  });
+  // Core text renderers already sanitize their HTML through core HtmlSanitizer;
+  // PDF and CBZ shells emit their own fixed markup with an empty body.
   const html = readerShell({
     title: rendered.title,
     css: rendered.extraCSS,
-    body: cleanBody,
+    body: rendered.bodyHTML,
     kind: rendered.kind,
     bootScript: rendered.bootScript,
     bootData: rendered.bootData,
@@ -506,8 +495,7 @@ async function prepare(filePath, options = {}) {
   fs.writeFileSync(metaPath, JSON.stringify(meta), 'utf8');
 
   if (meta.kind === 'text') {
-    // Reuse the DOM sanitizeBody already parsed and cleaned; no second parse.
-    const textModel = modelFromDomRoot(sanitizedRoot, meta.chapters);
+    const textModel = await modelFromPageHTML(html, meta.chapters);
     const modelRecord = {
       version: MODEL_VERSION,
       cacheVersion: CACHE_VERSION,
@@ -586,7 +574,24 @@ async function coverFor(filePath) {
   let data = null;
   let zip = null;
   try {
-    if (format === 'epub') {
+    if (['epub', 'mobi', 'azw', 'azw3', 'fb2'].includes(format)) {
+      try {
+        const bridgeRender = core.renderForBridge(
+          format.toUpperCase(),
+          new Uint8Array(fs.readFileSync(filePath)),
+          false
+        );
+        if (bridgeRender && bridgeRender.coverBytes && bridgeRender.coverBytes.length) {
+          data = Buffer.from(bridgeRender.coverBytes);
+        }
+      } catch {
+        data = null;
+      }
+    }
+
+    if (data) {
+      // cover bytes came from core's coverPath + assets
+    } else if (format === 'epub') {
       zip = await ZipFile.open(filePath);
       const containerXml = await zip.readText('META-INF/container.xml').catch(() => '');
       const opfPath = /full-path="([^"]+)"/.exec(containerXml)?.[1] || '';
@@ -614,32 +619,6 @@ async function coverFor(filePath) {
         }
       }
       zip.close();
-    } else if (['mobi', 'azw', 'azw3'].includes(format)) {
-      data = mobi.coverData(filePath);
-    } else if (format === 'fb2') {
-      const xml = fs.readFileSync(filePath, 'utf8');
-      // FB2 points at the cover through <coverpage><image l:href="#id"/>.
-      let coverId = '';
-      const coverPage = /<coverpage[^>]*>([\s\S]*?)<\/coverpage>/i.exec(xml);
-      if (coverPage) {
-        const ref = /(?:xlink:)?href\s*=\s*["']#?([^"']+)["']/i.exec(coverPage[1]);
-        if (ref) coverId = ref[1];
-      }
-      if (!coverId) {
-        const guess = /<binary[^>]*id\s*=\s*["']([^"']*cover[^"']*)["']/i.exec(xml);
-        if (guess) coverId = guess[1];
-      }
-      if (coverId) {
-        const escapedId = coverId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const binary = new RegExp(
-          `<binary[^>]*id\\s*=\\s*["']${escapedId}["'][^>]*>([\\s\\S]*?)</binary>`,
-          'i'
-        ).exec(xml);
-        if (binary) {
-          const raw = binary[1].replace(/\s+/g, '');
-          if (raw) data = Buffer.from(raw, 'base64');
-        }
-      }
     } else if (format === 'cbz') {
       zip = await ZipFile.open(filePath);
       const names = zip.names.filter((name) => IMAGE_ENTRY_RE.test(name)).sort(naturalCompare);
@@ -690,6 +669,14 @@ function cleanLine(value) {
     .trim();
 }
 
+const CHAPTER_LINE_RE = /^[\t \u3000]*(?:第[\t \u3000]*[0-9０-９零〇一二三四五六七八九十百千万两]+[\t \u3000]*[章节回卷部篇]|Chapter\s+\d+)[^\n]{0,60}$/i;
+
+function isChapterLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed || trimmed.length > 80) return false;
+  return CHAPTER_LINE_RE.test(trimmed);
+}
+
 /** First line that reads like prose rather than a heading or a list marker. */
 function firstProseLine(text, title) {
   const titleKey = cleanLine(title).toLowerCase();
@@ -699,7 +686,7 @@ function firstProseLine(text, title) {
     if (line.length < 6) continue;
     if (titleKey && line.toLowerCase() === titleKey) continue;
     if (/^[#>]|^[-*+]\s|^```|^---+$/.test(line)) continue;
-    if (txt.isChapterLine(line)) continue;
+    if (isChapterLine(line)) continue;
     return line.length > EXCERPT_LIMIT ? line.slice(0, EXCERPT_LIMIT) + '…' : line;
   }
   return '';
@@ -742,7 +729,11 @@ function decodeHead(slice) {
     const text = candidate.toString('utf8');
     if (!text.includes('\ufffd')) return text.replace(/^\ufeff/, '');
   }
-  return txt.decodeText(slice).replace(/^\ufeff/, '');
+  try {
+    return new TextDecoder('gb18030').decode(slice).replace(/^\ufeff/, '');
+  } catch {
+    return slice.toString('utf8').replace(/^\ufeff/, '');
+  }
 }
 
 function headText(filePath, format) {
@@ -902,7 +893,6 @@ module.exports = {
   scanFolder,
   titleFromFile,
   isSupported,
-  isPhoneSyncable,
   formatOf,
   lookup,
   cacheRoot,

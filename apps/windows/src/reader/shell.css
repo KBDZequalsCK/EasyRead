@@ -1,37 +1,11 @@
 /* EasyRead reader shell. Mirrors the warm paper palette of the macOS build. */
 
+@import url('./tokens.css');
+
 :root {
-  --bg: #f6f5f0;
-  --fg: #2c302d;
-  --muted: rgba(44, 48, 45, 0.62);
-  --link: #3f7560;
-  --rule: #d9d8d0;
-  --mark: rgba(214, 200, 138, 0.55);
   --font-size: 18px;
   --line-height: 1.82;
-  color-scheme: light;
 }
-
-html[data-theme='dark'] {
-  --bg: #1b1c1a;
-  --fg: #e7e4dc;
-  --muted: rgba(231, 228, 220, 0.6);
-  --link: #8db6a0;
-  --rule: #3a3b36;
-  --mark: rgba(140, 130, 70, 0.45);
-  color-scheme: dark;
-}
-
-html[data-theme='sepia'] {
-  --bg: #f3ead8;
-  --fg: #4e3f2f;
-  --muted: rgba(78, 63, 47, 0.6);
-  --link: #8a6437;
-  --rule: #ddcfb6;
-  --mark: rgba(198, 168, 96, 0.5);
-  color-scheme: light;
-}
-
 * {
   box-sizing: border-box;
 }

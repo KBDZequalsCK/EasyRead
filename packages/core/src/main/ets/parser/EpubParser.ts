@@ -17,12 +17,31 @@ class EpubChapterText {
   text: string = '';
   title: string = '';
   level: number = 0;
+  zipPath: string = '';
+  sectionId: string = '';
+  innerHtml: string = '';
+  charStart: number = 0;
+  /** Original element id (entity-decoded) -> prefixed unique id in innerHtml. */
+  idMap: Map<string, string> = new Map<string, string>();
+  /** Original element id -> tag start offset inside innerHtml (first occurrence). */
+  idOffsets: Map<string, number> = new Map<string, number>();
 }
 
 class EpubTocEntry {
   title: string = '';
   href: string = '';
   level: number = 0;
+  /** Resolved zip path of target spine document (without fragment). */
+  zipPath: string = '';
+  /** URI-decoded fragment (without leading '#'), '' when absent. */
+  fragment: string = '';
+}
+
+class EpubChapterCandidate {
+  link: ChapterLink = new ChapterLink();
+  order: number = 0;
+  targetSection: number = 0;
+  charOffset: number = 0;
 }
 
 /**
@@ -54,7 +73,7 @@ function parseNcxEntries(xml: string): EpubTocEntry[] {
             const name = attrs[i].name.indexOf(':') >= 0 ?
               attrs[i].name.substring(attrs[i].name.indexOf(':') + 1) : attrs[i].name;
             if (name === 'src') {
-              current.href = attrs[i].value;
+              current.href = HtmlText.decodeEntities(attrs[i].value);
               break;
             }
           }
@@ -75,20 +94,42 @@ function parseNcxEntries(xml: string): EpubTocEntry[] {
   return entries;
 }
 
+/** Picks the EPUB3 toc <nav> block (epub:type="toc" / role="doc-toc"), else first <nav>, else whole doc. */
+function navTocFragment(xml: string): string {
+  const pattern = /<nav\b([^>]*)>([\s\S]*?)<\/nav\s*>/gi;
+  let firstNav: string = '';
+  let match: RegExpExecArray | null = pattern.exec(xml);
+  while (match !== null) {
+    if (firstNav.length === 0) {
+      firstNav = match[0];
+    }
+    const attrs = match[1];
+    if (/(?:epub:)?type\s*=\s*["'][^"']*\btoc\b[^"']*["']/i.test(attrs) ||
+      /role\s*=\s*["'][^"']*doc-toc\b[^"']*["']/i.test(attrs)) {
+      return match[0];
+    }
+    match = pattern.exec(xml);
+  }
+  return firstNav.length > 0 ? firstNav : xml;
+}
+
 /** EPUB3 nav documents express the same tree with nested ol/ul lists. */
 function parseNavEntries(xml: string): EpubTocEntry[] {
   const entries: EpubTocEntry[] = [];
-  const pattern = /<a\b([^>]*)>([\s\S]*?)<\/a>|<(?:ol|ul)\b[^>]*>|<\/(?:ol|ul)\s*>/gi;
+  const fragment = navTocFragment(xml);
+  const pattern = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>|<(?:ol|ul)\b[^>]*>|<\/(?:ol|ul)\s*>/gi;
   let depth = -1;
-  let match: RegExpExecArray | null = pattern.exec(xml);
+  let match: RegExpExecArray | null = pattern.exec(fragment);
   while (match !== null) {
     if (match[1] !== undefined) {
       const hrefMatch = match[1].match(/href\s*=\s*("([^"]*)"|'([^']*)')/i);
-      const href = hrefMatch !== null ?
+      const rawHref = hrefMatch !== null ?
         (hrefMatch[2] !== undefined ? hrefMatch[2] : hrefMatch[3]) : '';
+      const href = HtmlText.decodeEntities(rawHref).trim();
       const title = HtmlText.truncate(
         HtmlText.decodeEntities(HtmlText.stripTags(match[2])), 100);
-      if (href.length > 0 && title.length > 0 && href.indexOf('http') !== 0) {
+      if (href.length > 0 && title.length > 0 &&
+        !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) {
         const entry = new EpubTocEntry();
         entry.href = href;
         entry.title = title;
@@ -97,12 +138,174 @@ function parseNavEntries(xml: string): EpubTocEntry[] {
       }
     } else if (match[0].charAt(1) === '/') {
       depth -= 1;
-    } else {
+    } else if (!match[0].endsWith('/>')) {
       depth += 1;
     }
-    match = pattern.exec(xml);
+    match = pattern.exec(fragment);
   }
   return entries;
+}
+
+function decodeUriComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch (error) {
+    return value;
+  }
+}
+
+/** Splits a decoded TOC href into resolved zip path and URI-decoded fragment. */
+function resolveTocTarget(baseDir: string, href: string, entry: EpubTocEntry): void {
+  const trimmed = href.trim();
+  const hashAt = trimmed.indexOf('#');
+  const filePart = hashAt >= 0 ? trimmed.substring(0, hashAt) : trimmed;
+  const fragPart = hashAt >= 0 ? trimmed.substring(hashAt + 1) : '';
+  entry.zipPath = resolvePath(baseDir, filePart);
+  entry.fragment = hashAt >= 0 ? decodeUriComponentSafe(fragPart) : '';
+}
+
+function isExternalHref(href: string): boolean {
+  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href);
+}
+
+/**
+ * Encodes an element id suffix to [A-Za-z0-9-] so chapter-prefixed ids are always
+ * valid, URL-fragment safe and inject no markup. Alphanumeric/hyphen ids stay
+ * readable (`c0-sec1`); other characters use injective 4-hex-digit UTF-16 units.
+ */
+function encodeLocalId(rawId: string): string {
+  if (/^[A-Za-z0-9-]+$/.test(rawId)) {
+    return rawId;
+  }
+  let hex = '';
+  for (let i = 0; i < rawId.length; i++) {
+    const h = rawId.charCodeAt(i).toString(16);
+    for (let pad = h.length; pad < 4; pad++) {
+      hex += '0';
+    }
+    hex += h;
+  }
+  return 'u' + hex;
+}
+
+/** Pass 1: prefix every sanitized id with `c<sectionIndex>-` and build rawId -> newId map. */
+function prefixChapterIds(sanitizedBody: string, sectionIndex: number, sectionId: string,
+  chapter: EpubChapterText): void {
+  const out: string[] = [];
+  let outLength = 0;
+  let lastIndex = 0;
+  const usedIds: Set<string> = new Set<string>();
+  usedIds.add(sectionId);
+  const pattern = /<[^>]+>/g;
+  let match: RegExpExecArray | null = pattern.exec(sanitizedBody);
+  while (match !== null) {
+    const gap = sanitizedBody.substring(lastIndex, match.index);
+    out.push(gap);
+    outLength += gap.length;
+    let tagText = match[0];
+    if (tagText.charAt(1) !== '/') {
+      const idMatch = / id="([^"]*)"/.exec(tagText);
+      if (idMatch !== null) {
+        const rawId = HtmlText.decodeEntities(idMatch[1]);
+        const baseId = 'c' + sectionIndex + '-' + encodeLocalId(rawId);
+        let newId = baseId;
+        let suffix = 2;
+        while (usedIds.has(newId)) {
+          newId = baseId + '-' + suffix;
+          suffix += 1;
+        }
+        usedIds.add(newId);
+        if (!chapter.idMap.has(rawId)) {
+          chapter.idMap.set(rawId, newId);
+          chapter.idOffsets.set(rawId, outLength);
+        }
+        tagText = tagText.substring(0, idMatch.index) + ' id="' + newId + '"' +
+          tagText.substring(idMatch.index + idMatch[0].length);
+      }
+    }
+    out.push(tagText);
+    outLength += tagText.length;
+    lastIndex = match.index + match[0].length;
+    match = pattern.exec(sanitizedBody);
+  }
+  const tail = sanitizedBody.substring(lastIndex);
+  out.push(tail);
+  chapter.innerHtml = out.join('');
+}
+
+/**
+ * Returns the new href, `null` to drop the href attribute (relative link to a
+ * non-spine document that is not in the merged HTML), or original to keep.
+ */
+function rewriteOneHref(hrefValue: string, chapter: EpubChapterText,
+  pathToSection: Map<string, number>, chapters: EpubChapterText[]): string | null {
+  const trimmed = hrefValue.trim();
+  if (trimmed.length === 0 || isExternalHref(trimmed)) {
+    return hrefValue;
+  }
+  const hashAt = trimmed.indexOf('#');
+  const hasHash = hashAt >= 0;
+  const filePart = hasHash ? trimmed.substring(0, hashAt) : trimmed;
+  const fragPart = hasHash ? trimmed.substring(hashAt + 1) : '';
+  const frag = decodeUriComponentSafe(fragPart);
+
+  if (filePart.length === 0) {
+    if (frag.length > 0) {
+      const localTarget = chapter.idMap.get(frag);
+      if (localTarget !== undefined) {
+        return '#' + localTarget;
+      }
+    }
+    return hasHash ? '#' + chapter.sectionId : hrefValue;
+  }
+
+  const targetZip = resolvePath(dirName(chapter.zipPath), filePart);
+  const targetSec = pathToSection.get(targetZip);
+  if (targetSec === undefined || targetSec < 0 || targetSec >= chapters.length) {
+    return null;
+  }
+  const targetChapter = chapters[targetSec];
+  if (frag.length > 0) {
+    const mapped = targetChapter.idMap.get(frag);
+    if (mapped !== undefined) {
+      return '#' + mapped;
+    }
+  }
+  return '#' + targetChapter.sectionId;
+}
+
+/** Pass 2: rewrite internal href="#..." and href="other.xhtml#..." to prefixed/section anchors. */
+function rewriteChapterHrefs(chapter: EpubChapterText,
+  pathToSection: Map<string, number>, chapters: EpubChapterText[]): void {
+  const source = chapter.innerHtml;
+  const out: string[] = [];
+  let lastIndex = 0;
+  const pattern = /<[^>]+>/g;
+  let match: RegExpExecArray | null = pattern.exec(source);
+  while (match !== null) {
+    out.push(source.substring(lastIndex, match.index));
+    let tagText = match[0];
+    if (tagText.charAt(1) !== '/') {
+      const hrefMatch = / href="([^"]*)"/.exec(tagText);
+      if (hrefMatch !== null) {
+        const hrefValue = HtmlText.decodeEntities(hrefMatch[1]);
+        const newHref = rewriteOneHref(hrefValue, chapter, pathToSection, chapters);
+        if (newHref === null) {
+          tagText = tagText.substring(0, hrefMatch.index) +
+            tagText.substring(hrefMatch.index + hrefMatch[0].length);
+        } else if (newHref !== hrefValue) {
+          tagText = tagText.substring(0, hrefMatch.index) + ' href="' +
+            HtmlText.escapeAttr(newHref) + '"' +
+            tagText.substring(hrefMatch.index + hrefMatch[0].length);
+        }
+      }
+    }
+    out.push(tagText);
+    lastIndex = match.index + match[0].length;
+    match = pattern.exec(source);
+  }
+  out.push(source.substring(lastIndex));
+  chapter.innerHtml = out.join('');
 }
 
 /**
@@ -229,14 +432,18 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
   const collectedCss: string[] = [];
   let coverPath = '';
 
-  // EPUB2 NCX / EPUB3 nav titles give much better chapter names than the
-  // cover page's <title> element or the first heading of a title page. Their
-  // nesting is kept as well so an omnibus can group each included book.
-  const tocEntries: Map<string, EpubTocEntry> = new Map<string, EpubTocEntry>();
+  // EPUB2 NCX / EPUB3 nav give multi-level TOC trees (title, href, nesting level).
+  // Keep the first non-empty nav list and first non-empty NCX list separately so
+  // books carrying both do not produce duplicate entries.
+  let navList: EpubTocEntry[] = [];
+  let ncxList: EpubTocEntry[] = [];
   manifest.forEach((item: EpubItem): void => {
     const isNcx = item.mediaType.indexOf('dtbncx') >= 0 || item.path.toLowerCase().endsWith('.ncx');
     const isNav = item.properties.split(/\s+/).indexOf('nav') >= 0;
     if (!isNcx && !isNav) {
+      return;
+    }
+    if ((isNcx && ncxList.length > 0) || (isNav && navList.length > 0)) {
       return;
     }
     const xml = zip.readText(item.path);
@@ -244,17 +451,33 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
       return;
     }
     const parsed = isNcx ? parseNcxEntries(xml) : parseNavEntries(xml);
+    const resolved: EpubTocEntry[] = [];
+    const baseDir = dirName(item.path);
     for (let i = 0; i < parsed.length; i++) {
       const entry = parsed[i];
-      if (entry.title.length === 0 || entry.href.length === 0) {
+      if (entry.title.length === 0 || entry.href.length === 0 ||
+        isExternalHref(entry.href.trim())) {
         continue;
       }
-      const key = resolvePath(dirName(item.path), entry.href).split('#')[0];
-      if (key.length > 0 && !tocEntries.has(key)) {
-        tocEntries.set(key, entry);
+      resolveTocTarget(baseDir, entry.href, entry);
+      if (entry.zipPath.length > 0) {
+        resolved.push(entry);
       }
     }
+    if (isNcx) {
+      ncxList = resolved;
+    } else {
+      navList = resolved;
+    }
   });
+  const tocList: EpubTocEntry[] = navList.length > 0 ? navList : ncxList;
+  const firstTocByPath: Map<string, EpubTocEntry> = new Map<string, EpubTocEntry>();
+  for (let i = 0; i < tocList.length; i++) {
+    const entry = tocList[i];
+    if (!firstTocByPath.has(entry.zipPath)) {
+      firstTocByPath.set(entry.zipPath, entry);
+    }
+  }
 
   let fallbackLevel = 0;
   for (let i = 0; i < spineItems.length; i++) {
@@ -271,7 +494,7 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
       body = raw.replace(/<head[\s\S]*?<\/head>/gi, '');
     }
 
-    const tocEntry = tocEntries.get(item.path);
+    const tocEntry = firstTocByPath.get(item.path);
     let chapterTitle = tocEntry !== undefined ? tocEntry.title : '';
     if (chapterTitle.length === 0) {
       const headingMatch = body.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i);
@@ -325,11 +548,13 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
     const rewriteInlineCss = (value: string): string => rewriteCss(value, item.path);
     const sanitizedBody = HtmlSanitizer.sanitizeBody(body, resolveLocalResource, rewriteInlineCss);
 
-    const anchorId = 'epub-h-' + i;
+    const sectionIndex = chapterTexts.length;
+    const sectionId = 'epub-h-' + sectionIndex;
     const chapterText = new EpubChapterText();
-    chapterText.html = '<section class="epub-chapter" id="' + anchorId + '">' + sanitizedBody + '</section>';
-    chapterText.text = HtmlText.stripTags(sanitizedBody);
-    chapterText.title = chapterTitle.length > 0 ? chapterTitle : '第 ' + (i + 1) + ' 章';
+    chapterText.zipPath = item.path;
+    chapterText.sectionId = sectionId;
+    chapterText.innerHtml = sanitizedBody;
+    chapterText.title = chapterTitle.length > 0 ? chapterTitle : '第 ' + (sectionIndex + 1) + ' 章';
     chapterText.level = tocEntry !== undefined ? tocEntry.level : fallbackLevel;
     if (tocEntry !== undefined) {
       fallbackLevel = tocEntry.level;
@@ -358,13 +583,36 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
     }
   }
 
+  const pathToSection: Map<string, number> = new Map<string, number>();
+  for (let i = 0; i < chapterTexts.length; i++) {
+    const path = chapterTexts[i].zipPath;
+    if (!pathToSection.has(path)) {
+      pathToSection.set(path, i);
+    }
+  }
+
+  // Isolate inner ids per chapter and rewrite internal links against the final
+  // post-sanitize id maps so every anchor survives sanitization and is unique.
+  for (let i = 0; i < chapterTexts.length; i++) {
+    const chapter = chapterTexts[i];
+    prefixChapterIds(chapter.innerHtml, i, chapter.sectionId, chapter);
+  }
+  for (let i = 0; i < chapterTexts.length; i++) {
+    rewriteChapterHrefs(chapterTexts[i], pathToSection, chapterTexts);
+  }
+
   const htmlParts: string[] = [];
   const modelTexts: string[] = [];
   let totalText = 0;
   for (let i = 0; i < chapterTexts.length; i++) {
-    htmlParts.push(chapterTexts[i].html);
-    modelTexts.push(chapterTexts[i].text);
-    totalText += chapterTexts[i].text.length;
+    const chapter = chapterTexts[i];
+    chapter.html = '<section class="epub-chapter" id="' + chapter.sectionId + '">' +
+      chapter.innerHtml + '</section>';
+    chapter.text = HtmlText.stripTags(chapter.innerHtml);
+    chapter.charStart = totalText;
+    htmlParts.push(chapter.html);
+    modelTexts.push(chapter.text);
+    totalText += chapter.text.length;
   }
   book.html = htmlParts.join('\n');
   book.assets = assets;
@@ -372,17 +620,91 @@ export function renderEPUB(zip: ZipArchive, publisherStyles: boolean): RenderedB
   book.css = publisherStyles ? collectedCss.join('\n') : '';
   book.textModel = HtmlText.buildTextModel(modelTexts);
 
-  let cursor = 0;
+  // Multi-level TOC entries (resolved into the spine) plus any spine section no
+  // TOC entry points to (e.g. cover page). Sorted by document position so both
+  // `progress` and DOM anchor positions are monotonically non-decreasing.
+  const candidates: EpubChapterCandidate[] = [];
+  const sectionTargeted: boolean[] = [];
   for (let i = 0; i < chapterTexts.length; i++) {
+    sectionTargeted.push(false);
+  }
+
+  for (let i = 0; i < tocList.length; i++) {
+    const entry = tocList[i];
+    const targetSec = pathToSection.get(entry.zipPath);
+    if (targetSec === undefined || targetSec < 0 || targetSec >= chapterTexts.length) {
+      continue;
+    }
+    sectionTargeted[targetSec] = true;
+    const targetChapter = chapterTexts[targetSec];
     const link = new ChapterLink();
-    link.title = chapterTexts[i].title;
-    link.anchorId = 'epub-h-' + i;
-    link.progress = totalText > 0 ? cursor / totalText : 0;
-    link.level = chapterTexts[i].level;
-    const first = HtmlText.firstLine(chapterTexts[i].text, 60);
-    link.locatorText = first;
-    book.chapters.push(link);
-    cursor += chapterTexts[i].text.length;
+    link.title = entry.title;
+    link.level = entry.level >= 0 ? entry.level : 0;
+
+    let anchorId = targetChapter.sectionId;
+    let localCharOffset = 0;
+    if (entry.fragment.length > 0) {
+      const mappedId = targetChapter.idMap.get(entry.fragment);
+      const tagOffset = targetChapter.idOffsets.get(entry.fragment);
+      if (mappedId !== undefined && tagOffset !== undefined) {
+        anchorId = mappedId;
+        const beforeHtml = targetChapter.innerHtml.substring(0, tagOffset);
+        localCharOffset = Math.min(targetChapter.text.length,
+          HtmlText.stripTags(beforeHtml).length);
+      }
+    }
+    link.anchorId = anchorId;
+    link.locatorText = localCharOffset > 0
+      ? HtmlText.firstLine(targetChapter.text.substring(localCharOffset), 60)
+      : '';
+    if (link.locatorText.length === 0) {
+      link.locatorText = HtmlText.firstLine(targetChapter.text, 60);
+    }
+
+    const candidate = new EpubChapterCandidate();
+    candidate.link = link;
+    candidate.order = candidates.length;
+    candidate.targetSection = targetSec;
+    candidate.charOffset = Math.min(totalText, targetChapter.charStart + localCharOffset);
+    candidates.push(candidate);
+  }
+
+  for (let i = 0; i < chapterTexts.length; i++) {
+    if (sectionTargeted[i]) {
+      continue;
+    }
+    const chapter = chapterTexts[i];
+    const link = new ChapterLink();
+    link.title = chapter.title;
+    link.anchorId = chapter.sectionId;
+    link.level = chapter.level >= 0 ? chapter.level : 0;
+    link.locatorText = HtmlText.firstLine(chapter.text, 60);
+
+    const candidate = new EpubChapterCandidate();
+    candidate.link = link;
+    candidate.order = candidates.length;
+    candidate.targetSection = i;
+    candidate.charOffset = chapter.charStart;
+    candidates.push(candidate);
+  }
+
+  // Sort by target spine section while keeping original TOC order inside each
+  // section, so fallback section anchors never invert parent/child hierarchy.
+  candidates.sort((a: EpubChapterCandidate, b: EpubChapterCandidate): number => {
+    return a.targetSection !== b.targetSection ?
+      a.targetSection - b.targetSection : a.order - b.order;
+  });
+  let lastProgress = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    let progress = totalText > 0 ? candidate.charOffset / totalText : 0;
+    progress = Math.min(1, Math.max(0, progress));
+    if (progress < lastProgress) {
+      progress = lastProgress;
+    }
+    candidate.link.progress = progress;
+    lastProgress = progress;
+    book.chapters.push(candidate.link);
   }
   return book;
 }

@@ -151,7 +151,7 @@ enum ComicRenderer {
     static func html(
         from url: URL,
         fontSize: CGFloat,
-        isDark: Bool
+        theme: String
     ) throws -> (htmlURL: URL, accessRoot: URL) {
         let pageNames = try pageNames(from: url)
         let fileManager = FileManager.default
@@ -173,7 +173,12 @@ enum ComicRenderer {
             """
         }
 
-        let html = BookImporter.readerDocument(body: body, fontSize: fontSize, isDark: isDark)
+        let html = try BookImporter.readerDocument(
+            body: body,
+            fontSize: fontSize,
+            theme: theme,
+            preserveComicPages: true
+        )
         let htmlURL = workspace.appendingPathComponent("intel-reader.html")
         try html.write(to: htmlURL, atomically: true, encoding: .utf8)
         return (htmlURL, workspace)

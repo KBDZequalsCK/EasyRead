@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain HTTP is refused everywhere except on the machine itself, which is
+  the same rule the shared WebDAV URL rules use ("除本机调试外，服务器必须
+  使用 HTTPS"). The other three clients allow http:// to a NAS in the local
+  network; on Android the platform blocks cleartext traffic by default, so
+  the address has to use https:// instead.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

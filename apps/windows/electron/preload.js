@@ -18,6 +18,26 @@ contextBridge.exposeInMainWorld('easyread', {
     }
   },
 
+  /**
+   * Imports the files the user dropped on the window.
+   *
+   * The paths are resolved here, in the preload, from the files the user
+   * actually dropped: a renderer may only name a file the user handed over,
+   * never an arbitrary path on the disk.
+   */
+  droppedPaths: (files) => {
+    const paths = [];
+    for (const file of files || []) {
+      try {
+        const value = webUtils.getPathForFile(file);
+        if (value) paths.push(value);
+      } catch {
+        /* not a file the user dropped */
+      }
+    }
+    return ipcRenderer.invoke('library:add-dropped', paths);
+  },
+
   setPrefs: (patch) => ipcRenderer.invoke('prefs:set', patch),
 
   pickFolder: () => ipcRenderer.invoke('library:pick-folder'),
@@ -47,7 +67,9 @@ contextBridge.exposeInMainWorld('easyread', {
   webdavSave: (settings) => ipcRenderer.invoke('webdav:save', settings),
   webdavStatus: () => ipcRenderer.invoke('webdav:status'),
   webdavSync: (direction) => ipcRenderer.invoke('webdav:sync', direction),
+  webdavCancel: () => ipcRenderer.invoke('webdav:cancel'),
   webdavRemove: (id) => ipcRenderer.invoke('webdav:remove-book', id),
+  webdavCleanupOrphans: () => ipcRenderer.invoke('webdav:cleanup-orphans'),
 
   on: (channel, handler) => {
     const allowed = [
@@ -65,6 +87,8 @@ contextBridge.exposeInMainWorld('easyread', {
       'menu:add-note',
       'menu:bookmarks',
       'menu:toggle-theme',
+      'menu:next-theme',
+      'menu:select-theme',
       'menu:publisher-styles',
       'menu:language',
       'menu:about',

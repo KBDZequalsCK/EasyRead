@@ -243,7 +243,11 @@ function sampleDocx() {
     <w:p><w:r><w:t>普通段落，</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>加粗文字</w:t></w:r></w:p>
     <w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p>
     <w:tbl>
-      <w:tr><w:tc><w:p><w:r><w:t>单元格 A</w:t></w:r></w:p></w:tc>
+      <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>
+      <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>合并表头</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>单元格 A</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>右一</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
             <w:tc><w:p><w:r><w:t>单元格 B</w:t></w:r></w:p></w:tc></w:tr>
     </w:tbl>
   </w:body>
@@ -378,12 +382,25 @@ async function runFormat(label, filePath, expectations) {
 
   check('renders index.html', html.length > 200, 'len=' + html.length);
   check('kind is ' + (expectations.kind || 'text'), result.kind === (expectations.kind || 'text'), result.kind);
+  check('meta version matches CACHE_VERSION', result.version === books.CACHE_VERSION, result.version);
 
   for (const needle of expectations.contains || []) {
     check('contains ' + JSON.stringify(needle), html.includes(needle));
   }
   for (const needle of expectations.notContains || []) {
     check('does not contain ' + JSON.stringify(needle), !html.includes(needle));
+  }
+  if (expectations.bodyNotContains || expectations.bodyRegex || expectations.bodyNotRegex) {
+    const body = html.slice(html.indexOf('<main'), html.lastIndexOf('</main>'));
+    for (const needle of expectations.bodyNotContains || []) {
+      check('body does not contain ' + JSON.stringify(needle), !body.includes(needle));
+    }
+    for (const item of expectations.bodyRegex || []) {
+      check('body matches ' + item.label, item.re.test(body), body.slice(0, 400));
+    }
+    for (const item of expectations.bodyNotRegex || []) {
+      check('body does not match ' + item.label, !item.re.test(body), body.slice(0, 400));
+    }
   }
   if (expectations.minChapters !== undefined) {
     check(
@@ -439,12 +456,15 @@ async function main() {
   );
 
   const mdPath = path.join(work, '笔记.md');
+  fs.writeFileSync(path.join(work, 'md-pic.png'), makePng(12, 12, [10, 120, 90]));
   fs.writeFileSync(
     mdPath,
     [
       '# 一级标题',
       '',
       '正文 **加粗** 和 *斜体* 以及 `代码`。',
+      '',
+      '![插图](md-pic.png)',
       '',
       '## 二级标题',
       '',
@@ -486,24 +506,48 @@ async function main() {
   const mobiPath = path.join(work, '样书.mobi');
   fs.writeFileSync(mobiPath, sampleMobi());
 
-  await runFormat('TXT', txtPath, {
+  const txtResult = await runFormat('TXT', txtPath, {
     minChapters: 3,
     chapterTitle: '第一章',
-    contains: ['ch-heading', '这是第一段'],
+    contains: ['txt-chapter', '第一章 开始', '这是第一段', '<h2 class="ch-heading">第一章 开始</h2>'],
+    bodyRegex: [
+      {
+        label: 'TXT heading <h2> separated from first body <p> in section#txt-h-0',
+        re: /<section class="txt-chapter" id="txt-h-0"><h2 class="ch-heading">第一章 开始<\/h2>\n<p>这是第一段。<\/p>/,
+      },
+    ],
+    bodyNotContains: ['<script', '第一章 开始<br'],
     title: '测试小说',
   });
 
   await runFormat('Markdown', mdPath, {
     minChapters: 2,
     chapterTitle: '一级标题',
-    contains: ['<h1', '<strong>加粗</strong>', '<em>斜体</em>', '<code>代码</code>', 'md-table', 'md-code', 'md-task'],
+    contains: [
+      '<h1',
+      '<strong>加粗</strong>',
+      '<em>斜体</em>',
+      '<code>代码</code>',
+      'table-wrap',
+      'language-js',
+      'task-list-item',
+      '<ul class="task-list">',
+      '<span class="task-checkbox" aria-hidden="true">☑</span>',
+      '<span class="task-checkbox" aria-hidden="true">☐</span>',
+    ],
+    bodyNotContains: ['<input', '<script'],
+    assets: 1,
+    referenced: ['assets/md-0.png'],
   });
 
   await runFormat('EPUB', epubPath, {
     title: '测试之书',
-    contains: ['epub-doc', '第一章 初见', '第二章 再会', 'assets/'],
+    author: '张三',
+    contains: ['epub-chapter', '第一章 初见', '第二章 再会', 'src="assets/epub-', 'id="c0-h1"', 'href="#c0-h1"'],
+    notContains: ['href="ch1.xhtml#h1"', 'href="#h1"'],
+    bodyNotContains: ['<script'],
     assets: 2,
-    referenced: ['assets/r1.png'],
+    referenced: ['assets/epub-'],
   });
 
   await runFormat('CBZ', cbzPath, {
@@ -515,7 +559,11 @@ async function main() {
   await runFormat('DOCX', docxPath, {
     minChapters: 1,
     chapterTitle: '第一章',
-    contains: ['docx-table', '<strong>加粗文字</strong>', 'assets/'],
+    contains: ['<strong>加粗文字</strong>', 'docx-image', '单元格 A', '单元格 B', '<table style="border-collapse:collapse">'],
+    bodyRegex: [
+      { label: 'DOCX gridSpan renders td colspan="2" with <p>', re: /<td[^>]*colspan="2"[^>]*><p>合并表头<\/p><\/td>/ },
+      { label: 'DOCX vMerge renders td rowspan="2" with <p>', re: /<td[^>]*rowspan="2"[^>]*><p>单元格 A<\/p><\/td>/ },
+    ],
     assets: 1,
     referenced: ['assets/docx-1.png'],
   });
@@ -524,24 +572,47 @@ async function main() {
     title: 'FB2 样书',
     author: '李 四',
     minChapters: 3,
-    contains: ['fb2-body', 'assets/fb2-1.png'],
+    contains: ['fb2-title ch-heading', 'src="assets/fb2-pic.png"'],
     assets: 1,
-    referenced: ['assets/fb2-1.png'],
+    referenced: ['assets/fb2-pic.png'],
   });
 
   await runFormat('RTF', rtfPath, {
     minChapters: 1,
     chapterTitle: '第一章',
-    contains: ['rtf-body', '正文的第一段'],
+    contains: ['rtf-h-', '正文的第一段', '<strong>加粗文字</strong>', '普通文字'],
+    bodyNotRegex: [
+      { label: 'RTF non-bold text not swallowed by <strong>', re: /<strong>[^<]*普通文字/ },
+    ],
   });
 
   await runFormat('MOBI', mobiPath, {
     title: 'MOBI 样书',
     minChapters: 2,
-    contains: ['mobi-part', '第一章 开端', '第二章 继续', 'Images/img1.png'],
+    contains: ['mobi-chapter', '第一章 开端', '第二章 继续', 'src="assets/mobi-'],
     assets: 1,
-    referenced: ['Images/img1.png'],
+    referenced: ['assets/mobi-'],
   });
+
+  // Core-specific integration: model.json chapters, publisher CSS, covers and assets on disk.
+  console.log('\n[core integration]');
+  const txtDir = path.join(books.cacheRoot(), txtResult.key);
+  const txtModel = JSON.parse(fs.readFileSync(path.join(txtDir, 'model.json'), 'utf8'));
+  check('model.json slices TXT into chapter-aligned models from core anchors',
+    txtModel.cacheVersion === books.CACHE_VERSION && books.CACHE_VERSION === 11 &&
+    txtModel.chapters.length >= 3 && txtModel.totalLength > 0 &&
+    /^第一章 开始\n+这是第一段。/.test(txtModel.chapters[0].text) &&
+    txtModel.chapters.some((c) => /^第二章 继续\n+继续的正文。/.test(c.text)),
+    JSON.stringify({ chapters: txtModel.chapters.map((c) => c.text), totalLength: txtModel.totalLength }));
+
+  const stdEpubHtml = fs.readFileSync(path.join(books.cacheRoot(), (await books.prepare(epubPath, { publishedStyles: false })).key, 'index.html'), 'utf8');
+  check('standard EPUB mode omits publisher CSS', !stdEpubHtml.includes('color: #a33'));
+  const pubEpub = await books.prepare(epubPath, { publishedStyles: true });
+  const pubEpubHtml = fs.readFileSync(path.join(books.cacheRoot(), pubEpub.key, 'index.html'), 'utf8');
+  check('publishedStyles EPUB mode inlines core publisher CSS', pubEpubHtml.includes('color: #a33'));
+  const epubCover = await books.coverFor(epubPath);
+  check('coverFor extracts EPUB cover via core coverPath', Buffer.isBuffer(epubCover) && epubCover.length > 64,
+    epubCover && epubCover.length);
 
   // Text covers: the opening line of prose, never a chapter heading.
   console.log('\n[excerpts]');

@@ -1,0 +1,113 @@
+/* Generated from packages/design-tokens/tokens.json by packages/design-tokens/build.mjs. Do not edit. */
+
+/* The four themes every client shares: paper, sepia, green, night. */
+html[data-theme='paper'] {
+  --bg: #fcfbf7;
+  --surface: #f4f2ec;
+  --surface-strong: #eae6dc;
+  --card: #ffffff;
+  --fg: #2b2925;
+  --muted: #7a756a;
+  --line: #e6e2d8;
+  --accent: #8a5a2b;
+  --accent-fg: #fffaf1;
+  --accent-soft: #eadfce;
+  --danger: #b04a3a;
+}
+
+html[data-theme='sepia'] {
+  --bg: #f9f1de;
+  --surface: #f1e6cb;
+  --surface-strong: #e9dcc0;
+  --card: #fffcf3;
+  --fg: #433828;
+  --muted: #8c7d62;
+  --line: #e8dcc0;
+  --accent: #8a5a2b;
+  --accent-fg: #fffaf1;
+  --accent-soft: #efdfc2;
+  --danger: #b04a3a;
+}
+
+html[data-theme='green'] {
+  --bg: #e9f0e6;
+  --surface: #dce8d8;
+  --surface-strong: #cde0c8;
+  --card: #f3f8f1;
+  --fg: #263a2c;
+  --muted: #6f8274;
+  --line: #d3dfd0;
+  --accent: #3f6b4a;
+  --accent-fg: #f6fbf5;
+  --accent-soft: #d3e4ce;
+  --danger: #b04a3a;
+}
+
+html[data-theme='night'] {
+  --bg: #101214;
+  --surface: #181c20;
+  --surface-strong: #232830;
+  --card: #21262c;
+  --fg: #d7d3ca;
+  --muted: #8b857a;
+  --line: #262a2e;
+  --accent: #c9a227;
+  --accent-fg: #14140f;
+  --accent-soft: #2a2a22;
+  --danger: #d07a68;
+}
+
+:root {
+  --bg: #fcfbf7;
+  --surface: #f4f2ec;
+  --surface-strong: #eae6dc;
+  --card: #ffffff;
+  --fg: #2b2925;
+  --muted: #7a756a;
+  --line: #e6e2d8;
+  --accent: #8a5a2b;
+  --accent-fg: #fffaf1;
+  --accent-soft: #eadfce;
+  --danger: #b04a3a;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-md: 14px;
+  --font-size-lg: 16px;
+  --font-size-xl: 20px;
+  --font-size-title: 26px;
+  --ui-font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "HarmonyOS Sans SC", sans-serif;
+  --serif: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --shadow-panel: 0 18px 48px rgba(60, 44, 24, 0.16);
+}
+
+/* The application shell reuses the shared palette under the names its
+   own stylesheets already use. */
+:root {
+  --sidebar-bg: var(--surface);
+  --sidebar-card: var(--card);
+  --sidebar-border: var(--line);
+  --sidebar-text: var(--fg);
+  --sidebar-dim: var(--muted);
+  --sidebar-muted: var(--muted);
+  --sidebar-hover: var(--surface-strong);
+  --sidebar-active: var(--surface-strong);
+  --reader-bg: var(--bg);
+  --reader-text: var(--fg);
+  --reader-dim: var(--muted);
+  --reader-border: var(--line);
+  --divider: var(--line);
+  --accent-text: var(--accent);
+  --btn-bg: var(--card);
+  --btn-border: var(--line);
+  --btn-hover: var(--surface-strong);
+  --btn-active: var(--surface-strong);
+}

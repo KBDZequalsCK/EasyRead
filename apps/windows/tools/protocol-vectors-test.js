@@ -15,8 +15,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const { canonicalize, formatNumber, sortKeys } = require('../electron/zen-json');
-const positionRules = require('../electron/position-rules');
+const { canonicalize, formatNumber, sortKeys } = require('./shared-rules/zen-json');
+const positionRules = require('./shared-rules/position-rules');
 const {
   normalizeServer,
   validateServer,

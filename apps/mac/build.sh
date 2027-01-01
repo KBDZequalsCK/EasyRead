@@ -38,12 +38,53 @@ build_slice() {
     -framework AppKit \
     -framework PDFKit \
     -framework WebKit \
+    -framework JavaScriptCore \
     "${SOURCES[@]}" \
     -o "$output"
 }
 
+BUILD_OK=0
+cleanup_build() {
+  rm -rf "$BUILD_DIR"
+  if (( BUILD_OK == 0 )); then
+    # Never leave a half-built, unsigned or unverified app bundle behind.
+    rm -rf "$APP_DIR"
+  fi
+}
+trap cleanup_build EXIT
+trap 'exit 130' INT TERM HUP
+
 rm -rf "$BUILD_DIR" "$APP_DIR"
 mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources" "$OUTPUT_DIR"
+
+# The shared kernel (packages/core) runs inside JavaScriptCore. It is bundled
+# into a single JavaScript file and shipped in Contents/Resources/shared-core
+# next to the polyfills and the Swift <-> JavaScript bridge.
+SHARED_CORE_DIR="$CONTENTS_DIR/Resources/shared-core"
+BUNDLED_FALLBACK_DIR="$ROOT_DIR/Contents/Resources/shared-core"
+CORE_DIR="$ROOT_DIR/../../packages/core"
+if command -v node >/dev/null 2>&1 && node "$ROOT_DIR/tools/build-core-bundle.mjs" --out "$SHARED_CORE_DIR" 2>/dev/null; then
+  :
+else
+  # Clean CI runners may not have esbuild installed; use the committed bundle.
+  # The committed bundle must still match the kernel, otherwise the app would
+  # ship a kernel that is older than the sources it was built from.
+  source "$ROOT_DIR/tools/core-source-hash.sh"
+  if [[ ! -f "$BUNDLED_FALLBACK_DIR/core.js" ]]; then
+    echo "shared-core bundle missing (esbuild unavailable and no fallback in $BUNDLED_FALLBACK_DIR)" >&2
+    exit 1
+  fi
+  SOURCE_HASH="$(core_source_hash "$CORE_DIR")"
+  if ! core_verify_bundle "$BUNDLED_FALLBACK_DIR" "$SOURCE_HASH"; then
+    echo "error: the committed shared-core bundle does not match packages/core." >&2
+    echo "       Install esbuild and run 'node tools/build-core-bundle.mjs', then commit the result." >&2
+    exit 1
+  fi
+  echo "note: esbuild unavailable; using the committed shared-core bundle (kernel fingerprint verified)."
+  mkdir -p "$SHARED_CORE_DIR"
+  cp "$BUNDLED_FALLBACK_DIR/"*.js "$SHARED_CORE_DIR/"
+  cp "$BUNDLED_FALLBACK_DIR/manifest.json" "$SHARED_CORE_DIR/" 2>/dev/null || true
+fi
 
 EXECUTABLE="$CONTENTS_DIR/MacOS/$EXECUTABLE_NAME"
 if [[ "$ARCH" == "universal" ]]; then
@@ -88,6 +129,7 @@ if lipo -archs "$APP_DIR/Contents/MacOS/$EXECUTABLE_NAME" | grep -q "arm64"; the
 fi
 
 rm -rf "$BUILD_DIR"
+BUILD_OK=1
 
 echo "Built ($ARCH): $APP_DIR"
 file "$APP_DIR/Contents/MacOS/$EXECUTABLE_NAME"

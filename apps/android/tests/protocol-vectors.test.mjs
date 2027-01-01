@@ -59,38 +59,30 @@ test('createdAt is stripped before the payload is hashed', () => {
 test('the server address is normalized the way the protocol requires', async () => {
   const { WebDavClient } = await import('../web/src/services/WebDavClient.ts');
 
-  const roots = [];
+  let checked = 0;
   for (const vector of webdavRoots) {
     const { server, collection } = vector.input;
 
-    // The Android client has no layout setting: it always uses the
-    // ZenReader/v1 layout, which the Mac and HarmonyOS clients offer as an
-    // alternative. A vector that only exercises the layout choice therefore
-    // does not apply here.
+    // An empty layout is rejected before it can be turned into a client.
     if (collection.length === 0) {
       continue;
     }
 
+    // The client picks the layout through its namespace, so the vector's
+    // collection is mapped onto the folder the user can choose.
+    const namespace = collection.toLowerCase().indexOf('zenreader') === 0 ? 'zenreader' : 'easyread';
+
     if (vector.expect.error !== undefined) {
       assert.throws(
-        () => new WebDavClient(server, 'user', 'pass'),
+        () => new WebDavClient(server, 'user', 'pass', namespace),
         vector.description,
       );
       continue;
     }
-    const client = new WebDavClient(server, 'user', 'pass');
-    roots.push({ description: vector.description, root: client.root });
+    const client = new WebDavClient(server, 'user', 'pass', namespace);
+    assert.equal(client.root, vector.expect.rootUrl, vector.description);
+    checked += 1;
   }
 
-  // The ZenReader layout is the one Android supports, so it is the one the
-  // shared roots describe.
-  const zen = roots.filter((entry) => entry.description.includes('ZenReader'));
-  assert.ok(zen.length > 0, 'the vectors must cover the ZenReader layout');
-  for (const entry of zen) {
-    assert.match(
-      entry.root,
-      /^https:\/\/dav\.jianguoyun\.com\/dav\/ZenReader\/v1\/$/,
-      entry.description,
-    );
-  }
+  assert.ok(checked > 0, 'the vectors must cover at least one layout');
 });

@@ -2,8 +2,8 @@
 
 /**
  * TextModel for sync position rules. `books.prepare()` writes `model.json`
- * alongside `index.html` from its already-sanitized DOM, so the sync hot path
- * only reads a precomputed JSON file and never re-parses a whole book DOM.
+ * alongside `index.html` from the sanitized reader page DOM, so the sync hot
+ * path only reads a precomputed JSON file and never re-parses a whole book DOM.
  */
 
 const fs = require('fs');
@@ -11,7 +11,14 @@ const path = require('path');
 const books = require('./books');
 const core = require('./text-model-core');
 
-const MODEL_CACHE_LIMIT = 32;
+/**
+ * How many text models stay cached.
+ *
+ * A model holds the whole text of a book, so the cache is deliberately small:
+ * a sync run works on one book at a time and releases its models when it is
+ * done (see WindowsSyncHost.clearModels).
+ */
+const MODEL_CACHE_LIMIT = 6;
 const modelCache = new Map();
 
 function cachedModel(key) {
@@ -68,7 +75,7 @@ async function readStoredModel(modelPath, preparedKey) {
 
 /**
  * TextModel for a non-PDF, non-comic book, or null when it cannot be built.
- * Caches by path/size/mtime across a sync run (32-entry LRU).
+ * Caches by path/size/mtime across a sync run (small LRU).
  */
 async function textModelFor(book) {
   if (!book || typeof book.path !== 'string' || !book.path) return null;
@@ -120,12 +127,18 @@ async function textModelFor(book) {
   }
 }
 
+/** Drops every cached model; a sync run calls this when it ends. */
+function clearCache() {
+  modelCache.clear();
+}
+
 module.exports = {
   textModelFor,
   modelFromPageHTML: core.modelFromPageHTML,
+  clearCache,
+  MODEL_CACHE_LIMIT,
   _test: {
-    clearCache() {
-      modelCache.clear();
-    },
+    clearCache,
+    cacheSize: () => modelCache.size,
   },
 };

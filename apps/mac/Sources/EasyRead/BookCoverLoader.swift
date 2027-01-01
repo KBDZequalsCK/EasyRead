@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 /// stable visual even for plain TXT notes. Extracted covers are cached on disk
 /// and downscaled once; placeholders are cheap and stay in memory only.
 enum BookCoverLoader {
-    private static let cacheVersion = "2"
+    private static let cacheVersion = "3"
     private static let memoryCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 160
@@ -140,10 +140,9 @@ enum BookCoverLoader {
             image = epubCover(url)
         case "CBZ":
             image = comicCover(url)
-        case "MOBI", "AZW", "AZW3":
-            image = MOBIParser.coverData(url: url).flatMap(thumbnail(from:))
-        case "FB2":
-            image = FB2Renderer.coverData(url: url).flatMap(thumbnail(from:))
+        case "MOBI", "AZW", "AZW3", "FB2":
+            image = (try? SharedCoreParserBridge.coreCoverData(for: url, format: book.format))?
+                .flatMap(thumbnail(from:))
         case "DOCX":
             image = docxCover(url)
         default:

@@ -6,6 +6,7 @@ import { BookmarkStore } from './BookmarkStore';
 import { BookService } from './BookService';
 import { AppPaths } from './AppPaths';
 import { FileService } from './FileService';
+import * as Native from './NativeBridge';
 import { AndroidWebDavTransport } from './WebDavClient';
 
 const SHA_CACHE_LIMIT = 512;
@@ -39,7 +40,7 @@ export class AndroidSyncHost implements SyncHost {
   }
 
   namespace(): string {
-    return 'zenreader';
+    return SettingsStore.shared().sync.namespace;
   }
 
   userAgent(): string {
@@ -142,6 +143,29 @@ export class AndroidSyncHost implements SyncHost {
       return count > 0 ? count : book.pageCount;
     }
     return book.pageCount || 0;
+  }
+
+  /**
+   * The number of pages of a page-based book file.
+   *
+   * The page count belongs to the file, so a freshly downloaded book takes it
+   * from the local copy instead of deriving it from the snapshot.
+   */
+  async pageCountOfFile(path: string, format: string): Promise<number> {
+    const upper = String(format || '').toUpperCase();
+    try {
+      if (upper === 'PDF') {
+        const info = await Native.pdfInfo(path);
+        return info.ok && info.pages > 0 ? info.pages : 0;
+      }
+      if (upper === 'CBZ') {
+        const info = await Native.comicInfo(path);
+        return info.ok && info.pages > 0 ? info.pages : 0;
+      }
+    } catch (error) {
+      return 0;
+    }
+    return 0;
   }
 
   textModelOf(book: SyncBook): TextModel | null {

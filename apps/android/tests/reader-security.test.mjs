@@ -33,11 +33,29 @@ test('ReaderDocument embeds CSP with a fresh nonce on all 3 scripts and escapes 
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
-    "img-src 'self' data: blob:",
+    "img-src 'self' data: blob: https:",
     "font-src 'self' data:"
   ]) {
     assert.ok(csp.includes(directive), 'CSP must include ' + directive);
   }
+
+  const directives = new Map(csp.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+    const space = part.indexOf(' ');
+    return [part.slice(0, space), part.slice(space + 1).trim()];
+  }));
+  assert.equal(directives.get('img-src'), "'self' data: blob: https:");
+  assert.ok(directives.get('img-src').split(/\s+/).includes('https:'), 'img-src allows https: images');
+  assert.ok(!directives.get('img-src').split(/\s+/).includes('http:'), 'img-src must not allow plain http:');
+  assert.equal(directives.get('connect-src'), "'none'", 'connect-src stays none with https: images');
+  assert.match(directives.get('script-src'), /^'nonce-[A-Za-z0-9]+'$/, 'script-src only has a single nonce source');
+  assert.ok(!directives.get('script-src').includes('https:') && !directives.get('script-src').includes('unsafe-inline'));
+
+  const directCspDirectives = new Map(buildReaderCsp('CspCheckNonce123456').split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
+    const space = part.indexOf(' ');
+    return [part.slice(0, space), part.slice(space + 1).trim()];
+  }));
+  assert.equal(directCspDirectives.get('img-src'), "'self' data: blob: https:");
+  assert.equal(directCspDirectives.get('connect-src'), "'none'");
 
   const bodyMarkup = html.slice(html.indexOf('</head>'));
   const scriptOpenTags = bodyMarkup.match(/<script\b[^>]*>/g) || [];
@@ -47,6 +65,7 @@ test('ReaderDocument embeds CSP with a fresh nonce on all 3 scripts and escapes 
   const nonce = nonceMatches[0][1];
   assert.ok(nonce.length >= 16, 'nonce must be at least 16 characters');
   assert.ok(csp.includes(`script-src 'nonce-${nonce}'`), 'CSP script-src nonce must match script tags');
+  assert.equal(directives.get('script-src'), `'nonce-${nonce}'`);
   assert.equal(buildReaderCsp(nonce).includes(`script-src 'nonce-${nonce}'`), true);
 
   assert.ok(html.includes(bodyHtml), 'bodyHtml must be embedded normally');
@@ -57,7 +76,7 @@ test('ReaderDocument embeds CSP with a fresh nonce on all 3 scripts and escapes 
   const html2 = ReaderDocument.build(book, bodyHtml, publisherCss, settings);
   const nonce2 = (html2.match(/\bnonce="([0-9a-zA-Z]+)"/) || [])[1];
   assert.notEqual(nonce, nonce2, 'each document build must use a fresh nonce');
-  assert.ok(/^[0-9a-z]{16,}$/.test(generateNonce()));
+  assert.ok(/^[0-9A-Za-z]{24,}$/.test(generateNonce()));
 });
 
 test('consumeBootToken removes global and DOM script once and caches token in closure', () => {
@@ -155,6 +174,14 @@ test('iframe sandbox, WebView settings, CSP-friendly LocalContent and UI binding
 
   assert.ok(!localContentJava.includes('Access-Control-Allow-Origin'), 'ACAO:* must be removed');
   assert.ok(localContentJava.includes('private, max-age=3600'));
+  assert.ok(
+    /if \(uri == null \|\| !"easyread\.local"\.equals\(uri\.getHost\(\)\)\) \{\s*return null;\s*\}/.test(localContentJava),
+    'LocalContent.respond must return null for non-local hosts so https: images use the system network stack'
+  );
+  assert.ok(mainActivityJava.includes('settings.setAllowFileAccess(false)'));
+  assert.ok(mainActivityJava.includes('settings.setAllowContentAccess(false)'));
+  assert.ok(!mainActivityJava.includes('setMixedContentMode'), 'mixed content must stay at platform default (never allow)');
+  assert.ok(localContentJava.includes('"img-src \'self\' data: blob:; "'), 'parent page CSP img-src must not be widened');
   assert.ok(mainActivityJava.includes('settings.setSafeBrowsingEnabled(true)'));
   assert.ok(mainActivityJava.includes('settings.setSupportMultipleWindows(false)'));
   assert.ok(mainActivityJava.includes('settings.setCacheMode(WebSettings.LOAD_DEFAULT)'));

@@ -18,10 +18,10 @@ class ShelfBookButton: NSButton {
     var onHoverChanged: ((Bool) -> Void)?
 
     private var isHovered = false
-    var isDark = false
+    var theme: String = ReaderTheme.defaultTheme
 
     var hoverBackgroundColor: NSColor {
-        isDark ? NSColor(calibratedWhite: 0.22, alpha: 1) : NSColor(calibratedWhite: 0.89, alpha: 1)
+        DesignTokens.surfaceStrong(theme)
     }
 
     init(book: LibraryBook) {
@@ -112,8 +112,8 @@ class ShelfBookButton: NSButton {
             : NSColor.clear.cgColor
     }
 
-    func applyTheme(isDark: Bool) {
-        self.isDark = isDark
+    func applyTheme(theme: String) {
+        self.theme = theme
         updateAppearance()
         layer?.backgroundColor = isHovered
             ? hoverBackgroundColor.cgColor
@@ -212,12 +212,8 @@ final class BookRowButton: ShelfBookButton {
     }
 
     override func updateAppearance() {
-        titleLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.9, alpha: 1)
-            : NSColor(calibratedWhite: 0.18, alpha: 1)
-        detailLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.58, alpha: 1)
-            : NSColor(calibratedWhite: 0.44, alpha: 1)
+        titleLabel.textColor = DesignTokens.fg(theme)
+        detailLabel.textColor = DesignTokens.muted(theme)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -392,25 +388,13 @@ final class BookCoverButton: ShelfBookButton {
     }
 
     override func updateAppearance() {
-        coverBackground.layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.22, alpha: 1)
-            : NSColor(calibratedWhite: 0.9, alpha: 1)).cgColor
-        coverImageView.layer?.borderColor = (isDark
-            ? NSColor(calibratedWhite: 0.31, alpha: 1)
-            : NSColor(calibratedWhite: 0.83, alpha: 1)).cgColor
-        titleLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.9, alpha: 1)
-            : NSColor(calibratedWhite: 0.18, alpha: 1)
-        authorLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.58, alpha: 1)
-            : NSColor(calibratedWhite: 0.44, alpha: 1)
+        coverBackground.layer?.backgroundColor = DesignTokens.surfaceStrong(theme).cgColor
+        coverImageView.layer?.borderColor = DesignTokens.line(theme).cgColor
+        titleLabel.textColor = DesignTokens.fg(theme)
+        authorLabel.textColor = DesignTokens.muted(theme)
         progressLabel.textColor = shownProgress > 0
-            ? (isDark
-                ? NSColor(calibratedRed: 0.56, green: 0.78, blue: 0.66, alpha: 1)
-                : NSColor(calibratedRed: 0.22, green: 0.46, blue: 0.36, alpha: 1))
-            : (isDark
-                ? NSColor(calibratedWhite: 0.5, alpha: 1)
-                : NSColor(calibratedWhite: 0.52, alpha: 1))
+            ? DesignTokens.accent(theme)
+            : DesignTokens.muted(theme)
     }
 
     override func updateContent() {

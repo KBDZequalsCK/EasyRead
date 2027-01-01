@@ -639,17 +639,29 @@ class JsonWriter {
   }
 }
 
+/**
+ * Encodes a string as UTF-8 the way every platform serializer does.
+ *
+ * A lone surrogate cannot be represented in UTF-8, so it becomes U+FFFD
+ * (the WHATWG replacement) instead of the illegal `ED A0 80` byte sequence.
+ * Without this the same snapshot hashed to different bytes on macOS, where
+ * Foundation re-serializes the string with a replacement character.
+ */
 class Utf8Encoder {
   encode(value: string): Uint8Array {
     const bytes: number[] = [];
     for (let i = 0; i < value.length; i++) {
       let code = value.charCodeAt(i);
-      if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) {
-        const low = value.charCodeAt(i + 1);
+      if (code >= 0xD800 && code <= 0xDBFF) {
+        const low = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
         if (low >= 0xDC00 && low <= 0xDFFF) {
           code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
           i += 1;
+        } else {
+          code = 0xFFFD;
         }
+      } else if (code >= 0xDC00 && code <= 0xDFFF) {
+        code = 0xFFFD;
       }
       if (code < 0x80) {
         bytes.push(code);

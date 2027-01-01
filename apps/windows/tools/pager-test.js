@@ -20,6 +20,7 @@ const { dumpDom } = require('./chromium');
 const ROOT = path.join(__dirname, '..');
 process.env.APPDATA = fs.mkdtempSync(path.join(os.tmpdir(), 'easyread-pager-appdata-'));
 const books = require(path.join(ROOT, 'electron', 'books.js'));
+const core = require(path.join(ROOT, 'electron', 'shared-core.cjs'));
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -256,8 +257,8 @@ const TEST_SCRIPT = `
     record('jump to 50% text', near(mid.textFraction, 0.5, 0.03), 'textFraction=' + mid.textFraction);
 
     if (sampleBook) {
-      record('anchor at 50% is a chapter id', /^ch-\\d+$/.test(mid.anchor || ''), 'anchor=' + mid.anchor);
-      record('anchor at 50% is past the first chapter', mid.anchor !== 'ch-0', 'anchor=' + mid.anchor);
+      record('anchor at 50% is a chapter id', /^txt-h-\\d+$/.test(mid.anchor || ''), 'anchor=' + mid.anchor);
+      record('anchor at 50% is past the first chapter', mid.anchor !== 'txt-h-0', 'anchor=' + mid.anchor);
     }
 
     // --- mode switch keeps the passage
@@ -367,8 +368,15 @@ const TEST_SCRIPT = `
       api.clearFind();
 
       // --- anchors
-      var jumped = api.goToAnchor('ch-4');
+      var chapterHeadings = document.querySelectorAll('#page section.txt-chapter > h2.ch-heading');
+      record(
+        'TXT chapters use section#txt-h-N with direct h2.ch-heading child',
+        chapterHeadings.length === 6 && chapterHeadings[4].parentElement.id === 'txt-h-4',
+        'count=' + chapterHeadings.length
+      );
+      var jumped = api.goToAnchor('txt-h-4');
       record('goToAnchor works', jumped === true);
+      record('goToAnchor reports section anchor itself', api.getProgress().anchor === 'txt-h-4', 'anchor=' + api.getProgress().anchor);
       record('anchor lands later in the book', api.getProgress().textFraction > 0.5, 'textFraction=' + api.getProgress().textFraction);
 
       // --- continuous flattened-text search and chapter-only visible anchors
@@ -438,7 +446,7 @@ const TEST_SCRIPT = `
       record(
         'non-TOC ids do not override the visible chapter anchor',
         nonTocProgress.anchor !== 'fixture-nonchapter' &&
-          (nonTocProgress.anchor === 'fixture-section::fixture-heading' || String(nonTocProgress.anchor || '').indexOf('ch-') === 0),
+          (nonTocProgress.anchor === 'fixture-section::fixture-heading' || String(nonTocProgress.anchor || '').indexOf('txt-h-') === 0),
         'anchor=' + nonTocProgress.anchor + ' page=' + nonTocProgress.page + '/' + nonTocProgress.pages +
           ' textFraction=' + nonTocProgress.textFraction + ' localX=' + nonTocLocalX + ' step=' + stage.clientWidth
       );
@@ -446,7 +454,7 @@ const TEST_SCRIPT = `
       var emptyProgress = api.getProgress();
       record(
         'empty chapter section is a visible anchor',
-        emptyProgress.anchor === 'empty-anchor' || String(emptyProgress.anchor || '').indexOf('ch-') === 0,
+        emptyProgress.anchor === 'empty-anchor' || String(emptyProgress.anchor || '').indexOf('txt-h-') === 0,
         'anchor=' + emptyProgress.anchor + ' page=' + emptyProgress.page + '/' + emptyProgress.pages +
           ' textFraction=' + emptyProgress.textFraction
       );
@@ -551,6 +559,12 @@ function serve(port, cacheDir, cacheKey) {
     if (urlPath === '/reader/__preamble.js') {
       response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
       response.end(TEST_PREAMBLE);
+      return;
+    }
+
+    if (urlPath === '/reader/pager.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      response.end(core.WINDOWS_PAGER_SCRIPT);
       return;
     }
 

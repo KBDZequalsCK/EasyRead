@@ -185,7 +185,7 @@
       }
     },
     {
-      "description": "PDF payload keeps the shelf percent when shownPercent is set",
+      "description": "PDF payload keeps the native percent even when shownPercent is set",
       "op": "payload",
       "input": {
         "format": "PDF",
@@ -195,7 +195,7 @@
       },
       "expect": {
         "payload": {
-          "percent": 12.34,
+          "percent": 50.5,
           "readPage": 100,
           "readChapter": 0,
           "readText": ""

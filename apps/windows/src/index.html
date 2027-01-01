@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh" data-theme="paper">
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' easyread:; frame-src 'self' easyread-book:; child-src 'self' easyread-book:" />
@@ -10,7 +10,7 @@
     <div id="app">
       <aside id="sidebar">
         <div class="sidebar-head">
-          <h1 id="appTitle">简阅</h1>
+          <h1 id="appTitle">EasyRead</h1>
           <button id="clearShelf" class="mini ghost" title="清理书架" data-i18n-title="清理书架" data-i18n="清理书架">清理书架</button>
           <div class="spacer"></div>
           <button id="hideSidebar" class="icon-btn" title="隐藏左侧书架（Ctrl+Shift+S）" aria-label="隐藏书架" data-i18n-title="隐藏左侧书架（Ctrl+Shift+S）"></button>
@@ -155,7 +155,7 @@
     <dialog id="webdavDialog" class="sheet wide" tabindex="-1">
       <form method="dialog" class="sheet-inner" id="webdavForm">
         <div class="sheet-head">
-          <h2 data-i18n="WebDAV 云端书库">WebDAV 云端书库</h2>
+          <h2 data-i18n="WebDAV 书库">WebDAV 书库</h2>
           <button type="button" class="icon-btn" id="webdavClose" data-icon="close" title="关闭" aria-label="关闭" data-i18n-title="关闭"></button>
         </div>
         <p class="hint" data-i18n="云端书库会把书籍文件和阅读进度与手机、平板上的「极简阅读」互通。">云端书库会把书籍文件和阅读进度与手机、平板上的「极简阅读」互通。</p>
@@ -188,6 +188,8 @@
           <button type="button" id="wdTest" class="mini ghost" data-i18n="测试连接">测试连接</button>
           <button type="button" id="wdUpload" class="mini ghost" data-i18n="上传到云端">上传到云端</button>
           <button type="button" id="wdDownload" class="mini ghost" data-i18n="从云端下载">从云端下载</button>
+          <button type="button" id="wdCancel" class="mini ghost" data-i18n="取消同步" title="停止正在进行的同步" disabled>取消同步</button>
+          <button type="button" id="wdCleanup" class="mini ghost" data-i18n="清理残留文件" title="删除那些已经标记为已删除、但文件还留在云端的书">清理残留文件</button>
           <div class="spacer"></div>
           <button type="button" id="wdSave" class="mini primary" data-i18n="保存配置">保存配置</button>
         </div>

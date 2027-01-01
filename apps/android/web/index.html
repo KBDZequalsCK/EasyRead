@@ -2,9 +2,12 @@
 <html lang="zh" data-theme="paper">
 <head>
   <meta charset="utf-8"/>
+  <!-- The placeholder is replaced with a real policy and a fresh nonce when
+       the page is served; see LocalContent.applyParentCsp. -->
+  <meta http-equiv="Content-Security-Policy" content="__EASYREAD_PARENT_CSP__"/>
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"/>
   <meta name="theme-color" content="#fbf8f1"/>
-  <title>简阅 EasyRead</title>
+  <title>EasyRead</title>
   <link rel="stylesheet" href="styles.css"/>
 </head>
 <body>
@@ -13,18 +16,17 @@
       <aside class="shelf" id="shelf">
         <div class="shelf-head">
           <div class="brand">
-            <h1>简阅</h1>
-            <span>EasyRead</span>
+            <h1>EasyRead</h1>
           </div>
           <div class="head-actions">
-            <button class="icon-btn" id="btn-sync" title="坚果云同步">☁</button>
+            <button class="icon-btn" id="btn-sync" title="WebDAV 同步">☁</button>
             <button class="icon-btn" id="btn-settings" title="阅读设置">Aa</button>
             <button class="icon-btn accent" id="btn-import" title="导入书籍">＋</button>
           </div>
         </div>
         <div class="source-tabs" id="source-tabs">
-          <button class="tab active" data-source="local">本机 <span class="count" id="count-local">0</span></button>
-          <button class="tab" data-source="jianguoyun">坚果云 <span class="count" id="count-cloud">0</span></button>
+          <button class="tab active" data-source="local">本地书库 <span class="count" id="count-local">0</span></button>
+          <button class="tab" data-source="jianguoyun">WebDAV 书库 <span class="count" id="count-cloud">0</span></button>
           <span class="source-spacer"></span>
           <button class="text-btn" id="btn-sync-settings">同步设置</button>
         </div>
@@ -65,6 +67,16 @@
             </div>
           </header>
           <div class="reader-body" id="reader-body">
+            <!--
+              The reader document runs in its own document with its own nonce
+              content security policy, so a book cannot reach the bridge of
+              the parent page. The sandbox keeps allow-same-origin because the
+              parent page talks to the reader through
+              frame.contentWindow.easyreadPager; without allow-same-origin the
+              reader would have an opaque origin and every one of those calls
+              would be blocked by the same origin policy, so the pager calls
+              would have to become postMessage messages first.
+            -->
             <iframe class="reader-frame hidden" id="reader-frame" title="正文" sandbox="allow-scripts allow-same-origin"></iframe>
             <div class="pdf-view hidden" id="pdf-view"></div>
             <div class="comic-view hidden" id="comic-view"></div>

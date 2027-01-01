@@ -348,7 +348,14 @@ test('HtmlSanitizer.safeUrl / safeStyle exported helpers behave per kind', () =>
   assert.equal(HtmlSanitizer.safeUrl('javascript:alert(1)', 'link'), '');
   assert.equal(HtmlSanitizer.safeUrl('assets/a.png', 'image'), 'assets/a.png');
   assert.equal(HtmlSanitizer.safeUrl('https://example.com', 'link'), 'https://example.com');
-  assert.equal(HtmlSanitizer.safeUrl('https://example.com/a.png', 'image'), '');
+  assert.equal(HtmlSanitizer.safeUrl('https://example.com/a.png', 'image'), 'https://example.com/a.png');
+  assert.equal(HtmlSanitizer.safeUrl('http://example.com/a.png', 'image'), '');
+  assert.equal(HtmlSanitizer.safeUrl('http://127.0.0.1:8080/a.png', 'image'), 'http://127.0.0.1:8080/a.png');
+  assert.equal(HtmlSanitizer.safeUrl('http://localhost/a.png', 'image'), 'http://localhost/a.png');
+  assert.equal(HtmlSanitizer.safeUrl('http://127.0.0.1.evil.com/a.png', 'image'), '');
+  assert.equal(HtmlSanitizer.safeUrl('http://127.0.0.1@evil.com/a.png', 'image'), '');
+  assert.equal(HtmlSanitizer.safeUrl('data:image/svg+xml;base64,PHN2Zz4=', 'image'), '');
+  assert.equal(HtmlSanitizer.safeUrl('//cdn.example.com/a.png', 'image'), '');
   assert.ok(HtmlSanitizer.safeStyle('font-size: 12pt').includes('font-size'));
   assert.equal(HtmlSanitizer.safeStyle('background: url(//evil/x)'), '');
 });
@@ -360,7 +367,8 @@ test('EPUB renderer rewrites local images before whitelist sanitize and aligns t
     '<body><h1 id="ch1-title">第一章 标题</h1>' +
     '<p class="intro" onclick="alert(1)" data-note="ok">正文第一段</p>' +
     '<img src="images/pic.png" alt="插图>0" onerror=alert(1)>' +
-    '<img src="https://evil.example/r.png" alt="远程">' +
+    '<img src="http://evil.example/r.png" alt="远程http">' +
+    '<img src="https://cdn.example.com/ok.png" alt="远程https">' +
     '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="svg">' +
     '<a href="javascript:alert(1)">危险链接</a><a href="#sec2">内链</a>' +
     '<section id="sec2"><p>第二节内容</p></section>' +
@@ -402,15 +410,16 @@ test('EPUB renderer rewrites local images before whitelist sanitize and aligns t
   const book = renderEPUB(zip, true);
   assert.equal(book.error, '');
   for (const needle of [
-    'id="epub-h-0"', 'id="ch1-title"', 'class="intro"', 'data-note="ok"', '正文第一段',
-    'id="sec2"', 'href="#sec2"', 'src="assets/epub-', 'alt="插图&gt;0"', 'colspan="2"', '<ruby>', '<rt>kan</rt>',
+    'id="epub-h-0"', 'id="c0-ch1-title"', 'class="intro"', 'data-note="ok"', '正文第一段',
+    'id="c0-sec2"', 'href="#c0-sec2"', 'src="assets/epub-', 'alt="插图&gt;0"', 'colspan="2"', '<ruby>', '<rt>kan</rt>',
+    'src="https://cdn.example.com/ok.png"', 'alt="远程https"',
     'style="color:blue"', 'loading="lazy"', 'decoding="async"',
   ]) {
     assert.ok(book.html.includes(needle), 'EPUB html missing ' + needle + ':\n' + book.html);
   }
   assertCleanHtml(book.html, [
     '<script', '<iframe', '<svg', 'onerror', 'onclick', 'onload', 'srcdoc', 'javascript:',
-    'https://evil.example', 'data:image/svg', '<style', '<link', 'var evil',
+    'http://evil.example', 'https://evil.example', 'data:image/svg', '<style', '<link', 'var evil',
   ]);
   const inlineDangerMatch = book.html.match(/<p[^>]*>内联危险<\/p>/);
   assert.ok(inlineDangerMatch !== null, 'dangerous inline style paragraph text kept: ' + book.html);
@@ -612,7 +621,7 @@ test('Markdown renderer sanitizes output, preserves table/list/code formatting a
     'const x = "<script>alert(2)</script>";',
     '```',
     '',
-    '![本地图](images/pic.png) 和 ![远程图](https://evil.example/x.png)',
+    '![本地图](images/pic.png) 和 ![远程图](https://cdn.example.com/x.png) ![http图](http://evil.example/x.png)',
     '',
     '[外链](https://example.com/page) 与 [危险](javascript:alert(1))',
   ].join('\n');
@@ -626,12 +635,13 @@ test('Markdown renderer sanitizes output, preserves table/list/code formatting a
     'id="md-h-0"', 'id="md-h-1"', '<strong>粗体</strong>', '<code>行内码</code>',
     'style="text-align: left"', 'style="text-align: right"', 'class="task-list-item"', '任务完成',
     'src="assets/md-0.png"', 'alt="本地图"', 'href="https://example.com/page"',
+    'src="https://cdn.example.com/x.png"', 'class="task-checkbox" aria-hidden="true"',
     '&lt;script&gt;alert(2)&lt;/script&gt;', 'loading="lazy"', 'decoding="async"',
   ]) {
     assert.ok(book.html.includes(needle), 'Markdown html missing ' + needle + ':\n' + book.html);
   }
   assertCleanHtml(book.html, [
-    '<script', '<input', 'javascript:', 'https://evil.example', 'onerror=',
+    '<script', '<input', 'javascript:', 'http://evil.example', 'https://evil.example', 'onerror=',
   ]);
   assert.equal(book.assets.length, 1);
 

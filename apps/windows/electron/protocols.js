@@ -11,8 +11,14 @@ const path = require('path');
 const { Readable } = require('stream');
 const { protocol } = require('electron');
 const books = require('./books');
-const { isPathInside } = require('./formats/util');
+const core = require('./shared-core.cjs');
 const { APP_ORIGIN, BOOK_ORIGIN } = require('./nav-rules');
+
+/** True only when target is base itself or a descendant of base. */
+function isPathInside(base, target) {
+  const relative = path.relative(path.resolve(base), path.resolve(target));
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
 
 const SRC = path.join(__dirname, '..', 'src');
 
@@ -95,6 +101,20 @@ function preflightResponse(request, allowBookCors) {
   return new Response(null, { status: 204, headers });
 }
 
+/** The Windows paging engine comes from packages/core, not a disk copy. */
+function pagerScriptResponse(request) {
+  if (request && request.method === 'OPTIONS') return new Response('Forbidden', { status: 403 });
+  const bytes = Buffer.from(core.WINDOWS_PAGER_SCRIPT, 'utf8');
+  return new Response(request && request.method === 'HEAD' ? null : bytes, {
+    status: 200,
+    headers: {
+      'content-type': mimeFor('pager.js'),
+      'content-length': String(bytes.length),
+      'cache-control': 'no-cache',
+    },
+  });
+}
+
 function fileResponse(filePath, request, options = {}) {
   const allowBookCors = options.allowBookCors === true;
   if (request && request.method === 'OPTIONS') return preflightResponse(request, allowBookCors);
@@ -168,7 +188,6 @@ async function comicPageResponse(segments, request) {
   if (!Number.isSafeInteger(index)) return new Response('Invalid page', { status: 400 });
   try {
     const { ZipFile } = require('./zip');
-    const { naturalCompare } = require('./formats/util');
     if (!entry.zip) {
       if (!entry.zipPromise) {
         entry.zipPromise = ZipFile.open(entry.source)
@@ -176,7 +195,7 @@ async function comicPageResponse(segments, request) {
             entry.zip = zip;
             entry.pages = zip.names
               .filter((name) => /\.(jpe?g|png|gif|webp|bmp|avif)$/i.test(name) && !name.startsWith('__MACOSX'))
-              .sort(naturalCompare);
+              .sort(core.naturalCompare);
             return zip;
           })
           .catch((error) => {
@@ -245,7 +264,10 @@ async function handleAppRequest(request) {
   if (request.method === 'OPTIONS') return new Response('Forbidden', { status: 403 });
 
   if (segments[0] === 'app') return serveUnder(SRC, segments, 1, request, 'index.html');
-  if (segments[0] === 'reader') return serveUnder(path.join(SRC, 'reader'), segments, 1, request);
+  if (segments[0] === 'reader') {
+    if (segments.length === 2 && segments[1] === 'pager.js') return pagerScriptResponse(request);
+    return serveUnder(path.join(SRC, 'reader'), segments, 1, request);
+  }
   if (segments[0] === 'cache' && segments[1]) return serveCache(segments, request);
   if (segments[0] === 'zip') return comicPageResponse(segments, request);
   if (segments[0] === 'source' && segments[1]) {
@@ -266,6 +288,7 @@ async function handleBookRequest(request) {
   // `script-src 'self'`, workers and fetch need no cross-origin access at all.
   if (segments[0] === 'reader') {
     if (request.method === 'OPTIONS') return new Response('Forbidden', { status: 403 });
+    if (segments.length === 2 && segments[1] === 'pager.js') return pagerScriptResponse(request);
     return serveUnder(path.join(SRC, 'reader'), segments, 1, request);
   }
   if (segments[0] === 'cache' && segments[1]) return serveCache(segments, request);
@@ -296,4 +319,5 @@ module.exports = {
   handleAppRequest,
   handleBookRequest,
   fileResponse,
+  isPathInside,
 };

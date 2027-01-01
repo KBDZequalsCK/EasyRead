@@ -337,29 +337,12 @@ export class FileService {
     return destination;
   }
 
-  /** Copies a picker URI into the app sandbox and returns the new path. */
-  static copyFromUri(uri: string, destinationDir: string, preferredName: string): string {
-    FileService.ensureDir(destinationDir);
-    const destination = FileService.uniqueDestination(destinationDir, preferredName);
-    const source = fs.openSync(uri, fs.OpenMode.READ_ONLY);
-    const target = fs.openSync(destination, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try {
-      const buffer = new ArrayBuffer(1024 * 1024);
-      while (true) {
-        const read = fs.readSync(source.fd, buffer);
-        if (read <= 0) {
-          break;
-        }
-        FileService.writeFdAll(target.fd, new Uint8Array(buffer, 0, read));
-      }
-      fs.fsyncSync(target.fd);
-    } finally {
-      fs.closeSync(source.fd);
-      fs.closeSync(target.fd);
-    }
-    return destination;
-  }
-
+  /**
+   * Copies a picker URI into the app sandbox and returns the new path.
+   *
+   * The import uses the asynchronous variant below, so that the shelf is not
+   * frozen while a large book is copied.
+   */
   /**
    * Asynchronous variant used for folder imports. The native copy runs off the
    * UI thread, so importing a directory with hundreds of megabytes of books

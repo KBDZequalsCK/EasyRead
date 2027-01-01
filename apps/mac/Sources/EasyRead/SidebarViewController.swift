@@ -245,6 +245,7 @@ final class SidebarViewController: NSViewController {
     var onSync: (() -> Void)?
     var onUpload: (() -> Void)?
     var onDownload: (() -> Void)?
+    var onBidirectionalSync: (() -> Void)?
     var onChooseFolder: (() -> Void)?
     var onToggleSidebar: (() -> Void)?
     var onSelect: ((LibraryBook) -> Void)?
@@ -259,7 +260,7 @@ final class SidebarViewController: NSViewController {
 
     private let scrollView = NSScrollView()
     private let listContainer = NSView()
-    private let titleLabel = NSTextField(labelWithString: L("简阅", "EasyRead"))
+    private let titleLabel = NSTextField(labelWithString: "EasyRead")
     private let clearLibraryButton = NSButton()
     private let hideSidebarButton = NSButton()
     private let libraryBar = NSView()
@@ -272,7 +273,10 @@ final class SidebarViewController: NSViewController {
     private let syncButton = NSButton()
     private let uploadButton = NSButton()
     private let downloadButton = NSButton()
+    private let bidirectionalButton = NSButton()
     private let accessoryButton = NSButton()
+    private var libraryBarHeightConstraint: NSLayoutConstraint!
+    private var bidirectionalBottomPin: NSLayoutConstraint!
     private var syncButtonWidthConstraint: NSLayoutConstraint!
     private var uploadButtonWidthConstraint: NSLayoutConstraint!
     private var downloadButtonWidthConstraint: NSLayoutConstraint!
@@ -284,6 +288,8 @@ final class SidebarViewController: NSViewController {
     private let footerLabel = NSTextField(labelWithString: "TXT · MD · EPUB · PDF · MOBI · AZW3")
     private let languageButton = NSButton()
     private var rowsByBookID: [UUID: ShelfBookButton] = [:]
+    /// The display mode the current rows were built for.
+    private var rowsDisplayMode: ShelfDisplayMode?
     private var hoveredRow: ShelfBookButton?
     private var pendingScrollToTop = false
     private var displayMode: ShelfDisplayMode = {
@@ -293,7 +299,7 @@ final class SidebarViewController: NSViewController {
     private var scrollObserver: NSObjectProtocol?
     private var resignKeyObserver: NSObjectProtocol?
     private var becomeKeyObserver: NSObjectProtocol?
-    private var isDark = false
+    private var theme: String = ReaderTheme.defaultTheme
     private var hasAppliedTheme = false
     private var folderStatus: FolderLibraryStatus = .ready
     private var zenStatus: ZenSyncStatus = .notConfigured
@@ -357,9 +363,13 @@ final class SidebarViewController: NSViewController {
 
         libraryStatusLabel.font = NSFont.systemFont(ofSize: 10)
         libraryStatusLabel.textColor = NSColor(calibratedWhite: 0.48, alpha: 1)
-        libraryStatusLabel.lineBreakMode = .byTruncatingTail
+        libraryStatusLabel.lineBreakMode = .byWordWrapping
         libraryStatusLabel.maximumNumberOfLines = 2
+        libraryStatusLabel.cell?.wraps = true
+        libraryStatusLabel.cell?.isScrollable = false
+        libraryStatusLabel.usesSingleLineMode = false
         libraryStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        libraryStatusLabel.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
 
         syncSpinner.style = .spinning
         syncSpinner.controlSize = .small
@@ -402,6 +412,11 @@ final class SidebarViewController: NSViewController {
         downloadButton.toolTip = L("下载云端书籍与阅读进度到本机",
                                    "Download cloud books and reading positions to this Mac")
         downloadButton.isHidden = true
+
+        bidirectionalButton.controlSize = .small
+        bidirectionalButton.target = self
+        bidirectionalButton.action = #selector(bidirectionalClicked)
+        bidirectionalButton.isHidden = true
 
         accessoryButton.title = ""
         accessoryButton.isBordered = false
@@ -464,7 +479,8 @@ final class SidebarViewController: NSViewController {
         root.addSubview(hideSidebarButton)
         root.addSubview(libraryBar)
         [libraryIcon, libraryTitleLabel, libraryStatusLabel, syncSpinner, libraryChevron,
-         libraryClickButton, syncButton, uploadButton, downloadButton, accessoryButton].forEach { libraryBar.addSubview($0) }
+         libraryClickButton, syncButton, uploadButton, downloadButton, accessoryButton,
+         bidirectionalButton].forEach { libraryBar.addSubview($0) }
         root.addSubview(toolbarDivider)
         root.addSubview(libraryCountLabel)
         root.addSubview(layoutButton)
@@ -477,7 +493,7 @@ final class SidebarViewController: NSViewController {
         let allViews: [NSView] = [
             titleLabel, clearLibraryButton, hideSidebarButton, libraryBar,
             libraryIcon, libraryTitleLabel, libraryStatusLabel, syncSpinner, libraryChevron,
-            libraryClickButton, syncButton, uploadButton, downloadButton, accessoryButton,
+            libraryClickButton, syncButton, uploadButton, downloadButton, accessoryButton, bidirectionalButton,
             toolbarDivider, libraryCountLabel, layoutButton, importButton, scrollView, emptyLabel,
             footerLabel, languageButton
         ]
@@ -485,12 +501,15 @@ final class SidebarViewController: NSViewController {
         syncButtonWidthConstraint = syncButton.widthAnchor.constraint(equalToConstant: 46)
         uploadButtonWidthConstraint = uploadButton.widthAnchor.constraint(equalToConstant: 0)
         downloadButtonWidthConstraint = downloadButton.widthAnchor.constraint(equalToConstant: 0)
+        libraryBarHeightConstraint = libraryBar.heightAnchor.constraint(equalToConstant: 62)
+        bidirectionalBottomPin = bidirectionalButton.bottomAnchor.constraint(equalTo: libraryBar.bottomAnchor, constant: -10)
 
         NSLayoutConstraint.activate([
             titleLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 26),
             titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             clearLibraryButton.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 10),
             clearLibraryButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            clearLibraryButton.heightAnchor.constraint(equalTo: layoutButton.heightAnchor),
             clearLibraryButton.trailingAnchor.constraint(lessThanOrEqualTo: hideSidebarButton.leadingAnchor, constant: -8),
             hideSidebarButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             hideSidebarButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
@@ -500,7 +519,7 @@ final class SidebarViewController: NSViewController {
             libraryBar.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 16),
             libraryBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             libraryBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            libraryBar.heightAnchor.constraint(equalToConstant: 62),
+            libraryBarHeightConstraint,
 
             libraryIcon.leadingAnchor.constraint(equalTo: libraryBar.leadingAnchor, constant: 12),
             libraryIcon.centerYAnchor.constraint(equalTo: libraryTitleLabel.centerYAnchor),
@@ -520,10 +539,10 @@ final class SidebarViewController: NSViewController {
             syncSpinner.centerYAnchor.constraint(equalTo: libraryStatusLabel.centerYAnchor),
             syncSpinner.widthAnchor.constraint(equalToConstant: 12),
             syncSpinner.heightAnchor.constraint(equalToConstant: 12),
-            libraryStatusLabel.topAnchor.constraint(equalTo: libraryTitleLabel.bottomAnchor, constant: 4),
             libraryStatusLabel.leadingAnchor.constraint(equalTo: syncSpinner.trailingAnchor, constant: 6),
-            libraryStatusLabel.trailingAnchor.constraint(equalTo: libraryBar.trailingAnchor, constant: -12),
-            libraryStatusLabel.bottomAnchor.constraint(lessThanOrEqualTo: libraryBar.bottomAnchor, constant: -6),
+            libraryStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: bidirectionalButton.leadingAnchor, constant: -8),
+            libraryStatusLabel.centerYAnchor.constraint(equalTo: bidirectionalButton.centerYAnchor),
+            libraryStatusLabel.topAnchor.constraint(greaterThanOrEqualTo: libraryTitleLabel.bottomAnchor, constant: 2),
 
             libraryClickButton.leadingAnchor.constraint(equalTo: libraryBar.leadingAnchor),
             libraryClickButton.topAnchor.constraint(equalTo: libraryBar.topAnchor),
@@ -533,18 +552,24 @@ final class SidebarViewController: NSViewController {
             syncButton.trailingAnchor.constraint(equalTo: uploadButton.leadingAnchor, constant: -4),
             syncButton.centerYAnchor.constraint(equalTo: libraryTitleLabel.centerYAnchor),
             syncButtonWidthConstraint,
+            syncButton.heightAnchor.constraint(equalTo: layoutButton.heightAnchor),
             uploadButton.centerYAnchor.constraint(equalTo: libraryTitleLabel.centerYAnchor),
             uploadButton.trailingAnchor.constraint(equalTo: downloadButton.leadingAnchor, constant: -4),
-            uploadButton.heightAnchor.constraint(equalToConstant: 22),
+            uploadButton.heightAnchor.constraint(equalTo: layoutButton.heightAnchor),
             uploadButtonWidthConstraint,
             downloadButton.centerYAnchor.constraint(equalTo: libraryTitleLabel.centerYAnchor),
             downloadButton.trailingAnchor.constraint(equalTo: accessoryButton.leadingAnchor, constant: -4),
-            downloadButton.heightAnchor.constraint(equalToConstant: 22),
+            downloadButton.heightAnchor.constraint(equalTo: layoutButton.heightAnchor),
             downloadButtonWidthConstraint,
             accessoryButton.trailingAnchor.constraint(equalTo: libraryBar.trailingAnchor, constant: -8),
             accessoryButton.centerYAnchor.constraint(equalTo: libraryTitleLabel.centerYAnchor),
             accessoryButton.widthAnchor.constraint(equalToConstant: 22),
             accessoryButton.heightAnchor.constraint(equalToConstant: 22),
+
+            bidirectionalButton.topAnchor.constraint(equalTo: uploadButton.bottomAnchor, constant: 8),
+            bidirectionalButton.leadingAnchor.constraint(equalTo: uploadButton.leadingAnchor),
+            bidirectionalButton.trailingAnchor.constraint(equalTo: downloadButton.trailingAnchor),
+            bidirectionalButton.heightAnchor.constraint(equalTo: layoutButton.heightAnchor),
 
             toolbarDivider.topAnchor.constraint(equalTo: libraryBar.bottomAnchor, constant: 12),
             toolbarDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -557,6 +582,7 @@ final class SidebarViewController: NSViewController {
             libraryCountLabel.trailingAnchor.constraint(lessThanOrEqualTo: layoutButton.leadingAnchor, constant: -8),
 
             importButton.topAnchor.constraint(equalTo: toolbarDivider.bottomAnchor, constant: 7),
+            importButton.heightAnchor.constraint(equalTo: layoutButton.heightAnchor),
             importButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
 
             layoutButton.centerYAnchor.constraint(equalTo: importButton.centerYAnchor),
@@ -621,6 +647,69 @@ final class SidebarViewController: NSViewController {
 
     // MARK: - Active library
 
+    /// Sidebar action buttons share the layout-toggle button's native
+    /// metrics and per-theme card colour so every button matches its look.
+    private func styleLikeLayoutButton(
+        _ button: NSButton,
+        title: String,
+        symbolName: String? = nil,
+        toolTip: String
+    ) {
+        button.isBordered = true
+        button.bezelStyle = layoutButton.bezelStyle
+        button.controlSize = layoutButton.controlSize
+        // Keep NSButton's default buttonType and nil bezelColor: setting bezelColor
+        // on a .rounded button renders a grey bezel on screen.
+        button.bezelColor = nil
+        button.title = title
+        button.image = symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: title) }
+        button.imagePosition = symbolName == nil ? .noImage : .imageLeading
+        button.contentTintColor = nil
+        button.toolTip = toolTip
+    }
+
+    private func refreshActionButtons() {
+        styleLikeLayoutButton(
+            clearLibraryButton,
+            title: L("清理书架", "Clear Shelf"),
+            symbolName: "trash",
+            toolTip: L(
+                "只清理当前书库的书架记录，不删除任何书籍文件",
+                "Clears only the current library's shelf records; book files are never deleted"
+            )
+        )
+        styleLikeLayoutButton(
+            uploadButton,
+            title: L("上传", "Upload"),
+            toolTip: L("上传本机书籍与阅读进度到 WebDAV", "Upload local books and positions to WebDAV")
+        )
+        styleLikeLayoutButton(
+            downloadButton,
+            title: L("下载", "Download"),
+            toolTip: L("下载云端书籍与阅读进度到本机", "Download cloud books and positions to this Mac")
+        )
+        styleLikeLayoutButton(
+            importButton,
+            title: L("导入", "Import"),
+            symbolName: "plus",
+            toolTip: ""
+        )
+        applyImportButtonStyle()
+        styleLikeLayoutButton(
+            syncButton,
+            title: L("扫描", "Scan"),
+            toolTip: L("扫描当前书库文件夹", "Scan the current library folder")
+        )
+        styleLikeLayoutButton(
+            bidirectionalButton,
+            title: L("双向同步", "Bidirectional Sync"),
+            toolTip: L(
+                "双向合并本机与云端的书籍和阅读进度，每本书以较新的阅读进度为准",
+                "Merge books and reading positions between this Mac and WebDAV; newer progress wins per book"
+            )
+        )
+    }
+
     func setActiveShelf(_ shelf: LibraryShelf) {
         activeShelf = shelf
         libraryIcon.image = NSImage(systemSymbolName: shelf.symbolName, accessibilityDescription: nil)
@@ -634,12 +723,17 @@ final class SidebarViewController: NSViewController {
         downloadButtonWidthConstraint?.constant = 0
         switch shelf {
         case .folder:
-            syncButton.title = L("扫描", "Scan")
+            bidirectionalButton.isHidden = true
+            bidirectionalBottomPin.isActive = false
+            libraryBarHeightConstraint.isActive = true
             syncButton.toolTip = L("扫描当前书库文件夹", "Scan the current library folder")
             accessoryButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: L("选择文件夹", "Choose folder"))
             accessoryButton.toolTip = L("选择书库文件夹", "Choose the library folder")
             libraryClickButton.toolTip = L("切换书库；当前为文件夹书库", "Switch library; currently the folder library")
         case .webdav:
+            bidirectionalButton.isHidden = false
+            libraryBarHeightConstraint.isActive = false
+            bidirectionalBottomPin.isActive = true
             syncButton.isHidden = true
             syncButtonWidthConstraint?.constant = 0
             uploadButton.isHidden = false
@@ -651,7 +745,7 @@ final class SidebarViewController: NSViewController {
             libraryClickButton.toolTip = L("切换书库；当前为 WebDAV 书库", "Switch library; currently WebDAV Library")
         }
         emptyLabel.stringValue = emptyText(for: shelf)
-        applyImportButtonStyle()
+        refreshActionButtons()
         updateLibraryCount()
         renderStatus()
     }
@@ -708,44 +802,35 @@ final class SidebarViewController: NSViewController {
     func reload(books: [LibraryBook], scrollToTop: Bool = false) {
         self.books = books
         updateLibraryCount()
-        rowsByBookID.removeAll()
         hoveredRow = nil
-        listContainer.subviews.forEach { $0.removeFromSuperview() }
-        books.forEach { book in
-            let row: ShelfBookButton
-            switch displayMode {
-            case .list:
-                row = BookRowButton(book: book)
-            case .covers:
-                row = BookCoverButton(book: book)
+
+        // The rows are reused: a book that stays on the shelf keeps its
+        // button, so a refresh no longer rebuilds the whole table. Only a
+        // change of the display mode replaces every row, because the two
+        // modes use different button classes.
+        let previous = rowsByBookID
+        let modeChanged = rowsDisplayMode != displayMode
+        var rows: [UUID: ShelfBookButton] = [:]
+        for book in books {
+            if !modeChanged, let row = previous[book.id] {
+                row.update(book: book)
+                rows[book.id] = row
+            } else {
+                rows[book.id] = makeRow(for: book)
             }
-            row.applyTheme(isDark: isDark)
-            row.onSelect = { [weak self] book in
-                self?.onSelect?(book)
-            }
-            row.onEditMetadata = { [weak self] book in
-                self?.onEditMetadata?(book)
-            }
-            row.onRemove = { [weak self] book in
-                self?.onDelete?(book)
-            }
-            row.onRemoveFromCloud = { [weak self] book in
-                self?.onDeleteFromCloud?(book)
-            }
-            row.onHoverChanged = { [weak self, weak row] isHovered in
-                guard let self, let row else { return }
-                if isHovered {
-                    self.setHoveredRow(row)
-                } else if self.hoveredRow === row {
-                    self.refreshHoverFromMouse()
-                }
-            }
-            if displayMode == .list {
-                row.autoresizingMask = [.width]
-            }
-            listContainer.addSubview(row)
-            rowsByBookID[book.id] = row
         }
+        for (id, row) in previous where rows[id] == nil {
+            row.removeFromSuperview()
+        }
+        rowsByBookID = rows
+        rowsDisplayMode = displayMode
+        for book in books {
+            guard let row = rows[book.id] else { continue }
+            if row.superview !== listContainer {
+                listContainer.addSubview(row)
+            }
+        }
+
         updateListFrame()
         loadVisibleCovers()
         emptyLabel.isHidden = !books.isEmpty
@@ -757,6 +842,42 @@ final class SidebarViewController: NSViewController {
                 self?.scrollToTop()
             }
         }
+    }
+
+    /// Builds the button for one book and wires its actions.
+    private func makeRow(for book: LibraryBook) -> ShelfBookButton {
+        let row: ShelfBookButton
+        switch displayMode {
+        case .list:
+            row = BookRowButton(book: book)
+        case .covers:
+            row = BookCoverButton(book: book)
+        }
+        row.applyTheme(theme: theme)
+        row.onSelect = { [weak self] book in
+            self?.onSelect?(book)
+        }
+        row.onEditMetadata = { [weak self] book in
+            self?.onEditMetadata?(book)
+        }
+        row.onRemove = { [weak self] book in
+            self?.onDelete?(book)
+        }
+        row.onRemoveFromCloud = { [weak self] book in
+            self?.onDeleteFromCloud?(book)
+        }
+        row.onHoverChanged = { [weak self, weak row] isHovered in
+            guard let self, let row else { return }
+            if isHovered {
+                self.setHoveredRow(row)
+            } else if self.hoveredRow === row {
+                self.refreshHoverFromMouse()
+            }
+        }
+        if displayMode == .list {
+            row.autoresizingMask = [.width]
+        }
+        return row
     }
 
     func refresh(book: LibraryBook) {
@@ -795,12 +916,11 @@ final class SidebarViewController: NSViewController {
     func setZenBusy(_ busy: Bool) {
         uploadButton.isEnabled = !busy
         downloadButton.isEnabled = !busy
+        bidirectionalButton.isEnabled = !busy
     }
 
     private var defaultStatusColor: NSColor {
-        isDark
-            ? NSColor(calibratedWhite: 0.55, alpha: 1)
-            : NSColor(calibratedWhite: 0.48, alpha: 1)
+        DesignTokens.muted(theme)
     }
 
     private func renderStatus() {
@@ -854,53 +974,36 @@ final class SidebarViewController: NSViewController {
 
     // MARK: - Theme & language
 
-    func applyTheme(isDark: Bool) {
-        self.isDark = isDark
+    func applyTheme(theme: String) {
+        self.theme = theme
+        let isDark = ReaderTheme.isDark(theme)
         let shouldRestoreScroll = hasAppliedTheme
         hasAppliedTheme = true
         let scrollOrigin = scrollView.contentView.bounds.origin
         view.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        view.layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.135, alpha: 1)
-            : NSColor(calibratedWhite: 0.965, alpha: 1)).cgColor
-        titleLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.92, alpha: 1)
-            : NSColor(calibratedWhite: 0.14, alpha: 1)
-        hideSidebarButton.contentTintColor = isDark
-            ? NSColor(calibratedWhite: 0.62, alpha: 1)
-            : NSColor(calibratedWhite: 0.42, alpha: 1)
-        libraryCountLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.56, alpha: 1)
-            : NSColor(calibratedWhite: 0.46, alpha: 1)
-        libraryTitleLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.9, alpha: 1)
-            : NSColor(calibratedWhite: 0.16, alpha: 1)
-        let iconColor = isDark
-            ? NSColor(calibratedWhite: 0.62, alpha: 1)
-            : NSColor(calibratedWhite: 0.42, alpha: 1)
+        view.layer?.backgroundColor = DesignTokens.surface(theme).cgColor
+        titleLabel.textColor = DesignTokens.fg(theme)
+        hideSidebarButton.contentTintColor = DesignTokens.muted(theme)
+        libraryCountLabel.textColor = DesignTokens.muted(theme)
+        libraryTitleLabel.textColor = DesignTokens.fg(theme)
+        let iconColor = DesignTokens.muted(theme)
         libraryIcon.contentTintColor = iconColor
         libraryChevron.contentTintColor = iconColor
         accessoryButton.contentTintColor = iconColor
-        libraryBar.layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.18, alpha: 1)
-            : NSColor(calibratedWhite: 0.995, alpha: 1)).cgColor
-        libraryBar.layer?.borderColor = (isDark
-            ? NSColor(calibratedWhite: 0.28, alpha: 1)
-            : NSColor(calibratedWhite: 0.87, alpha: 1)).cgColor
-        toolbarDivider.layer?.backgroundColor = (isDark
-            ? NSColor(calibratedWhite: 0.26, alpha: 1)
-            : NSColor(calibratedWhite: 0.87, alpha: 1)).cgColor
-        emptyLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.55, alpha: 1)
-            : NSColor(calibratedWhite: 0.42, alpha: 1)
-        footerLabel.textColor = isDark
-            ? NSColor(calibratedWhite: 0.52, alpha: 1)
-            : NSColor(calibratedWhite: 0.48, alpha: 1)
+        libraryBar.layer?.backgroundColor = DesignTokens.card(theme).cgColor
+        // Buttons take the card tone instead of stark white, so chrome reads as
+        // one material on the warm themes.
+        layoutButton.bezelColor = nil
+        refreshActionButtons()
+        libraryBar.layer?.borderColor = DesignTokens.line(theme).cgColor
+        toolbarDivider.layer?.backgroundColor = DesignTokens.line(theme).cgColor
+        emptyLabel.textColor = DesignTokens.muted(theme)
+        footerLabel.textColor = DesignTokens.muted(theme)
         applyLanguageButtonStyle()
         renderStatus()
         listContainer.subviews
             .compactMap { $0 as? ShelfBookButton }
-            .forEach { $0.applyTheme(isDark: isDark) }
+            .forEach { $0.applyTheme(theme: theme) }
         guard shouldRestoreScroll else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -912,8 +1015,7 @@ final class SidebarViewController: NSViewController {
     }
 
     func applyLanguage() {
-        titleLabel.stringValue = L("简阅", "EasyRead")
-        clearLibraryButton.title = L("清理书架", "Clear Shelf")
+        titleLabel.stringValue = "EasyRead"
         clearLibraryButton.toolTip = L("只清理当前书库的书架记录，不删除任何书籍文件",
                                        "Clears only the current library's shelf records; book files are never deleted")
         hideSidebarButton.image = NSImage(
@@ -921,8 +1023,7 @@ final class SidebarViewController: NSViewController {
             accessibilityDescription: L("隐藏书架", "Hide Library")
         )
         hideSidebarButton.toolTip = L("隐藏左侧书架（⌘⇧S）", "Hide sidebar (⌘⇧S)")
-        importButton.title = L("导入", "Import")
-        applyImportButtonStyle()
+        refreshActionButtons()
         updateLayoutButton()
         emptyLabel.stringValue = emptyText(for: activeShelf)
         footerLabel.stringValue = "TXT · MD · EPUB · PDF · MOBI · AZW3"
@@ -971,9 +1072,7 @@ final class SidebarViewController: NSViewController {
     }
 
     private func applyLanguageButtonStyle() {
-        let color = isDark
-            ? NSColor(calibratedWhite: 0.62, alpha: 1)
-            : NSColor(calibratedWhite: 0.42, alpha: 1)
+        let color = DesignTokens.muted(theme)
         let title = AppLocalization.language == .chinese ? "English" : "中文"
         languageButton.attributedTitle = NSAttributedString(
             string: title,
@@ -997,13 +1096,17 @@ final class SidebarViewController: NSViewController {
     private func updateListFrame() {
         let width = max(scrollView.contentView.bounds.width, 1)
         let viewportHeight = max(scrollView.contentView.bounds.height, 1)
+        // The rows are placed by their position on the shelf, not by the order
+        // of the subviews: a refresh reuses the buttons, so the subview order
+        // no longer follows the shelf.
         switch displayMode {
         case .list:
             let rowHeight = BookRowButton.rowHeight
             let rowSpacing: CGFloat = 3
             let rowsHeight = max(books.isEmpty ? 1 : CGFloat(books.count) * (rowHeight + rowSpacing) + 4, viewportHeight)
             listContainer.frame = NSRect(x: 0, y: 0, width: width, height: rowsHeight)
-            for (index, row) in listContainer.subviews.enumerated() {
+            for (index, book) in books.enumerated() {
+                guard let row = rowsByBookID[book.id] else { continue }
                 let y = rowsHeight - 2 - rowHeight - CGFloat(index) * (rowHeight + rowSpacing)
                 row.frame = NSRect(x: 0, y: y, width: width, height: rowHeight)
             }
@@ -1023,7 +1126,8 @@ final class SidebarViewController: NSViewController {
                 + CGFloat(max(rowCount - 1, 0)) * rowSpacing
             let containerHeight = max(books.isEmpty ? 1 : contentHeight, viewportHeight)
             listContainer.frame = NSRect(x: 0, y: 0, width: width, height: containerHeight)
-            for (index, row) in listContainer.subviews.enumerated() {
+            for (index, book) in books.enumerated() {
+                guard let row = rowsByBookID[book.id] else { continue }
                 let column = index % columns
                 let rowIndex = index / columns
                 let x = inset + CGFloat(column) * (cellWidth + columnSpacing)
@@ -1100,6 +1204,10 @@ final class SidebarViewController: NSViewController {
 
     @objc private func downloadClicked() {
         onDownload?()
+    }
+
+    @objc private func bidirectionalClicked() {
+        onBidirectionalSync?()
     }
 
     @objc private func accessoryClicked() {

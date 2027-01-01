@@ -7,12 +7,14 @@ on:
     paths:
       - 'apps/android/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - 'packages/spec/**'
       - '.github/workflows/android.yml'
   pull_request:
     paths:
       - 'apps/android/**'
       - 'packages/core/**'
+      - 'packages/design-tokens/**'
       - 'packages/spec/**'
       - '.github/workflows/android.yml'
   workflow_dispatch:

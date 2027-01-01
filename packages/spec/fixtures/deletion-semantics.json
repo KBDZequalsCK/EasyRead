@@ -136,11 +136,556 @@
         "keptPaths": [],
         "reason": "A path that does not start with objects/ or contains .. is not a blob we may touch."
       }
+    },
+    {
+      "description": "a path that names the objects root itself is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "A DELETE on a collection removes everything below it, so only a named file may be deleted."
+      }
+    },
+    {
+      "description": "a path that names a collection is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "objects/books is a collection, not a blob file."
+      }
+    },
+    {
+      "description": "a path with a parent segment is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/../../escape.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "A parent segment would take the request outside the library folder."
+      }
+    },
+    {
+      "description": "a percent-encoded parent segment is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/%2e%2e/escape.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "Every blob name is a content hash plus a format extension, so a percent sign can only be an encoded traversal."
+      }
+    },
+    {
+      "description": "a path with a control character is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aa\\na.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "A control character makes the request target ambiguous, so the path is refused."
+      }
+    },
+    {
+      "description": "a path with a trailing slash is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub/\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "A trailing slash names a collection, not a blob file."
+      }
+    },
+    {
+      "description": "a path that is not below objects/ at all is ignored",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"snapshots/20260101-000000-000-abcdef/readerzen.json\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [],
+        "keptPaths": [],
+        "reason": "Snapshots are managed by the snapshot collection delete, not by the blob delete."
+      }
+    },
+    {
+      "description": "a well formed blob path is deleted",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "book.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/0123456789abcdef0123456789abcdef.epub\",\"sha256\":\"aaa\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [
+          "objects/books/0123456789abcdef0123456789abcdef.epub"
+        ],
+        "keptPaths": [],
+        "reason": "A named file below objects/ is the one shape the delete interface accepts."
+      }
+    },
+    {
+      "description": "a blob with a Chinese file name can be deleted",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "心理罪.mobi",
+          "fileType": "mobi",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/心理罪画像.mobi\"}}"
+        }
+      ],
+      "deleteObjectID": "a1",
+      "expect": {
+        "deletedPaths": [
+          "objects/books/心理罪画像.mobi"
+        ],
+        "keptPaths": [],
+        "reason": "Non-ASCII file names are ordinary names, not traversal attempts."
+      }
     }
   ],
   "rules": [
     "The tombstone snapshot is written BEFORE the file is deleted.",
     "A file delete that fails does not fail the deletion: the tombstone already removed the book from every shelf.",
-    "Removing the book from the shelf, or deleting the local copy, writes no snapshot and touches no cloud file."
+    "Removing the book from the shelf, or deleting the local copy, writes no snapshot and touches no cloud file.",
+    "Only a named file below objects/ may be deleted. A collection, a parent segment, an encoded character or a control character is refused, because a DELETE on a collection removes everything below it."
+  ],
+  "orphanCases": [
+    {
+      "description": "a deleted entry with no live reference leaves an orphan file to clean",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "a.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/aaa.epub\"}}"
+        }
+      ],
+      "expect": [
+        "objects/books/aaa.epub"
+      ]
+    },
+    {
+      "description": "a blob still referenced by a live entry is never cleaned",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "a.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/shared.epub\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "b.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/shared.epub\"}}"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "description": "only removed entries are cleaned, live-only files are not",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "a.epub",
+          "fileType": "epub",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/live.epub\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "b.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/dead.epub\"}}"
+        }
+      ],
+      "expect": [
+        "objects/books/dead.epub"
+      ]
+    },
+    {
+      "description": "paths that are not safe leaf files are never cleaned",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "a.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "b.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/%2e%2e\"}}"
+        },
+        {
+          "objectID": "c3",
+          "displayName": "c.epub",
+          "fileType": "epub",
+          "isRemove": 1
+        }
+      ],
+      "expect": []
+    },
+    {
+      "description": "several deleted entries sharing one orphan file clean it once",
+      "files": [
+        {
+          "objectID": "a1",
+          "displayName": "a.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/dupe.epub\"}}"
+        },
+        {
+          "objectID": "b2",
+          "displayName": "b.epub",
+          "fileType": "epub",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/dupe.epub\"}}"
+        }
+      ],
+      "expect": [
+        "objects/books/dupe.epub"
+      ]
+    }
+  ],
+  "agedOrphanCases": [
+    {
+      "description": "an unreferenced file older than 7 days is cleaned",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "old-orphan.epub",
+          "modifiedAtMs": 1799308800000
+        }
+      ],
+      "files": [],
+      "expect": [
+        "objects/books/old-orphan.epub"
+      ]
+    },
+    {
+      "description": "a fresh unreferenced file (possibly mid-upload by another device) is kept",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "fresh-upload.epub",
+          "modifiedAtMs": 1799996400000
+        }
+      ],
+      "files": [],
+      "expect": []
+    },
+    {
+      "description": "a file exactly on the 7 day boundary is cleaned",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "boundary.epub",
+          "modifiedAtMs": 1799395200000
+        }
+      ],
+      "files": [],
+      "expect": [
+        "objects/books/boundary.epub"
+      ]
+    },
+    {
+      "description": "files with missing or unknown modification time are never cleaned",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "no-time.epub",
+          "modifiedAtMs": 0
+        },
+        {
+          "name": "negative-time.epub",
+          "modifiedAtMs": -100
+        }
+      ],
+      "files": [],
+      "expect": []
+    },
+    {
+      "description": "old files still referenced by a live entry are kept",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "live-old.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [
+        {
+          "objectID": "live",
+          "isRemove": 0,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/live-old.epub\"}}"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "description": "old files referenced only by isRemove=1 entries are cleaned even with isRemove 0 twins absent",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "dead-old.epub",
+          "modifiedAtMs": 1799136000000
+        }
+      ],
+      "files": [
+        {
+          "objectID": "dead",
+          "isRemove": 1,
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/dead-old.epub\"}}"
+        }
+      ],
+      "expect": [
+        "objects/books/dead-old.epub"
+      ]
+    },
+    {
+      "description": "subdirectories, traversal names and encoded paths are never cleaned",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "subdir",
+          "modifiedAtMs": 1797408000000,
+          "isFolder": true
+        },
+        {
+          "name": "..",
+          "modifiedAtMs": 1797408000000
+        },
+        {
+          "name": "a/b.epub",
+          "modifiedAtMs": 1797408000000
+        },
+        {
+          "name": "%2e%2e.epub",
+          "modifiedAtMs": 1797408000000
+        },
+        {
+          "name": "a\\b.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [],
+      "expect": []
+    },
+    {
+      "description": "a live entry that records only the content hash still protects its blob",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "abc.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [
+        {
+          "objectID": "x1",
+          "isRemove": 0,
+          "fileType": "epub",
+          "extraJSON": "{\"webdav\":{\"sha256\":\"abc\"}}"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "description": "a live entry protects its blob whatever the letter case of the file name is",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "abc.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [
+        {
+          "objectID": "x2",
+          "isRemove": 0,
+          "fileType": "epub",
+          "extraJSON": "{\"webdav\":{\"path\":\"objects/books/ABC.epub\",\"sha256\":\"ABC\"}}"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "description": "a live entry that names neither a path nor a hash keeps every file",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "unknown-owner.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [
+        {
+          "objectID": "x3",
+          "isRemove": 0,
+          "fileType": "epub"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "description": "a live entry whose hash names a different format does not protect the file",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "abc.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [
+        {
+          "objectID": "x4",
+          "isRemove": 0,
+          "fileType": "pdf",
+          "extraJSON": "{\"webdav\":{\"sha256\":\"abc\"}}"
+        }
+      ],
+      "expect": [
+        "objects/books/abc.epub"
+      ]
+    }
+  ],
+  "agedOrphanManifestCases": [
+    {
+      "description": "a book the root manifest still lists keeps its blob even when no live entry names it",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "indexed.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [],
+      "manifestRemotePaths": [
+        "objects/books/indexed.epub"
+      ],
+      "expect": []
+    },
+    {
+      "description": "the root manifest book index protects a blob whatever the letter case is",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "indexed.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [],
+      "manifestRemotePaths": [
+        "objects/books/INDEXED.EPUB"
+      ],
+      "expect": []
+    },
+    {
+      "description": "a blob the root manifest does not list is still cleaned",
+      "nowMs": 1800000000000,
+      "minAgeMs": 604800000,
+      "entries": [
+        {
+          "name": "unlisted.epub",
+          "modifiedAtMs": 1797408000000
+        }
+      ],
+      "files": [],
+      "manifestRemotePaths": [
+        "objects/books/indexed.epub"
+      ],
+      "expect": [
+        "objects/books/unlisted.epub"
+      ]
+    }
+  ],
+  "agedOrphanRules": [
+    "A file is referenced when a live (isRemove == 0) entry records its path, when a live entry records the content hash its name is built from, or when the root manifest's books[].remotePath names it.",
+    "The reference comparison ignores letter case, because a case-insensitive WebDAV server treats ABC.epub and abc.epub as one file.",
+    "When a live entry records neither a path nor a hash, nothing can be attributed to it, so no file is deleted at all.",
+    "The 7 day age gate still applies: a file exactly on the boundary is deleted, a fresh file or a file without a known server mtime is kept."
   ]
 }
