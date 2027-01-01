@@ -9005,6 +9005,12 @@ var EasyReadCore = (() => {
       __publicField(this, "arrayValue", []);
       __publicField(this, "stringValue", "");
       __publicField(this, "numberValue", 0);
+      /**
+       * The number exactly as it appeared in the parsed document. Some runtimes
+       * turn a decimal string into a double that is one ulp off, so the text is
+       * kept to render the canonical form from the digits that were written.
+       */
+      __publicField(this, "numberText", "");
       __publicField(this, "boolValue", false);
     }
     static object() {
@@ -9099,6 +9105,7 @@ var EasyReadCore = (() => {
       node.kind = this.kind;
       node.stringValue = this.stringValue;
       node.numberValue = this.numberValue;
+      node.numberText = this.numberText;
       node.boolValue = this.boolValue;
       if (this.kind === 1 /* ARRAY */) {
         for (let i = 0; i < this.arrayValue.length; i++) {
@@ -9376,11 +9383,14 @@ var EasyReadCore = (() => {
           }
         }
       }
-      const value = Number(this.text.substring(start, this.index));
+      const literal = this.text.substring(start, this.index);
+      const value = Number(literal);
       if (!Number.isFinite(value)) {
         throw this.errorAt("number is not finite", start);
       }
-      return JsonNode.number(value);
+      const node = JsonNode.number(value);
+      node.numberText = literal;
+      return node;
     }
     error(message) {
       return this.errorAt(message, this.index);
@@ -9477,7 +9487,7 @@ var EasyReadCore = (() => {
         return;
       }
       if (node.kind === 3 /* NUMBER */) {
-        builder.push(_JsonWriter.number(node.numberValue));
+        builder.push(_JsonWriter.numberOf(node));
         return;
       }
       if (node.kind === 4 /* BOOL */) {
@@ -9524,6 +9534,69 @@ var EasyReadCore = (() => {
       return result + '"';
     }
     /** C printf("%.17g") formatting, which Foundation uses for doubles. */
+    /**
+     * Renders a number node. The digits that were parsed win: a runtime whose
+     * decimal string conversion is one ulp off would otherwise change the last
+     * digit and hash the document differently from every other client. The
+     * parsed value is only used when no neighbouring double reproduces the
+     * text, which happens for numbers that were not written in the canonical
+     * form in the first place.
+     */
+    static numberOf(node) {
+      const text = node.numberText;
+      if (text.length === 0) {
+        return _JsonWriter.number(node.numberValue);
+      }
+      const direct = _JsonWriter.number(node.numberValue);
+      if (direct === text) {
+        return direct;
+      }
+      for (let step = 1; step <= 4; step++) {
+        const up = _JsonWriter.neighbour(node.numberValue, step);
+        if (_JsonWriter.number(up) === text) {
+          return text;
+        }
+        const down = _JsonWriter.neighbour(node.numberValue, -step);
+        if (_JsonWriter.number(down) === text) {
+          return text;
+        }
+      }
+      return direct;
+    }
+    /**
+     * The double `steps` ulp away from `value`: a positive step moves away from
+     * zero, a negative step moves towards it. The raw bit pattern of a double
+     * is sign and magnitude, so stepping the low word up always grows the
+     * magnitude and stepping it down always shrinks it.
+     */
+    static neighbour(value, steps) {
+      const buffer = new ArrayBuffer(8);
+      const view = new DataView(buffer);
+      view.setFloat64(0, value);
+      let high = view.getUint32(0);
+      let low = view.getUint32(4);
+      const magnitude = steps > 0 ? steps : -steps;
+      for (let i = 0; i < magnitude; i++) {
+        if (steps > 0) {
+          if (low === 4294967295) {
+            low = 0;
+            high += 1;
+          } else {
+            low += 1;
+          }
+        } else {
+          if (low === 0) {
+            low = 4294967295;
+            high -= 1;
+          } else {
+            low -= 1;
+          }
+        }
+      }
+      view.setUint32(0, high);
+      view.setUint32(4, low);
+      return view.getFloat64(0);
+    }
     static number(value) {
       if (value === 0) {
         return "0";

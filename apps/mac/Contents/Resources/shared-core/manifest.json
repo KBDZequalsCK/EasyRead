@@ -2,7 +2,7 @@
   "generatedBy": "apps/mac/tools/build-core-bundle.mjs",
   "coreEntry": "packages/core/Index.ts",
   "coreEntrySha256": "c3f0ddd836765b0be133ff8499dff96612888d6a5a2685f68e43cd993ae5667b",
-  "coreSourceSha256": "cb64dc52a54b4bcabf6827e2c437eed1a3fbe869cda31a4e94676384dd4d2e59",
+  "coreSourceSha256": "bdcad5cae4fa31d1e93d17ba54efcb86c3a928ddf64481f7daf5b6f2262e0aba",
   "globalName": "EasyReadCore",
   "target": "es2017",
   "files": {
@@ -11,8 +11,8 @@
       "sha256": "9c736dc0fb2097497da64cee784e364748428c0bcbfc664d675ee2a852f19518"
     },
     "core.js": {
-      "bytes": 703857,
-      "sha256": "4a8d15b130744b5640f3c8948a74afca54092120a777eb67b3c8792c86a1f896"
+      "bytes": 706425,
+      "sha256": "d580be5897138d7879f44e96cfc8c32b9d03e08a2ec955a03a96d99d1275ca94"
     },
     "polyfills.js": {
       "bytes": 11686,

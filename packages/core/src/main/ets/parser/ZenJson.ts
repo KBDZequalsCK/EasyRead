@@ -22,6 +22,12 @@ export class JsonNode {
   arrayValue: JsonNode[] = [];
   stringValue: string = '';
   numberValue: number = 0;
+  /**
+   * The number exactly as it appeared in the parsed document. Some runtimes
+   * turn a decimal string into a double that is one ulp off, so the text is
+   * kept to render the canonical form from the digits that were written.
+   */
+  numberText: string = '';
   boolValue: boolean = false;
 
   static object(): JsonNode {
@@ -131,6 +137,7 @@ export class JsonNode {
     node.kind = this.kind;
     node.stringValue = this.stringValue;
     node.numberValue = this.numberValue;
+    node.numberText = this.numberText;
     node.boolValue = this.boolValue;
     if (this.kind === JsonKind.ARRAY) {
       for (let i = 0; i < this.arrayValue.length; i++) {
@@ -426,11 +433,14 @@ class JsonParser {
       }
     }
 
-    const value = Number(this.text.substring(start, this.index));
+    const literal = this.text.substring(start, this.index);
+    const value = Number(literal);
     if (!Number.isFinite(value)) {
       throw this.errorAt('number is not finite', start);
     }
-    return JsonNode.number(value);
+    const node = JsonNode.number(value);
+    node.numberText = literal;
+    return node;
   }
 
   private error(message: string): Error {
@@ -531,7 +541,7 @@ class JsonWriter {
       return;
     }
     if (node.kind === JsonKind.NUMBER) {
-      builder.push(JsonWriter.number(node.numberValue));
+      builder.push(JsonWriter.numberOf(node));
       return;
     }
     if (node.kind === JsonKind.BOOL) {
@@ -581,6 +591,71 @@ class JsonWriter {
   }
 
   /** C printf("%.17g") formatting, which Foundation uses for doubles. */
+  /**
+   * Renders a number node. The digits that were parsed win: a runtime whose
+   * decimal string conversion is one ulp off would otherwise change the last
+   * digit and hash the document differently from every other client. The
+   * parsed value is only used when no neighbouring double reproduces the
+   * text, which happens for numbers that were not written in the canonical
+   * form in the first place.
+   */
+  static numberOf(node: JsonNode): string {
+    const text = node.numberText;
+    if (text.length === 0) {
+      return JsonWriter.number(node.numberValue);
+    }
+    const direct = JsonWriter.number(node.numberValue);
+    if (direct === text) {
+      return direct;
+    }
+    for (let step = 1; step <= 4; step++) {
+      const up = JsonWriter.neighbour(node.numberValue, step);
+      if (JsonWriter.number(up) === text) {
+        return text;
+      }
+      const down = JsonWriter.neighbour(node.numberValue, -step);
+      if (JsonWriter.number(down) === text) {
+        return text;
+      }
+    }
+    return direct;
+  }
+
+  /**
+   * The double `steps` ulp away from `value`: a positive step moves away from
+   * zero, a negative step moves towards it. The raw bit pattern of a double
+   * is sign and magnitude, so stepping the low word up always grows the
+   * magnitude and stepping it down always shrinks it.
+   */
+  private static neighbour(value: number, steps: number): number {
+    const buffer = new ArrayBuffer(8);
+    const view = new DataView(buffer);
+    view.setFloat64(0, value);
+    let high = view.getUint32(0);
+    let low = view.getUint32(4);
+    const magnitude = steps > 0 ? steps : -steps;
+    for (let i = 0; i < magnitude; i++) {
+      if (steps > 0) {
+        if (low === 0xFFFFFFFF) {
+          low = 0;
+          high += 1;
+        } else {
+          low += 1;
+        }
+      } else {
+        if (low === 0) {
+          low = 0xFFFFFFFF;
+          high -= 1;
+        } else {
+          low -= 1;
+        }
+      }
+    }
+    view.setUint32(0, high);
+    view.setUint32(4, low);
+    return view.getFloat64(0);
+  }
+
   static number(value: number): string {
     if (value === 0) {
       // Negative zero is normalized to positive zero. Foundation drops the

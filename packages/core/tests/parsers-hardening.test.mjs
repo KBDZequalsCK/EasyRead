@@ -429,6 +429,43 @@ test('JsonCodec.parse depth limit prevents stack overflow while allowing depth <
   }
 });
 
+/** The double one ulp above `value`. */
+function nextUp(value) {
+  const buffer = new ArrayBuffer(8);
+  const view = new DataView(buffer);
+  view.setFloat64(0, value);
+  let high = view.getUint32(0);
+  let low = view.getUint32(4);
+  if (low === 0xFFFFFFFF) {
+    low = 0;
+    high += 1;
+  } else {
+    low += 1;
+  }
+  view.setUint32(0, high);
+  view.setUint32(4, low);
+  return view.getFloat64(0);
+}
+
+test('the canonical form keeps the digits a document was written with', () => {
+  const text = '{"readMinutes":116.71523928244909,"half":0.5,"count":7}';
+  const node = JsonCodec.parse(text);
+  const canonical = JsonCodec.canonical(node);
+  assert.ok(canonical.includes('116.71523928244909'), 'the parsed digits are rendered as written');
+
+  // Some runtimes (the HarmonyOS one) turn a decimal string into a double
+  // that is one ulp off. The document must still hash the same everywhere.
+  const perturbed = JsonCodec.parse(text);
+  const value = perturbed.get('readMinutes').numberValue;
+  perturbed.get('readMinutes').numberValue = nextUp(value);
+  assert.notEqual(perturbed.get('readMinutes').numberValue, value, 'the value really moved');
+  assert.equal(JsonCodec.canonical(perturbed), canonical,
+    'the canonical form follows the source text, not the parsed double');
+  assert.equal(JsonCodec.stringify(perturbed, true, true, true),
+    JsonCodec.stringify(node, true, true, true),
+    'the uploaded document keeps the digits as well');
+});
+
 test('JsonCodec.parse accepts valid JSON and leaves canonical/stringify output unchanged', () => {
   for (const vector of canonicalVectors) {
     const node = JsonCodec.parse(vector.inputText);
