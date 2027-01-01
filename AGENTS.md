@@ -107,6 +107,7 @@ docs/
 1. **删云端书顺序**：先写 `isRemove=1` 墓碑条目到快照、`mergeTombstones` 合入 `tombstones`、通过 `If-Match`（根 404 用 `If-None-Match: *`）条件 PUT 提交根 `manifest.json`（收到 412 走 `rebaseFiles` + `mergeTombstones` 三方合并，最多 4 次，先 rebase 再上传快照正文保证 `dataSha256` 一致）；**只有快照已落盘并被根清单引用后，才 DELETE `objects/` 下的 blob**。发布失败绝不删文件。详见 PROTOCOL.md §4.4。
 2. **删除与匹配只用硬标识**：本地书架移除与云端删条目只按 `objectID` 精确匹配（`SyncRules.matchByObjectID`），**严禁用标题/大小模糊匹配删书或删云端 blob**。无 `objectID` 时 `deleteCloudBook` 只匹配同样无 `objectID` 的条目；有 `objectID` 但 `files` 里已没有该条目时，仍写墓碑并发布快照。无锚定保护时，空快照或外来布局快照绝不能清空本机书架（`tombstones` / 显式 `isRemove=1` 精确删除与 vanished sweep 锚定护栏区分开）。
 3. **DELETE 路径白名单**：只允许 `objects/<集合>/<叶子文件>` 形状（叶子文件不能是空、`.`、`..`、不能带 `/` 子路径或尾部 `/`、不能含 `\`、`%`、控制字符）；**中文/Unicode 文件名是合法文件名，允许删**。绝不 DELETE 集合目录。快照目录删除走独立的严格快照名正则 `deleteSnapshotCollection`。
+   **云端只保留当前快照目录**：根 `manifest.json` 条件提交成功后，core `ZenSyncEngine.runSnapshotGc` best-effort 删除除当前快照外的全部合法快照目录（`WebDavClient.pruneSnapshots`）；保护集合 = 本轮刚提交的快照 + **重新读一次根清单后它所指向的快照**（另一台设备可能抢先提交），读不到根清单就不删任何东西；**新建 2 分钟内的快照目录不删**（另一台设备可能正在发布它）。根清单的 `snapshots` 数组因此只保留当前快照一条引用。**快照目录的年龄以服务器 `getlastmodified` 为准，不看目录名里的时间戳**——别的客户端（极简阅读手机端）用本地时区命名快照目录，名字解析出来比真实时钟快几小时甚至落在未来，拿它当年龄会让快照永远删不掉。
 4. **云端残留清理分两层**（core `DeletionRule` + `ZenSyncEngine`）：
    - 第 1 层 `orphanBlobPaths`（**无年龄门槛**）：针对服务器已提交的快照 `files`，清理只被 `isRemove != 0` 引用、无活引用的文件（立即清理）；
    - 第 2 层 `staleUnreferencedObjectPaths`（**目录级深度清理 + 7 天门槛**）：清理 `objects/books/` 下只删非目录、过白名单、无任何活记录引用、服务器 `getlastmodified` 距今 **满 7 天（`>=` 边界）** 且修改时间存在可解析的叶子文件；无修改时间或修改时间 `<=0` 一律不删（保护正在上传中的新文件）；

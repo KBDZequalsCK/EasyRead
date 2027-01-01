@@ -31,7 +31,7 @@ packages/core/
       WebDavUrl.ts                # 服务器地址归一化、两个根（accountUrl / rootUrl）的规则
       WebDavClient.ts             # WebDAV 协议客户端 + WebDavTransport 接口（超时/重试退避/ETag 透传、
                                   #   If-Match/If-None-Match 条件 PUT、读侧 dataSha256/dataSize 校验、
-                                  #   按 createdAt 选最新快照、专用快照集合删除与安全 GC）
+                                  #   按 createdAt 选最新快照、专用快照集合删除与「只留当前快照」的安全回收）
       SyncRebase.ts               # 三方 rebase 纯函数（files 合并与墓碑并集、删除优先）
       Encoding.ts                 # UTF-8 / Base64 与 PROPFIND href 解析（utf8Decode 复用 TextCodec）
       ZenModels.ts                # BookFormats（SYNCABLE_EXTENSIONS 单一格式源）、ZenPositionPayload
@@ -136,7 +136,7 @@ HarmonyOS 与 Android 的 `ZenSyncService`（macOS 的 `ZenReaderSync`、Windows
 
 - `ZenSyncEngine`（core）：快照读写与重试退避、墓碑与保留期/锚定护栏、进度冲突规则（含 0% 回退）、
   下载与上传顺序、ETag `If-Match` / 404 `If-None-Match: *` 条件发布、412 三方 rebase（调用
-  `SyncRebase` 与 `mergeTombstones`）与每轮一致摘要、提交成功后 ≥7 天未引用快照目录回收。
+  `SyncRebase` 与 `mergeTombstones`）与每轮一致摘要、提交成功后「只保留当前快照目录」的回收（新建 2 分钟内的快照目录不删）。
 - `SyncHost`（各端实现一次）：书库读写、PDF/CBZ 页数与文本模型查询（CBZ 的 `pdfPageCountOf`
   返回漫画总页数）、文件大小/存在性与目录路径、原生文件哈希（平台侧已做分块流式/LRU 缓存）、
   设置读写、`yieldUi()`（让出事件循环）。

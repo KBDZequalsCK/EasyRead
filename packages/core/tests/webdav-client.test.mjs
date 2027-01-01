@@ -42,6 +42,7 @@ class FakeTransport {
     this.hooks = [];
     this.suppressEtag = false;
     this.failCollectionDeletes = new Set();
+    this.modifiedAt = new Map();    // path -> server modification time (ms)
     this.cancelCalls = 0;
   }
 
@@ -61,6 +62,18 @@ class FakeTransport {
       }
     }
     return set;
+  }
+
+  /** One PROPFIND response entry, with the server's modification time when known. */
+  propfindResponse(href) {
+    const path = this.relative(href).replace(/\/+$/, '');
+    const modified = this.modifiedAt.get(path);
+    let props = `<d:resourcetype>${href.endsWith('/') ? '<d:collection/>' : ''}</d:resourcetype>`;
+    if (modified !== undefined) {
+      props += `<d:getlastmodified>${new Date(modified).toUTCString()}</d:getlastmodified>`;
+    }
+    return `<d:response><d:href>${href}</d:href><d:propstat><d:prop>${props}</d:prop>` +
+      `<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
   }
 
   ok(status, bytes = new Uint8Array(0), extraHeaders = {}) {
@@ -104,7 +117,7 @@ class FakeTransport {
         }
         for (const href of children) hrefs.push(href);
       }
-      return { status: 207, bytes: utf8Encode('<d:multistatus>' + hrefs.map((h) => `<d:response><d:href>${h}</d:href></d:response>`).join('') + '</d:multistatus>'), headers: {} };
+      return { status: 207, bytes: utf8Encode('<d:multistatus>' + hrefs.map((h) => this.propfindResponse(h)).join('') + '</d:multistatus>'), headers: {} };
     }
     if (spec.method === 'MKCOL') {
       if (this.collections.has(clean)) return { status: 405, bytes: new Uint8Array(0), headers: {} };
@@ -132,6 +145,7 @@ class FakeTransport {
       if (spec.body !== null) bytes = spec.body;
       else if (spec.bodyText) bytes = utf8Encode(spec.bodyText);
       this.objects.set(clean, bytes);
+      this.modifiedAt.set(clean, Date.now());
       return { status: 201, bytes: new Uint8Array(0), headers: this.suppressEtag ? {} : { etag: etagFor(bytes) } };
     }
     if (spec.method === 'GET') {
@@ -679,7 +693,7 @@ test('deleteSnapshotCollection validates names strictly and deletes whole collec
   assert.equal(transport.requests.filter((r) => r.method === 'DELETE').length, deletesBefore, 'invalid names issue zero DELETEs');
 });
 
-test('cleanupOldSnapshots removes only old unprotected snapshots and never touches objects/', async () => {
+test('pruneSnapshots keeps the named snapshot and deletes every other one, never touching objects/', async () => {
   const { client, transport } = makeClient('easyread');
   const now = Date.UTC(2026, 11, 31, 12, 0, 0);
   const nameFor = (ts, suffix) => {
@@ -687,30 +701,46 @@ test('cleanupOldSnapshots removes only old unprotected snapshots and never touch
     const pad = (n, w = 2) => String(n).padStart(w, '0');
     return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${pad(d.getUTCMilliseconds(), 3)}-${suffix}`;
   };
-  const oldPlain = nameFor(now - 10 * 86400000, 'aaaaaa');
-  const oldProtectedRoot = nameFor(now - 9 * 86400000, 'bbbbbb');
-  const oldProtectedBare = nameFor(now - 11 * 86400000, 'cccccc');
-  const oldFailing = nameFor(now - 12 * 86400000, 'dddddd');
-  const recent = nameFor(now - 2 * 86400000, 'eeeeee');
+  const kept = nameFor(now - 10 * 86400000, 'aaaaaa');
+  const oldPlain = nameFor(now - 9 * 86400000, 'bbbbbb');
+  const oldFailing = nameFor(now - 8 * 86400000, 'cccccc');
+  const fresh = nameFor(now - 60000, 'dddddd');
 
-  for (const name of [oldPlain, oldProtectedRoot, oldProtectedBare, oldFailing, recent]) {
+  for (const name of [kept, oldPlain, oldFailing, fresh]) {
     seedFolder(transport, name, { files: [{ objectID: 'x-' + name }] }, true);
   }
   transport.objects.set('objects/books/keep.epub', utf8Encode('keep me'));
 
   transport.failCollectionDeletes.add('snapshots/' + oldFailing);
-  const deleted = await client.cleanupOldSnapshots([
-    `snapshots/${oldProtectedRoot}`,
-    oldProtectedBare,
-  ], 7 * 24 * 3600 * 1000, now);
+  const deleted = await client.pruneSnapshots([kept], 2 * 60 * 1000, now);
 
   assert.equal(deleted, 1, 'only oldPlain deleted despite oldFailing failing');
+  assert.equal(transport.objects.has(`snapshots/${kept}/readerzen.json`), true, 'the kept snapshot survives');
   assert.equal(transport.objects.has(`snapshots/${oldPlain}/readerzen.json`), false);
-  assert.equal(transport.objects.has(`snapshots/${oldProtectedRoot}/readerzen.json`), true, 'protectedRoot snapshot kept');
-  assert.equal(transport.objects.has(`snapshots/${oldProtectedBare}/readerzen.json`), true, 'bare name protected kept');
-  assert.equal(transport.objects.has(`snapshots/${recent}/readerzen.json`), true, 'snapshot < 7 days kept');
   assert.equal(transport.objects.has(`snapshots/${oldFailing}/readerzen.json`), true, 'failed DELETE left intact');
+  assert.equal(transport.objects.has(`snapshots/${fresh}/readerzen.json`), true,
+    'a snapshot younger than the in-flight window is left alone');
   assert.equal(transport.objects.has('objects/books/keep.epub'), true, 'objects/ never touched by GC');
+});
+
+test('pruneSnapshots trusts the server modification time over a folder name from the future', async () => {
+  const { client, transport } = makeClient('easyread');
+  const now = Date.UTC(2026, 11, 31, 12, 0, 0);
+  // Another client names snapshot folders in local time: the name reads as a
+  // timestamp hours ahead of the real clock.
+  const futureNamed = '20271231-235959-999-abcdef';
+  const kept = '20261130-120000-000-aaaaaa';
+  seedFolder(transport, futureNamed, { files: [] }, true);
+  seedFolder(transport, kept, { files: [] }, true);
+  transport.modifiedAt.set(`snapshots/${futureNamed}`, now - 10 * 86400000);
+  transport.modifiedAt.set(`snapshots/${kept}`, now - 10 * 86400000);
+
+  const deleted = await client.pruneSnapshots([kept], 2 * 60 * 1000, now);
+
+  assert.equal(deleted, 1, 'the folder the server says is old is deleted');
+  assert.equal(transport.objects.has(`snapshots/${futureNamed}/readerzen.json`), false,
+    'a folder whose name claims the future is deleted once the server says it is old');
+  assert.equal(transport.objects.has(`snapshots/${kept}/readerzen.json`), true, 'the kept folder survives');
 });
 
 test('a root manifest without a dataPath is an error instead of a silent directory fallback', async () => {

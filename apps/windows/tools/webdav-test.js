@@ -1515,12 +1515,12 @@ async function testSnapshotDigestAndFallback() {
 }
 
 /**
- * A published snapshot is garbage collected: unreferenced directories that are
- * at least seven days old go, referenced ones stay.
+ * A published snapshot is garbage collected: every superseded snapshot
+ * collection goes, the one the root manifest points at stays.
  */
 async function testPublishSnapshotGc() {
   const client = coreClient('easyread');
-  const protectedOldStamp = stampAgo(40 * DAY_MS, '111111');
+  const referencedOldStamp = stampAgo(40 * DAY_MS, '111111');
   const orphanOldStamp = stampAgo(30 * DAY_MS, '222222');
   const recentOrphanStamp = stampAgo(2 * DAY_MS, '333333');
   const extraOldStamps = Array.from({ length: 22 }, (_, i) => stampAgo((35 + i) * DAY_MS, 'a' + String(i).padStart(5, '0')));
@@ -1528,7 +1528,7 @@ async function testPublishSnapshotGc() {
   resetCloud();
   const baseRoot = readRemoteJSON('manifest.json');
   const basePayload = readRemoteJSON(baseRoot.dataPath);
-  const protectedOld = addRemoteSnapshotDir(protectedOldStamp, basePayload);
+  const referencedOld = addRemoteSnapshotDir(referencedOldStamp, basePayload);
   const orphanOld = addRemoteSnapshotDir(orphanOldStamp, { createdAt: 1, files: [], tombstones: [] }, { extraFile: 'leftover.bin' });
   const recentOrphan = addRemoteSnapshotDir(recentOrphanStamp, { createdAt: 1, files: [] });
   addRemoteSnapshotDir('not-a-stamp-dir', { createdAt: 1, files: [] });
@@ -1537,7 +1537,7 @@ async function testPublishSnapshotGc() {
     addRemoteSnapshotDir(name, { createdAt: 1, files: [], tombstones: [{ entity: 'file', objectID: 't-from-orphan', deletedAt: 12 }] });
   }
   baseRoot.snapshots = [
-    { createdAt: Date.now() - 40 * DAY_MS, snapshotRoot: `snapshots/${protectedOldStamp}`, manifestPath: `snapshots/${protectedOldStamp}/manifest.json` },
+    { createdAt: Date.now() - 40 * DAY_MS, snapshotRoot: `snapshots/${referencedOldStamp}`, manifestPath: `snapshots/${referencedOldStamp}/manifest.json` },
   ];
   setResource(keyFor('manifest.json'), JSON.stringify(baseRoot));
 
@@ -1548,24 +1548,24 @@ async function testPublishSnapshotGc() {
   library.data.books = [local];
   const published = await webdavSync.sync('upload');
   const committedManifest = readRemoteJSON('manifest.json');
-  const committedRoots = new Set((committedManifest.snapshots || []).map((entry) => String(entry.snapshotRoot || '').split('/').pop()));
+  const committedRoots = (committedManifest.snapshots || []).map((entry) => String(entry.snapshotRoot || '').split('/').pop());
 
-  check('publish GC deletes >7d unreferenced snapshot collection via collection DELETE with trailing slash',
+  check('publish GC deletes a superseded snapshot collection via collection DELETE with trailing slash',
     log.includes(`DELETE /dav/EasyRead/snapshots/${orphanOldStamp}/`) && !collections.has(orphanOld.dirKey) &&
     !resources.has(keyFor(orphanOld.dataPath)) && !resources.has(keyFor(`snapshots/${orphanOldStamp}/leftover.bin`)),
     log.filter((line) => line.startsWith('DELETE ')).join(', '));
-  check('publish GC removes all 22 aged unreferenced orphan dirs, never non-snapshot dirs or objects/',
+  check('publish GC removes all 22 aged orphan dirs, never non-snapshot dirs or objects/',
     extraOldStamps.every((name) => !collections.has(keyFor(`snapshots/${name}`))) &&
     collections.has(keyFor('snapshots/not-a-stamp-dir')) &&
     resources.has(keyFor('objects/books/keep-blob.bin')) &&
     !log.some((line) => line.startsWith('DELETE ') && line.includes('/objects/')) &&
     log.filter((line) => line.startsWith('DELETE ')).every((line) => /^DELETE .*\/snapshots\/\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?\/$/.test(line)),
     log.filter((line) => line.startsWith('DELETE ')).join(', '));
-  check('publish GC protects manifest-referenced old snapshot, current stamp and <7d recent orphan',
-    committedRoots.has(protectedOldStamp) && collections.has(protectedOld.dirKey) &&
-    committedRoots.has(published.uploadedSnapshot) && collections.has(keyFor(`snapshots/${published.uploadedSnapshot}`)) &&
-    collections.has(recentOrphan.dirKey),
-    JSON.stringify([...committedRoots]));
+  check('publish GC keeps only the snapshot the root manifest points at',
+    !collections.has(referencedOld.dirKey) && !collections.has(recentOrphan.dirKey) &&
+    collections.has(keyFor(`snapshots/${published.uploadedSnapshot}`)) &&
+    committedRoots.length === 1 && committedRoots[0] === published.uploadedSnapshot,
+    JSON.stringify(committedRoots));
 }
 
 /**
@@ -1622,7 +1622,8 @@ async function testPublish412OrphanEventuallyCollected() {
     mergedPayload.files.some((entry) => entry.objectID === 'book-other-device') && orphanDirs.length === 1,
     JSON.stringify({ conflicts, orphanDirs, tombstones: mergedMap }));
 
-  // Age the failed attempt's orphan directory beyond 7 days: next publish reclaims it.
+  // Age the failed attempt's orphan directory past the in-flight window:
+  // the next publish reclaims it.
   const agedName = stampAgo(9 * DAY_MS, '777777');
   if (orphanDirs.length === 1) moveRemoteCollection(orphanDirs[0], agedName);
 
@@ -1631,10 +1632,9 @@ async function testPublish412OrphanEventuallyCollected() {
   library.data.books = [again];
   await webdavSync.sync('upload');
   const finalManifest = readRemoteJSON('manifest.json');
-  check('aged unreferenced orphan from 412 retry is deleted by subsequent publish while committed refs stay',
+  check('aged unreferenced orphan from 412 retry is deleted by subsequent publish while the current snapshot stays',
     !collections.has(keyFor(`snapshots/${agedName}`)) && !resources.has(keyFor(`snapshots/${agedName}/readerzen.json`)) &&
-    collections.has(keyFor(`snapshots/${finalManifest.dataPath.split('/')[1]}`)) &&
-    collections.has(keyFor(`snapshots/${result.uploadedSnapshot}`)),
+    collections.has(keyFor(`snapshots/${finalManifest.dataPath.split('/')[1]}`)),
     `aged dir still present: ${collections.has(keyFor(`snapshots/${agedName}`))}`);
   check('current committed snapshot after 412 orphan GC is still present and referenced',
     collections.has(keyFor(`snapshots/${readRemoteJSON('manifest.json').dataPath.split('/')[1]}`)));

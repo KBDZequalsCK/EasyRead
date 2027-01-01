@@ -436,22 +436,25 @@ struct SyncPolicyTest {
         func nameDaysAgo(_ days: Double) -> String {
             ZenSnapshotRules.snapshotName(from: now.addingTimeInterval(-days * 86_400), hexSuffix: "abcdef")
         }
-        let oldUnprotected = nameDaysAgo(10)
-        let oldProtected = nameDaysAgo(12)
+        func nameMinutesAgo(_ minutes: Double) -> String {
+            ZenSnapshotRules.snapshotName(from: now.addingTimeInterval(-minutes * 60), hexSuffix: "abcdef")
+        }
+        let kept = nameDaysAgo(10)
+        let oldUnprotected = nameDaysAgo(12)
         let recentUnprotected = nameDaysAgo(1)
-        let boundaryExact = nameDaysAgo(7)
+        let inFlight = nameMinutesAgo(1)
         let listed = [
-            oldUnprotected, oldProtected, recentUnprotected, boundaryExact,
+            kept, oldUnprotected, recentUnprotected, inFlight,
             "objects", "20261126-034241", "../../escape", "random-dir"
         ]
         let prune = ZenSnapshotRules.snapshotFoldersToPrune(
             listed: listed,
-            protected: Set(["snapshots/\(oldProtected)", "snapshots"]),
+            keep: Set(["snapshots/\(kept)", "snapshots"]),
             now: now,
-            maxAge: 7 * 86_400
+            minAge: 2 * 60
         )
-        check("GC prunes only unprotected snapshot dirs older than maxAge (>= 7 days)",
-              prune == [oldUnprotected, boundaryExact].sorted(), "\(prune)")
+        check("GC prunes every snapshot dir except the kept one, and keeps the in-flight window",
+              prune == [oldUnprotected, recentUnprotected].sorted(), "\(prune)")
 
         // MARK: 6. Generated manifest & snapshot structure against shared fixtures.
         func loadFixture(_ name: String) -> [String: Any]? {
@@ -495,8 +498,7 @@ struct SyncPolicyTest {
             createdAtMs: 1_795_664_561_123,
             createdAtText: "2026.11.26 11:42:41",
             sha256: digest?.sha256 ?? "",
-            dataSize: digest?.size ?? 0,
-            previousSnapshotName: "20261126-034240-000-ffffff"
+            dataSize: digest?.size ?? 0
         )
         snapshotBody["tombstones"] = (snapshotBody["tombstones"] as? [[String: Any]]) ?? []
 
@@ -521,9 +523,8 @@ struct SyncPolicyTest {
               manifest["dataSha256"] as? String == digest?.sha256 &&
               manifest["dataSize"] as? Int == digest?.size)
         let hist = manifest["snapshots"] as? [[String: Any]] ?? []
-        check("manifest snapshots history capped at 20 and includes current snapshotRoot",
-              hist.count == 20 && hist.last?["snapshotRoot"] as? String == "snapshots/\(generatedName)" &&
-              Set(hist.compactMap { $0["snapshotRoot"] as? String }).count == hist.count,
+        check("manifest snapshots array holds only the current snapshotRoot",
+              hist.count == 1 && hist.last?["snapshotRoot"] as? String == "snapshots/\(generatedName)",
               "count=\(hist.count)")
         let manifestBooks = manifest["books"] as? [[String: Any]] ?? []
         check("manifest books index mirrors files with remotePath/size/sha256",

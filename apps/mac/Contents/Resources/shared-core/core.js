@@ -10903,7 +10903,7 @@ var EasyReadCore = (() => {
   };
   var PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>';
   var SNAPSHOT_NAME_PATTERN = /^\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$/;
-  var SEVEN_DAYS_MS = 7 * 24 * 3600 * 1e3;
+  var SNAPSHOT_PRUNE_MIN_AGE_MS = 2 * 60 * 1e3;
   var PROPFIND_LIST_BODY = '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getlastmodified/></D:prop></D:propfind>';
   var _WebDavClient = class _WebDavClient {
     /**
@@ -11506,14 +11506,21 @@ var EasyReadCore = (() => {
       throw new WebDavError("\u5220\u9664\u4E91\u7AEF\u5FEB\u7167\u76EE\u5F55\u5931\u8D25\uFF08HTTP " + result.status + "\uFF09", result.status);
     }
     /**
-     * Best-effort GC of old, unreferenced snapshot folders. Never touches
-     * objects/ or protectedRoots, and skips snapshots younger than maxAgeMs or
-     * whose name carries no parseable timestamp.
+     * Best-effort GC of superseded snapshot collections: every valid snapshot
+     * folder except the ones named in `keepNames` is deleted. Never touches
+     * objects/, and skips folders younger than `minAgeMs` (another device may be
+     * publishing them right now) or whose age cannot be established.
+     *
+     * The age comes from the server's `getlastmodified`, not from the folder
+     * name: other clients may name snapshot folders in local time (or with a
+     * skewed clock), and such a name parses into a timestamp far ahead of the
+     * real clock. A folder whose name only says "the future" must still be
+     * deletable once the server says it is old.
      */
-    async cleanupOldSnapshots(protectedRoots, maxAgeMs = SEVEN_DAYS_MS, now = Date.now()) {
-      const protectedNames = /* @__PURE__ */ new Map();
-      for (let i = 0; i < protectedRoots.length; i++) {
-        let value = protectedRoots[i].trim();
+    async pruneSnapshots(keepNames, minAgeMs = SNAPSHOT_PRUNE_MIN_AGE_MS, now = Date.now()) {
+      const keep = /* @__PURE__ */ new Map();
+      for (let i = 0; i < keepNames.length; i++) {
+        let value = keepNames[i].trim();
         while (value.endsWith("/")) {
           value = value.substring(0, value.length - 1);
         }
@@ -11523,23 +11530,23 @@ var EasyReadCore = (() => {
         const slash = value.lastIndexOf("/");
         const name = slash >= 0 ? value.substring(slash + 1) : value;
         if (SNAPSHOT_NAME_PATTERN.test(name)) {
-          protectedNames.set(name, true);
+          keep.set(name, true);
         }
       }
-      let names = [];
+      let entries = [];
       try {
-        names = await this.snapshotNames();
+        entries = await this.snapshotFoldersWithDates();
       } catch (error) {
         return 0;
       }
       let deleted = 0;
-      for (let i = 0; i < names.length; i++) {
-        const name = names[i];
-        if (protectedNames.get(name) !== void 0) {
+      for (let i = 0; i < entries.length; i++) {
+        const name = entries[i].name;
+        if (keep.get(name) !== void 0) {
           continue;
         }
-        const timestamp = SyncRules.dateFromSnapshot(name);
-        if (timestamp <= 0 || now - timestamp < maxAgeMs) {
+        const stamp = entries[i].modifiedAtMs > 0 ? entries[i].modifiedAtMs : SyncRules.dateFromSnapshot(name);
+        if (stamp <= 0 || now - stamp < minAgeMs) {
           continue;
         }
         try {
@@ -11550,6 +11557,36 @@ var EasyReadCore = (() => {
         }
       }
       return deleted;
+    }
+    /** Lists the snapshot collections with the server's modification times. */
+    async snapshotFoldersWithDates() {
+      const result = await this.requestWithRetry(
+        this.rootUrl,
+        "PROPFIND",
+        "snapshots/",
+        "1",
+        "application/xml; charset=utf-8",
+        PROPFIND_LIST_BODY,
+        null,
+        "",
+        ""
+      );
+      if (result.status === 404) {
+        return [];
+      }
+      if (result.status !== 207 && result.status !== 200) {
+        throw new WebDavError("\u65E0\u6CD5\u8BFB\u53D6\u4E91\u7AEF\u5FEB\u7167\u76EE\u5F55\uFF08HTTP " + result.status + "\uFF09", result.status);
+      }
+      const entries = [];
+      const parsed = parsePropfindEntryInfos(utf8Decode(result.bytes));
+      for (let i = 0; i < parsed.length; i++) {
+        const entry = parsed[i];
+        if (!entry.isFolder || !SNAPSHOT_NAME_PATTERN.test(entry.name)) {
+          continue;
+        }
+        entries.push(entry);
+      }
+      return entries;
     }
     async createSnapshot(name, content) {
       const path = "snapshots/" + name + "/readerzen.json";
@@ -13116,7 +13153,6 @@ var EasyReadCore = (() => {
               root,
               baseSnapshotRoot,
               pushDate,
-              latest !== null ? latest.name : "",
               onProgress
             );
             result.uploadedSnapshot = published.snapshotName;
@@ -13124,7 +13160,6 @@ var EasyReadCore = (() => {
               result.manifestWarning = published.warning;
             }
             committedFiles = _ZenSyncEngine.filesArrayOf(published.root);
-            await this.runSnapshotGc(client, published);
           } catch (error) {
             if (this.cancelled || error instanceof WebDavError && error.message.indexOf("\u53D6\u6D88") >= 0) {
               throw new WebDavError("\u540C\u6B65\u5DF2\u53D6\u6D88", 0);
@@ -13141,6 +13176,7 @@ var EasyReadCore = (() => {
         this.throwIfCancelled();
         const orphanRemoved = await this.deleteOrphanBlobs(client, committedFiles, "sync");
         result.orphanBlobsRemoved = orphanRemoved;
+        await this.runSnapshotGc(client, result.uploadedSnapshot);
         this.host.markSyncDone();
         this.host.flushLibrary();
         return result;
@@ -13248,7 +13284,6 @@ var EasyReadCore = (() => {
           root,
           baseSnapshotRoot,
           uploadDate,
-          latest.name,
           null
         );
         const publishedFilesNode = published.root.get("files");
@@ -13262,7 +13297,7 @@ var EasyReadCore = (() => {
           }
         }
         await this.deleteOrphanBlobs(client, publishedFiles, "sync");
-        await this.runSnapshotGc(client, published);
+        await this.runSnapshotGc(client, published.snapshotName);
         this.host.markSyncDone();
         return published.snapshotName;
       } finally {
@@ -13289,7 +13324,7 @@ var EasyReadCore = (() => {
       }
       return SyncRules.matchByObjectID(objectID, files) >= 0;
     }
-    async publishRebased(client, localDesiredRoot, baseRoot, startDate, previousSnapshotName, onProgress) {
+    async publishRebased(client, localDesiredRoot, baseRoot, startDate, onProgress) {
       const baseFilesNode = baseRoot.get("files");
       const baseFiles = baseFilesNode !== null && baseFilesNode.kind === 1 /* ARRAY */ ? baseFilesNode.arrayValue : [];
       const desiredFilesNode = localDesiredRoot.get("files");
@@ -13316,7 +13351,6 @@ var EasyReadCore = (() => {
           deviceId,
           startDate,
           rootResource.node,
-          previousSnapshotName,
           canonical
         );
         let ifMatch = "";
@@ -13346,7 +13380,6 @@ var EasyReadCore = (() => {
                 deviceId,
                 SyncRules.num(candidate.root, "createdAt", startDate) + 1,
                 freshResource.node,
-                previousSnapshotName,
                 canonical
               );
               ifMatch = freshResource.etag;
@@ -13364,7 +13397,6 @@ var EasyReadCore = (() => {
               deviceId,
               SyncRules.num(candidate.root, "createdAt", startDate) + 1,
               freshResource.node,
-              previousSnapshotName,
               canonical
             );
             useCondition = false;
@@ -13421,7 +13453,7 @@ var EasyReadCore = (() => {
       }
       this.throwIfCancelled();
     }
-    async writeMergedSnapshotCandidate(client, baseFiles, localDesiredFiles, baseTombstones, localTombstones, localDesiredRoot, deviceId, preferredDate, remoteManifest, previousSnapshotName, canonical) {
+    async writeMergedSnapshotCandidate(client, baseFiles, localDesiredFiles, baseTombstones, localTombstones, localDesiredRoot, deviceId, preferredDate, remoteManifest, canonical) {
       let latestRemoteRoot = null;
       let latestRemoteName = "";
       if (remoteManifest !== null) {
@@ -13510,7 +13542,6 @@ var EasyReadCore = (() => {
         mergedRoot,
         snapshotName,
         createdAt,
-        previousSnapshotName,
         digest.sha256,
         digest.size
       );
@@ -13531,26 +13562,54 @@ var EasyReadCore = (() => {
       const files = root.get("files");
       return files !== null && files.kind === 1 /* ARRAY */ ? files.arrayValue : [];
     }
-    async runSnapshotGc(client, published) {
+    /**
+     * Keeps a single snapshot collection on the server: the one the root
+     * manifest points at. The snapshot this device just committed is protected,
+     * and so is whatever the root manifest points at when it is read again here
+     * (another device may have committed after us). Collections younger than the
+     * in-flight window are left alone: another device may be publishing one of
+     * them right now and must not lose it before its own commit.
+     */
+    async runSnapshotGc(client, publishedName) {
       try {
-        const protectedRoots = [];
-        protectedRoots.push("snapshots/" + published.snapshotName);
-        const currentRoot = SyncRules.str(published.manifest, "snapshotRoot", "");
-        if (currentRoot.length > 0) {
-          protectedRoots.push(currentRoot);
+        const keep = [];
+        if (publishedName.length > 0) {
+          keep.push(publishedName);
         }
-        const history = published.manifest.get("snapshots");
-        if (history !== null && history.kind === 1 /* ARRAY */) {
-          for (let i = 0; i < history.arrayValue.length; i++) {
-            const snapshotRoot = SyncRules.str(history.arrayValue[i], "snapshotRoot", "");
-            if (snapshotRoot.length > 0) {
-              protectedRoots.push(snapshotRoot);
-            }
-          }
+        const resource = await client.rootManifestResource();
+        if (resource.node === null) {
+          return;
         }
-        await client.cleanupOldSnapshots(protectedRoots);
+        const pointer = _ZenSyncEngine.snapshotNameOfManifest(resource.node);
+        if (pointer.length > 0) {
+          keep.push(pointer);
+        }
+        await client.pruneSnapshots(keep);
       } catch (error) {
       }
+    }
+    /** The snapshot collection a root manifest points at, or '' when it names none. */
+    static snapshotNameOfManifest(manifest) {
+      const root = SyncRules.str(manifest, "snapshotRoot", "").trim();
+      if (root.length > 0) {
+        const slash = root.lastIndexOf("/");
+        const name = slash >= 0 ? root.substring(slash + 1) : root;
+        if (SyncRules.isValidSnapshotName(name)) {
+          return name;
+        }
+      }
+      const dataPath = SyncRules.str(manifest, "dataPath", "").trim();
+      const marker = "snapshots/";
+      const start = dataPath.indexOf(marker);
+      if (start >= 0) {
+        const rest = dataPath.substring(start + marker.length);
+        const slash = rest.indexOf("/");
+        const name = slash >= 0 ? rest.substring(0, slash) : rest;
+        if (SyncRules.isValidSnapshotName(name)) {
+          return name;
+        }
+      }
+      return "";
     }
     /**
      * Deletes cloud files that only deleted (`isRemove != 0`) entries still
@@ -13682,7 +13741,7 @@ var EasyReadCore = (() => {
         }
       }
     }
-    static buildManifestNode(previous, root, snapshotName, createdAt, previousSnapshotName, dataSha, dataSize) {
+    static buildManifestNode(previous, root, snapshotName, createdAt, dataSha, dataSize) {
       const previousBooks = /* @__PURE__ */ new Map();
       if (previous !== null) {
         const oldBooks = previous.get("books");
@@ -13751,47 +13810,8 @@ var EasyReadCore = (() => {
         }
       }
       const snapshotRoot = "snapshots/" + snapshotName;
-      const historyItems = [];
-      if (previous !== null) {
-        const oldHistory = previous.get("snapshots");
-        if (oldHistory !== null && oldHistory.kind === 1 /* ARRAY */) {
-          for (let i = 0; i < oldHistory.arrayValue.length; i++) {
-            historyItems.push(oldHistory.arrayValue[i].copy());
-          }
-        }
-      }
-      if (previousSnapshotName.length > 0 && previousSnapshotName !== snapshotName) {
-        let exists = false;
-        for (let i = 0; i < historyItems.length; i++) {
-          if (SyncRules.str(historyItems[i], "snapshotRoot", "") === "snapshots/" + previousSnapshotName) {
-            exists = true;
-            break;
-          }
-        }
-        if (!exists) {
-          const previousTime = SyncRules.dateFromSnapshot(previousSnapshotName);
-          historyItems.push(SyncRules.historyEntry(
-            previousSnapshotName,
-            previousTime > 0 ? previousTime : createdAt - 1
-          ));
-        }
-      }
-      historyItems.push(SyncRules.historyEntry(snapshotName, createdAt));
-      historyItems.sort((a, b) => SyncRules.int(a, "createdAt", 0) - SyncRules.int(b, "createdAt", 0));
-      const byRoot = /* @__PURE__ */ new Map();
-      for (let i = 0; i < historyItems.length; i++) {
-        byRoot.set(SyncRules.str(historyItems[i], "snapshotRoot", ""), historyItems[i]);
-      }
-      const deduped = [];
-      byRoot.forEach((value) => {
-        deduped.push(value);
-      });
-      deduped.sort((a, b) => SyncRules.int(a, "createdAt", 0) - SyncRules.int(b, "createdAt", 0));
       const history = JsonNode.array();
-      const start = Math.max(0, deduped.length - 20);
-      for (let i = start; i < deduped.length; i++) {
-        history.arrayValue.push(deduped[i]);
-      }
+      history.arrayValue.push(SyncRules.historyEntry(snapshotName, createdAt));
       const manifest = previous !== null ? previous.copy() : JsonNode.object();
       manifest.set("app", JsonNode.string(SyncRules.str(manifest, "app", "readerZen")));
       manifest.set("books", books);

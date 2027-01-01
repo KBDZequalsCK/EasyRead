@@ -85,33 +85,36 @@ enum ZenSnapshotRules {
         return middle
     }
 
-    /// Historical snapshot directories safe to delete:
+    /// Snapshot directories safe to delete:
     /// - valid snapshot folder names only (never `objects/`, never `..` or paths);
-    /// - not in `protected` (accepts both `<name>` and `snapshots/<name>` forms);
-    /// - timestamp parses and is at least `maxAge` old relative to `now`.
+    /// - not the snapshot the root manifest points at (`keep`, which accepts both
+    ///   `<name>` and `snapshots/<name>` forms);
+    /// - timestamp parses and is at least `minAge` old relative to `now`. The
+    ///   age floor is the in-flight window: another device writes its snapshot
+    ///   body first and commits the root manifest afterwards.
     static func snapshotFoldersToPrune(
         listed: [String],
-        protected: Set<String>,
+        keep: Set<String>,
         now: Date,
-        maxAge: TimeInterval
+        minAge: TimeInterval
     ) -> [String] {
-        var protectedNames = Set<String>()
-        for item in protected {
+        var keepNames = Set<String>()
+        for item in keep {
             let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.hasPrefix("snapshots/") {
-                protectedNames.insert(String(trimmed.dropFirst("snapshots/".count)))
+                keepNames.insert(String(trimmed.dropFirst("snapshots/".count)))
             } else {
-                protectedNames.insert(trimmed)
+                keepNames.insert(trimmed)
             }
         }
         var result: [String] = []
         var seen = Set<String>()
         for name in listed {
             guard isValidSnapshotName(name),
-                  !protectedNames.contains(name),
+                  !keepNames.contains(name),
                   seen.insert(name).inserted,
                   let date = date(fromSnapshotName: name),
-                  now.timeIntervalSince(date) >= maxAge else {
+                  now.timeIntervalSince(date) >= minAge else {
                 continue
             }
             result.append(name)
@@ -119,16 +122,8 @@ enum ZenSnapshotRules {
         return result.sorted()
     }
 
-    static func manifestDateText(from date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone.current
-        formatter.dateFormat = "yyyy.MM.dd HH:mm:ss"
-        return formatter.string(from: date)
-    }
-
-    /// Builds a `manifest.json` dictionary (PROTOCOL.md §3.2) with at most 20
-    /// deduplicated history entries, preserving `previousManifest` metadata.
+    /// Builds a `manifest.json` dictionary (PROTOCOL.md §3.2). The server keeps
+    /// one snapshot collection, so the manifest references exactly one.
     static func makeManifest(
         files: [[String: Any]],
         previousManifest: [String: Any]?,
@@ -136,8 +131,7 @@ enum ZenSnapshotRules {
         createdAtMs: Int64,
         createdAtText: String,
         sha256: String,
-        dataSize: Int,
-        previousSnapshotName: String? = nil
+        dataSize: Int
     ) -> [String: Any] {
         let snapshotRoot = "snapshots/\(snapshotName)"
         var previousBooks: [String: [String: Any]] = [:]
@@ -181,43 +175,14 @@ enum ZenSnapshotRules {
             ])
         }
 
-        var history = (previousManifest?["snapshots"] as? [[String: Any]] ?? []).filter {
-            (($0["snapshotRoot"] as? String) ?? "") != snapshotRoot
-        }
-        if let previousSnapshotName,
-           !previousSnapshotName.isEmpty,
-           previousSnapshotName != snapshotName,
-           !history.contains(where: {
-               (($0["snapshotRoot"] as? String) ?? "") == "snapshots/\(previousSnapshotName)"
-           }) {
-            let previousDate = date(fromSnapshotName: previousSnapshotName)
-            let previousMs: Int64 = previousDate.map {
-                Int64(($0.timeIntervalSince1970 * 1000).rounded())
-            } ?? (createdAtMs - 1)
-            let dateObj = previousDate ?? Date(timeIntervalSince1970: Double(previousMs) / 1000)
-            history.append([
-                "createdAt": previousMs,
-                "createdAtText": manifestDateText(from: dateObj),
-                "manifestPath": "snapshots/\(previousSnapshotName)/manifest.json",
-                "snapshotRoot": "snapshots/\(previousSnapshotName)"
-            ])
-        }
-        history.append([
+        // Only one snapshot collection survives on the server, so the manifest
+        // references exactly one: the collection it points at.
+        let history: [[String: Any]] = [[
             "createdAt": createdAtMs,
             "createdAtText": createdAtText,
             "manifestPath": "\(snapshotRoot)/manifest.json",
             "snapshotRoot": snapshotRoot
-        ])
-        history.sort {
-            (intValue($0["createdAt"]) ?? 0) < (intValue($1["createdAt"]) ?? 0)
-        }
-        var dedupedHistory: [[String: Any]] = []
-        for entry in history {
-            let root = (entry["snapshotRoot"] as? String) ?? ""
-            dedupedHistory.removeAll { (($0["snapshotRoot"] as? String) ?? "") == root }
-            dedupedHistory.append(entry)
-        }
-        history = Array(dedupedHistory.suffix(20))
+        ]]
 
         var manifest = previousManifest ?? [:]
         manifest["app"] = (manifest["app"] as? String) ?? "readerZen"

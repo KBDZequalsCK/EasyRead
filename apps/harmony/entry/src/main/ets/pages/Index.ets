@@ -4685,7 +4685,7 @@ struct Index {
           .borderRadius(16)
           .border({ width: 1, color: Theme.line(this.themeName) })
 
-          Text('每次同步只新建一份快照，不覆盖旧快照；加密 PDF 与带 DRM 的 Kindle 书无法同步。')
+          Text('每次同步只新建一份快照，不覆盖旧快照；新快照提交后云端只保留当前这一份，旧快照目录会被自动删除。加密 PDF 与带 DRM 的 Kindle 书无法同步。')
             .fontSize(10)
             .fontColor(Theme.muted(this.themeName))
             .lineHeight(15)

@@ -74,7 +74,13 @@ export interface WebDavTransport {
 const PROPFIND_BODY = '<?xml version="1.0" encoding="utf-8"?>' +
   '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>';
 const SNAPSHOT_NAME_PATTERN = /^\d{8}-\d{6}-\d{3}(?:-[0-9a-fA-F]+)?$/;
-const SEVEN_DAYS_MS = 7 * 24 * 3600 * 1000;
+/**
+ * How long a snapshot collection stays untouched after it was created. Another
+ * device may be publishing it right now: its body is uploaded first and the
+ * root manifest is committed afterwards, so a collection younger than this
+ * window can still be the one a concurrent publish is about to point at.
+ */
+const SNAPSHOT_PRUNE_MIN_AGE_MS = 2 * 60 * 1000;
 const PROPFIND_LIST_BODY =
   '<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getlastmodified/></D:prop></D:propfind>';
 
@@ -637,15 +643,22 @@ export class WebDavClient {
   }
 
   /**
-   * Best-effort GC of old, unreferenced snapshot folders. Never touches
-   * objects/ or protectedRoots, and skips snapshots younger than maxAgeMs or
-   * whose name carries no parseable timestamp.
+   * Best-effort GC of superseded snapshot collections: every valid snapshot
+   * folder except the ones named in `keepNames` is deleted. Never touches
+   * objects/, and skips folders younger than `minAgeMs` (another device may be
+   * publishing them right now) or whose age cannot be established.
+   *
+   * The age comes from the server's `getlastmodified`, not from the folder
+   * name: other clients may name snapshot folders in local time (or with a
+   * skewed clock), and such a name parses into a timestamp far ahead of the
+   * real clock. A folder whose name only says "the future" must still be
+   * deletable once the server says it is old.
    */
-  async cleanupOldSnapshots(protectedRoots: string[], maxAgeMs: number = SEVEN_DAYS_MS,
+  async pruneSnapshots(keepNames: string[], minAgeMs: number = SNAPSHOT_PRUNE_MIN_AGE_MS,
     now: number = Date.now()): Promise<number> {
-    const protectedNames: Map<string, boolean> = new Map<string, boolean>();
-    for (let i = 0; i < protectedRoots.length; i++) {
-      let value = protectedRoots[i].trim();
+    const keep: Map<string, boolean> = new Map<string, boolean>();
+    for (let i = 0; i < keepNames.length; i++) {
+      let value = keepNames[i].trim();
       while (value.endsWith('/')) {
         value = value.substring(0, value.length - 1);
       }
@@ -655,23 +668,24 @@ export class WebDavClient {
       const slash = value.lastIndexOf('/');
       const name = slash >= 0 ? value.substring(slash + 1) : value;
       if (SNAPSHOT_NAME_PATTERN.test(name)) {
-        protectedNames.set(name, true);
+        keep.set(name, true);
       }
     }
-    let names: string[] = [];
+    let entries: PropfindEntryInfo[] = [];
     try {
-      names = await this.snapshotNames();
+      entries = await this.snapshotFoldersWithDates();
     } catch (error) {
       return 0;
     }
     let deleted = 0;
-    for (let i = 0; i < names.length; i++) {
-      const name = names[i];
-      if (protectedNames.get(name) !== undefined) {
+    for (let i = 0; i < entries.length; i++) {
+      const name = entries[i].name;
+      if (keep.get(name) !== undefined) {
         continue;
       }
-      const timestamp = SyncRules.dateFromSnapshot(name);
-      if (timestamp <= 0 || now - timestamp < maxAgeMs) {
+      const stamp = entries[i].modifiedAtMs > 0 ?
+        entries[i].modifiedAtMs : SyncRules.dateFromSnapshot(name);
+      if (stamp <= 0 || now - stamp < minAgeMs) {
         continue;
       }
       try {
@@ -683,6 +697,28 @@ export class WebDavClient {
       }
     }
     return deleted;
+  }
+
+  /** Lists the snapshot collections with the server's modification times. */
+  async snapshotFoldersWithDates(): Promise<PropfindEntryInfo[]> {
+    const result = await this.requestWithRetry(this.rootUrl, 'PROPFIND', 'snapshots/', '1',
+      'application/xml; charset=utf-8', PROPFIND_LIST_BODY, null, '', '');
+    if (result.status === 404) {
+      return [];
+    }
+    if (result.status !== 207 && result.status !== 200) {
+      throw new WebDavError('无法读取云端快照目录（HTTP ' + result.status + '）', result.status);
+    }
+    const entries: PropfindEntryInfo[] = [];
+    const parsed = parsePropfindEntryInfos(utf8Decode(result.bytes));
+    for (let i = 0; i < parsed.length; i++) {
+      const entry = parsed[i];
+      if (!entry.isFolder || !SNAPSHOT_NAME_PATTERN.test(entry.name)) {
+        continue;
+      }
+      entries.push(entry);
+    }
+    return entries;
   }
 
   async createSnapshot(name: string, content: string | Uint8Array): Promise<boolean> {

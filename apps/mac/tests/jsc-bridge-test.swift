@@ -603,7 +603,7 @@ struct JSCBridgeTest {
             check("云端 objects/books 有 2 个文件", objects.count == 2, "\(objects.count)")
             let snapshotsDirectory = davRootURL.appendingPathComponent("ZenReader/v1/snapshots")
             let snapshots = (try? FileManager.default.contentsOfDirectory(atPath: snapshotsDirectory.path)) ?? []
-            check("云端有 2 个快照目录", snapshots.count == 2, "\(snapshots.count)")
+            check("云端只保留当前这 1 个快照目录", snapshots.count == 1, "\(snapshots.count)")
 
             // The cloud must still be readable through the same HTTP channel.
             let remoteName = cloudRemoteName

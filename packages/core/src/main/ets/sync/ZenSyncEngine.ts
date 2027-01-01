@@ -494,13 +494,12 @@ export class ZenSyncEngine {
         }
         try {
           const published = await this.publishRebased(client, root, baseSnapshotRoot, pushDate,
-            latest !== null ? latest.name : '', onProgress);
+            onProgress);
           result.uploadedSnapshot = published.snapshotName;
           if (published.warning.length > 0) {
             result.manifestWarning = published.warning;
           }
           committedFiles = ZenSyncEngine.filesArrayOf(published.root);
-          await this.runSnapshotGc(client, published);
         } catch (error) {
           if (this.cancelled || (error instanceof WebDavError && error.message.indexOf('取消') >= 0)) {
             throw new WebDavError('同步已取消', 0);
@@ -525,6 +524,10 @@ export class ZenSyncEngine {
       // objects/books/ on every round.
       const orphanRemoved = await this.deleteOrphanBlobs(client, committedFiles, 'sync');
       result.orphanBlobsRemoved = orphanRemoved;
+      // The server keeps one snapshot collection: the one the root manifest
+      // points at. Runs after the publish (or after the round found nothing to
+      // publish) so a backlog of older snapshots is gone either way.
+      await this.runSnapshotGc(client, result.uploadedSnapshot);
       this.host.markSyncDone();
       this.host.flushLibrary();
       return result;
@@ -636,7 +639,7 @@ export class ZenSyncEngine {
       const uploadDate = Math.max(now, latestDate + 2);
       // Tombstone must be committed to root manifest.json BEFORE any blob DELETE.
       const published = await this.publishRebased(client, root, baseSnapshotRoot, uploadDate,
-        latest.name, null);
+        null);
 
       const publishedFilesNode = published.root.get('files');
       const publishedFiles = publishedFilesNode !== null && publishedFilesNode.kind === JsonKind.ARRAY ?
@@ -652,7 +655,7 @@ export class ZenSyncEngine {
         }
       }
       await this.deleteOrphanBlobs(client, publishedFiles, 'sync');
-      await this.runSnapshotGc(client, published);
+      await this.runSnapshotGc(client, published.snapshotName);
       this.host.markSyncDone();
       return published.snapshotName;
     } finally {
@@ -682,7 +685,7 @@ export class ZenSyncEngine {
   }
 
   private async publishRebased(client: WebDavClient, localDesiredRoot: JsonNode,
-    baseRoot: JsonNode, startDate: number, previousSnapshotName: string,
+    baseRoot: JsonNode, startDate: number,
     onProgress: SyncProgressFn | null): Promise<PublishedSnapshot> {
     const baseFilesNode = baseRoot.get('files');
     const baseFiles: JsonNode[] = baseFilesNode !== null && baseFilesNode.kind === JsonKind.ARRAY ?
@@ -711,7 +714,7 @@ export class ZenSyncEngine {
       }
       let candidate = await this.writeMergedSnapshotCandidate(client, baseFiles,
         localDesiredFiles, baseTombstones, localTombstones, localDesiredRoot, deviceId,
-        startDate, rootResource.node, previousSnapshotName, canonical);
+        startDate, rootResource.node, canonical);
 
       let ifMatch = '';
       let ifNoneMatch = '';
@@ -735,7 +738,7 @@ export class ZenSyncEngine {
             candidate = await this.writeMergedSnapshotCandidate(client, baseFiles,
               localDesiredFiles, baseTombstones, localTombstones, localDesiredRoot, deviceId,
               SyncRules.num(candidate.root, 'createdAt', startDate) + 1, freshResource.node,
-              previousSnapshotName, canonical);
+              canonical);
             ifMatch = freshResource.etag;
           }
         } else if (freshResource.status === 404 || freshResource.node === null) {
@@ -745,7 +748,7 @@ export class ZenSyncEngine {
           candidate = await this.writeMergedSnapshotCandidate(client, baseFiles,
             localDesiredFiles, baseTombstones, localTombstones, localDesiredRoot, deviceId,
             SyncRules.num(candidate.root, 'createdAt', startDate) + 1, freshResource.node,
-            previousSnapshotName, canonical);
+            canonical);
           useCondition = false;
           warning = '云端服务未提供 ETag，发布前已合并最新云端快照（未启用条件保护）';
         }
@@ -797,7 +800,7 @@ export class ZenSyncEngine {
   private async writeMergedSnapshotCandidate(client: WebDavClient, baseFiles: JsonNode[],
     localDesiredFiles: JsonNode[], baseTombstones: JsonNode[], localTombstones: JsonNode[],
     localDesiredRoot: JsonNode, deviceId: string, preferredDate: number,
-    remoteManifest: JsonNode | null, previousSnapshotName: string,
+    remoteManifest: JsonNode | null,
     canonical: CanonicalSignatureCache): Promise<PublishCandidate> {
     let latestRemoteRoot: JsonNode | null = null;
     let latestRemoteName = '';
@@ -892,7 +895,7 @@ export class ZenSyncEngine {
     const createdAt = SyncRules.num(mergedRoot, 'createdAt', attemptDate);
     const digest = WebDavClient.computeSnapshotDigest(mergedRoot);
     const manifest = ZenSyncEngine.buildManifestNode(remoteManifest, mergedRoot, snapshotName,
-      createdAt, previousSnapshotName, digest.sha256, digest.size);
+      createdAt, digest.sha256, digest.size);
     const manifestText = JsonCodec.stringify(manifest, true, true, true);
     await client.putText('snapshots/' + snapshotName + '/manifest.json', manifestText,
       'application/json; charset=utf-8');
@@ -910,27 +913,58 @@ export class ZenSyncEngine {
     return files !== null && files.kind === JsonKind.ARRAY ? files.arrayValue : [];
   }
 
-  private async runSnapshotGc(client: WebDavClient, published: PublishedSnapshot): Promise<void> {
+  /**
+   * Keeps a single snapshot collection on the server: the one the root
+   * manifest points at. The snapshot this device just committed is protected,
+   * and so is whatever the root manifest points at when it is read again here
+   * (another device may have committed after us). Collections younger than the
+   * in-flight window are left alone: another device may be publishing one of
+   * them right now and must not lose it before its own commit.
+   */
+  private async runSnapshotGc(client: WebDavClient, publishedName: string): Promise<void> {
     try {
-      const protectedRoots: string[] = [];
-      protectedRoots.push('snapshots/' + published.snapshotName);
-      const currentRoot = SyncRules.str(published.manifest, 'snapshotRoot', '');
-      if (currentRoot.length > 0) {
-        protectedRoots.push(currentRoot);
+      const keep: string[] = [];
+      if (publishedName.length > 0) {
+        keep.push(publishedName);
       }
-      const history = published.manifest.get('snapshots');
-      if (history !== null && history.kind === JsonKind.ARRAY) {
-        for (let i = 0; i < history.arrayValue.length; i++) {
-          const snapshotRoot = SyncRules.str(history.arrayValue[i], 'snapshotRoot', '');
-          if (snapshotRoot.length > 0) {
-            protectedRoots.push(snapshotRoot);
-          }
-        }
+      const resource = await client.rootManifestResource();
+      if (resource.node === null) {
+        // The pointer is unknown: deleting anything could remove the snapshot
+        // the server is about to serve.
+        return;
       }
-      await client.cleanupOldSnapshots(protectedRoots);
+      const pointer = ZenSyncEngine.snapshotNameOfManifest(resource.node);
+      if (pointer.length > 0) {
+        keep.push(pointer);
+      }
+      await client.pruneSnapshots(keep);
     } catch (error) {
       // GC is best-effort and must never fail an already committed sync.
     }
+  }
+
+  /** The snapshot collection a root manifest points at, or '' when it names none. */
+  private static snapshotNameOfManifest(manifest: JsonNode): string {
+    const root = SyncRules.str(manifest, 'snapshotRoot', '').trim();
+    if (root.length > 0) {
+      const slash = root.lastIndexOf('/');
+      const name = slash >= 0 ? root.substring(slash + 1) : root;
+      if (SyncRules.isValidSnapshotName(name)) {
+        return name;
+      }
+    }
+    const dataPath = SyncRules.str(manifest, 'dataPath', '').trim();
+    const marker = 'snapshots/';
+    const start = dataPath.indexOf(marker);
+    if (start >= 0) {
+      const rest = dataPath.substring(start + marker.length);
+      const slash = rest.indexOf('/');
+      const name = slash >= 0 ? rest.substring(0, slash) : rest;
+      if (SyncRules.isValidSnapshotName(name)) {
+        return name;
+      }
+    }
+    return '';
   }
 
   /**
@@ -1069,7 +1103,7 @@ export class ZenSyncEngine {
   }
 
   private static buildManifestNode(previous: JsonNode | null, root: JsonNode,
-    snapshotName: string, createdAt: number, previousSnapshotName: string,
+    snapshotName: string, createdAt: number,
     dataSha: string, dataSize: number): JsonNode {
     const previousBooks: Map<string, JsonNode> = new Map<string, JsonNode>();
     if (previous !== null) {
@@ -1141,48 +1175,11 @@ export class ZenSyncEngine {
     }
 
     const snapshotRoot = 'snapshots/' + snapshotName;
-    const historyItems: JsonNode[] = [];
-    if (previous !== null) {
-      const oldHistory = previous.get('snapshots');
-      if (oldHistory !== null && oldHistory.kind === JsonKind.ARRAY) {
-        for (let i = 0; i < oldHistory.arrayValue.length; i++) {
-          historyItems.push(oldHistory.arrayValue[i].copy());
-        }
-      }
-    }
-    if (previousSnapshotName.length > 0 && previousSnapshotName !== snapshotName) {
-      let exists = false;
-      for (let i = 0; i < historyItems.length; i++) {
-        if (SyncRules.str(historyItems[i], 'snapshotRoot', '') === 'snapshots/' + previousSnapshotName) {
-          exists = true;
-          break;
-        }
-      }
-      if (!exists) {
-        const previousTime = SyncRules.dateFromSnapshot(previousSnapshotName);
-        historyItems.push(SyncRules.historyEntry(
-          previousSnapshotName, previousTime > 0 ? previousTime : createdAt - 1
-        ));
-      }
-    }
-    historyItems.push(SyncRules.historyEntry(snapshotName, createdAt));
-    historyItems.sort((a: JsonNode, b: JsonNode): number =>
-      SyncRules.int(a, 'createdAt', 0) - SyncRules.int(b, 'createdAt', 0));
-    const byRoot: Map<string, JsonNode> = new Map<string, JsonNode>();
-    for (let i = 0; i < historyItems.length; i++) {
-      byRoot.set(SyncRules.str(historyItems[i], 'snapshotRoot', ''), historyItems[i]);
-    }
-    const deduped: JsonNode[] = [];
-    byRoot.forEach((value: JsonNode): void => {
-      deduped.push(value);
-    });
-    deduped.sort((a: JsonNode, b: JsonNode): number =>
-      SyncRules.int(a, 'createdAt', 0) - SyncRules.int(b, 'createdAt', 0));
+    // Only one snapshot collection survives on the server, so the manifest
+    // references exactly one: the collection it points at. A reference to a
+    // collection that has already been pruned would only point at nothing.
     const history = JsonNode.array();
-    const start = Math.max(0, deduped.length - 20);
-    for (let i = start; i < deduped.length; i++) {
-      history.arrayValue.push(deduped[i]);
-    }
+    history.arrayValue.push(SyncRules.historyEntry(snapshotName, createdAt));
 
     const manifest = previous !== null ? previous.copy() : JsonNode.object();
     manifest.set('app', JsonNode.string(SyncRules.str(manifest, 'app', 'readerZen')));

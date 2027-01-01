@@ -441,8 +441,10 @@ test('412 triggers rebase with concurrent remote books, tombstones and non-file 
 
   const snapRoots = rootManifest.get('snapshots').arrayValue.map((s) => s.get('snapshotRoot').asString());
   assert.ok(snapRoots.includes('snapshots/' + result.uploadedSnapshot));
-  assert.ok(snapRoots.includes('snapshots/' + nameS0), 'previous snapshot retained in history');
-  assert.ok(snapRoots.length <= 20);
+  assert.deepEqual(snapRoots, ['snapshots/' + result.uploadedSnapshot],
+    'the manifest references only the snapshot the server keeps');
+  assert.equal(t.objects.has(`snapshots/${nameS0}/readerzen.json`), false,
+    'the superseded snapshot collection is gone from the server');
 
   // Snapshot-internal manifest matches root manifest.
   const innerManifest = JsonCodec.parse(utf8Decode(t.objects.get(`snapshots/${result.uploadedSnapshot}/manifest.json`)));
@@ -584,22 +586,24 @@ function utcStampName(msOffsetFromNow, suffix) {
   return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${pad(d.getUTCMilliseconds(), 3)}-${suffix}`;
 }
 
-test('engine GC after manifest commit deletes only old unreferenced snapshot folders and survives GC errors', async () => {
+test('engine GC after manifest commit keeps one snapshot collection and survives GC errors', async () => {
   const host = new FakeHost();
   const t = host.transport();
   const oldUnref = utcStampName(-10 * 86400000, 'aaaaaa');
-  const oldProtected = utcStampName(-9 * 86400000, 'bbbbbb');
+  const oldReferenced = utcStampName(-9 * 86400000, 'bbbbbb');
   const recentUnref = utcStampName(-1 * 86400000, 'cccccc');
+  const justWritten = utcStampName(-30000, 'dddddd');
 
   const history = [
-    { createdAt: Date.now() - 9 * 86400000, createdAtText: '', snapshotRoot: 'snapshots/' + oldProtected, manifestPath: 'snapshots/' + oldProtected + '/manifest.json' },
+    { createdAt: Date.now() - 9 * 86400000, createdAtText: '', snapshotRoot: 'snapshots/' + oldReferenced, manifestPath: 'snapshots/' + oldReferenced + '/manifest.json' },
   ];
-  putSeedSnapshot(t, oldProtected, { files: [makeRemoteEntry('obj-X', '书X', 'epub', 10)] }, false, history);
-  // Seed root manifest pointing to oldProtected (so it is also the "previous snapshot") with its history.
-  const protectedManifest = JSON.parse(utf8Decode(t.objects.get(`snapshots/${oldProtected}/manifest.json`)));
+  putSeedSnapshot(t, oldReferenced, { files: [makeRemoteEntry('obj-X', '书X', 'epub', 10)] }, false, history);
+  // Seed root manifest pointing to oldReferenced (so it is also the "previous snapshot") with its history.
+  const protectedManifest = JSON.parse(utf8Decode(t.objects.get(`snapshots/${oldReferenced}/manifest.json`)));
   t.objects.set('manifest.json', utf8Encode(JSON.stringify(protectedManifest)));
   putSeedSnapshot(t, oldUnref, { files: [] }, false);
   putSeedSnapshot(t, recentUnref, { files: [] }, false);
+  putSeedSnapshot(t, justWritten, { files: [] }, false);
 
   host.putLocal('/objects/never-touch.epub', 'not-a-real-blob');
   t.objects.set('objects/books/keep-me.epub', utf8Encode('blob data'));
@@ -612,14 +616,18 @@ test('engine GC after manifest commit deletes only old unreferenced snapshot fol
   assert.equal(result.uploadedSnapshot.length > 0, true);
 
   assert.equal(t.objects.has(`snapshots/${oldUnref}/readerzen.json`), false, 'old unreferenced snapshot removed by post-commit GC');
-  assert.equal(t.objects.has(`snapshots/${oldProtected}/readerzen.json`), true, 'old snapshot referenced in manifest.snapshots kept');
-  assert.equal(t.objects.has(`snapshots/${recentUnref}/readerzen.json`), true, 'snapshot younger than 7 days kept');
+  assert.equal(t.objects.has(`snapshots/${oldReferenced}/readerzen.json`), false,
+    'the snapshot the manifest used to point at is removed too');
+  assert.equal(t.objects.has(`snapshots/${recentUnref}/readerzen.json`), false,
+    'every superseded snapshot is removed, no matter how recent');
+  assert.equal(t.objects.has(`snapshots/${justWritten}/readerzen.json`), true,
+    'a snapshot younger than the in-flight window is left alone');
   assert.equal(t.objects.has(`snapshots/${result.uploadedSnapshot}/readerzen.json`), true, 'newly committed snapshot kept');
   assert.equal(t.objects.has('objects/books/keep-me.epub'), true, 'objects/ blobs untouched by GC');
 
   // Next sync with all snapshot DELETEs failing still succeeds and updates root manifest.
   t.failSnapshotDeletes = true;
-  const oldUnref2 = utcStampName(-11 * 86400000, 'dddddd');
+  const oldUnref2 = utcStampName(-11 * 86400000, 'eeeeee');
   putSeedSnapshot(t, oldUnref2, { files: [] }, false);
   t.failSnapshotDeletes = true;
   // failSnapshotDeletes only affects DELETE; ensure our seed above is still on disk.

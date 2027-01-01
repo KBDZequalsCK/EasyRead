@@ -728,7 +728,7 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         alert.messageText = L("上传本机书籍与进度到 WebDAV？",
                               "Upload local books and positions to WebDAV?")
         alert.informativeText = summary.joined(separator: "\n") + "\n\n" + L(
-            "会写入一个新快照；不会删除云端书籍或旧快照。只会上传这台 Mac 真正读过的书，其他书的云端进度保持原样。",
+            "会写入一个新快照；不会删除云端书籍。旧快照目录会在新快照提交后被回收，云端只保留当前这一份。只会上传这台 Mac 真正读过的书，其他书的云端进度保持原样。",
             "A new snapshot is written; cloud books and older snapshots are never deleted. Only books read on this Mac are pushed; other cloud positions stay unchanged."
         )
         alert.alertStyle = .informational
@@ -1198,7 +1198,7 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
             )
         case .webdav:
             detail = L(
-                "会移除 WebDAV 书库中的 \(count) 条书架记录，并删除本机下载缓存。不会删除云端上的原书、旧快照或其他设备的数据；之后点“同步”可以重新下载。",
+                "会移除 WebDAV 书库中的 \(count) 条书架记录，并删除本机下载缓存。不会删除云端上的原书或其他设备的数据；之后点“同步”可以重新下载。",
                 "This removes \(count) shelf records from the WebDAV library and deletes this Mac's downloaded copies. Cloud books, older snapshots, and other devices' data are kept; press Sync to download them again."
             )
         }
@@ -1401,10 +1401,10 @@ final class MainViewController: NSViewController, NSMenuItemValidation {
         alert.informativeText = L(
             "会向 WebDAV 写入一次新的删除快照；使用同一同步目录的其他设备下次同步后，书架里也不再显示这本书。\n\n"
                 + cacheNote
-                + "\n云端上的书籍文件也会一并删除，旧快照仍会保留，但已无法再从历史快照取回这本书的内容。",
+                + "\n云端上的书籍文件也会一并删除；云端只保留当前快照，旧快照会被回收，已无法再从历史快照取回这本书的内容。",
             "A new deletion snapshot is written to WebDAV; after the next sync the book also disappears from shelves on other devices using the same sync folder.\n\n"
                 + cacheNote
-                + "\nThe book file is deleted from WebDAV as well. Older snapshots stay, but they can no longer restore this book's content."
+                + "\nThe book file is deleted from WebDAV as well. Only the current snapshot is kept; older ones are pruned and can no longer restore this book's content."
         )
         alert.alertStyle = .warning
         alert.addButton(withTitle: L("从 WebDAV 删除", "Delete from WebDAV"))

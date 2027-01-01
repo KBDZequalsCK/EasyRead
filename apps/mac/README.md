@@ -193,7 +193,7 @@ What the two direction actions do:
 
 - **上传 (Upload)** pushes Mac books missing from the cloud and this Mac's real reading positions to the selected WebDAV folder. A confirmation lists the books, total size, and how many matched books will receive positions.
 - **下载 (Download)** reads the newest snapshot, downloads missing cloud books, and restores their reading positions in the same pass. It is additive and asks for no confirmation.
-- Both actions write a **new** UTC + random-suffix snapshot folder and never overwrite another device's snapshot directory. History snapshot GC only removes unprotected folders at least 7 days old (folders in the latest `snapshots` history array are always kept).
+- Both actions write a **new** UTC + random-suffix snapshot folder and never overwrite another device's snapshot directory. After the root manifest is committed the snapshot GC removes every other snapshot folder, so the cloud keeps **one** snapshot collection (folders younger than two minutes are left alone so a concurrent publish is not interrupted).
 - Automatic sync (enabled in settings) downloads new cloud books, uploads local books missing from the server, and exchanges reading positions, at most every five minutes; the two buttons below provide an immediate manual sync.
 
 Deleting a book:
@@ -398,7 +398,7 @@ DMG 内含 App、“应用程序”文件夹快捷方式和双语安装说明。
 - **快照命名与选最新**：新快照目录名为 UTC `yyyyMMdd-HHmmss-SSS-<6位小写hex>`（避免两台设备同毫秒撞目录），解析兼容旧 `yyyyMMdd-HHmmss-SSS` 与 `-<hex>` 后缀；`latestSnapshotIfExists` 优先按根 `manifest.json` 的 `dataPath` 读取，并在 manifest 带 `dataSha256`/`dataSize` 时按规范载荷（去掉顶层 `createdAt`）重算校验——校验不符直接报错停止同步，绝不当成“空快照”回退覆盖；仅根 manifest/`dataPath` 缺失（404）或所指正文 404 时回退列目录，按正文 `createdAt` 最大选最新且同样校验候选 manifest 摘要。
 - **ETag 条件发布与并发合并**：写新快照目录与目录内 `manifest.json` 后，用 `If-Match`（有 ETag）或 `If-None-Match: *`（根 manifest 404）条件 PUT 根 `manifest.json`；收到 HTTP 412 最多重试 4 次，每轮重新 GET 根 manifest 与最新快照正文（先校验摘要）后用 `rebaseFiles` + `mergeTombstones` 三方合并（远端删除墓碑不被本机进度编辑顶活）并退避 0.3/0.8/1.5 秒。服务器 GET 200 不返回 ETag 时退化为重读后立即合并 PUT。云端删书同样走这条安全发布路径，且**先提交墓碑快照与根 manifest 成功，再删除 `objects/` 中无其他存活条目引用的文件**（`deleteObject` 仍严格限制 `objects/` 路径）。
 - **墓碑与防清架护栏**：同步在下载前先收集 `tombstones`，下载候选、书架移除、上传候选过滤与上传预览使用同一套 `isRemove`/`isTombstoned` 规则（本机 `LibraryBook.zenObjectID` 持久化保存，匹配到 entry 或上传成功后自动回写）。无理由“消失清理”（vanished sweep）只清 `ZenBookCache` 镜像，且要求快照非空并满足锚定护栏（至少一个本机云端书架身份仍在快照中出现）；空快照或外来布局快照绝不清空书架。显式 `isRemove` 与 `tombstones` 精确删除不受锚定限制。进度冲突统一由 JSC 中 core `ZenSyncEngine` 处理（本机较新的时间戳即使回退到 0% 也允许 push）；旧 Swift `ZenSyncPolicy` 仅作为测试参考副本保留在 `tests/support/`。
-- **历史快照与本地书架安全**：根 manifest 提交成功后仅 best-effort 清理不在最新历史保护集合中、且时间戳距今满 7 天的合法快照目录（复用 `deleteSnapshotFolder` 严格校验名称，单个失败忽略）。`library.json` 保持顶层数组格式，覆盖前把旧文件轮换成 `library.json.bak`；主文件损坏时保留 `library.json.corrupt-<时间戳>` 原件并从 `.bak` 恢复，双坏时保留原件、弹窗提示用户，并在用户做出真实更改前禁止后台用空书架覆盖。`ZenBookCache` 只清理没有任何书架 `path` 引用的孤儿文件，不动离线仍需阅读的被引用缓存。
+- **历史快照与本地书架安全**：根 manifest 提交成功后仅 best-effort 清理其余合法快照目录（复用 `deleteSnapshotFolder` 严格校验名称，单个失败忽略）——**云端只保留当前这一份快照**，新建 2 分钟内的快照目录除外（避免打断另一台设备正在进行的发布）。`library.json` 保持顶层数组格式，覆盖前把旧文件轮换成 `library.json.bak`；主文件损坏时保留 `library.json.corrupt-<时间戳>` 原件并从 `.bak` 恢复，双坏时保留原件、弹窗提示用户，并在用户做出真实更改前禁止后台用空书架覆盖。`ZenBookCache` 只清理没有任何书架 `path` 引用的孤儿文件，不动离线仍需阅读的被引用缓存。
 - **渲染与解压安全**：所有 HTML 阅读文档的正文统一在 JSC 内过 core `HtmlSanitizer.sanitizeBody` 白名单清洗并由 `wrapReaderHtml` 组装带每次文档随机 nonce 的严格 CSP（书内 `<script>` 无执行机会，阅读器脚本由 `evaluateJavaScript` 注入可在此 CSP 下正常执行）；本地相对路径图片、`https:` 图片与安全的位图 `data:image/...` 正常显示（原生 CBZ 滚动页通过专用包装参数保留 `easyread-comic:` 页地址），非回环 `http:` 图片仍被 sanitizer 剥除且 CSP `img-src` 不放行 `http:`；阅读器已改用公开 `underPageBackgroundColor` 替代私有 KVC。`ZipArchive` 限制单条目解压上限默认 256MB、单次解压会话累计预算默认 1.5GB 和超大压缩比炸弹，解压前检查不盲目预分配。
 - **性能**：翻页脚本 `anchorRect` 改为在共享文本索引上用原生 `indexOf` + 二分查找文本节点定位（O(log N)，不再遍历全部块元素读 `innerText` 触发强制 reflow）；书架 `zenProgress` 文本定位放到后台串行队列并加 256 条 LRU 缓存，回主线程写回前校验该书仍在打开且锚点未过期。
 
@@ -427,7 +427,7 @@ swiftc -O -framework WebKit -framework AppKit \
 
 macOS 阅读器分页脚本单源在 `packages/core/src/main/ets/reader/MacPagerScript.ts`（`buildMacPagerScript(options)`），与手机端窗口化脚本 `ReaderScriptBundle.ts` 各自对应不同分页模型；Swift 侧通过 `SharedCoreParserBridge.macPagerScript` 调 JSC 桥生成并注入，原来的 `ReaderPagerScript.swift` 已删除。非 PDF/CBZ 解析、目录章节表、`textModel` 与位置换算、MOBI/FB2 封面提取、HTML 白名单消毒（`HtmlSanitizer`）与文档外壳包装（`wrapReaderHtml`）也全部单源在 core；原生保留 PDFKit（PDF）、CBZ 漫画视图与页流式读取、`ZipArchive`（原生漫画/元数据用）以及 AppKit/WebKit UI。
 
-自共享内核桥接接入后，同步主流程（含墓碑先发布再删 blob、ETag 条件发布 + 412 rebase、7 天历史快照 GC、`isRemove` 孤儿文件清理与 7 天安全期深度清理、缺本地副本自愈补下载）由 JavaScriptCore 中的共享 `packages/core` `ZenSyncEngine` 执行，并通过 `SharedCoreSyncBridge` 的工作书架映射回主线程 `LibraryStore`；MOBI/AZW/AZW3、EPUB、TXT、Markdown、FB2、RTF、DOCX 的解析同样由共享内核在后台线程解码，图片写入阅读缓存目录，不启动任何外部转换程序（目录模式下 iCloud EPUB 文件夹先打包成临时 ZIP）。PDF 与 CBZ 保持原生阅读器。带 DRM 的 Kindle 电子书无法解码，会显示明确提示。源码说明详见 `tools/SHARED_CORE_BRIDGE.md`；测试新增 `tests/run-jsc-bridge-test.sh`、`tests/run-parser-jsc-bridge-test.sh`、`tests/run-sync-jsc-bridge-test.sh`，以及本轮加固的 `tests/run-native-path-policy-test.sh`（原生操作闸门）、`tests/run-base64-test.sh`（base64 polyfill）、`tests/run-text-model-cache-test.sh`（文本模型缓存上限）与 `tests/core-source-hash-test.sh`（内核指纹，全部已接入 `tests/run-protocol-vectors.sh`）。
+自共享内核桥接接入后，同步主流程（含墓碑先发布再删 blob、ETag 条件发布 + 412 rebase、只保留当前快照的历史快照 GC、`isRemove` 孤儿文件清理与 7 天安全期深度清理、缺本地副本自愈补下载）由 JavaScriptCore 中的共享 `packages/core` `ZenSyncEngine` 执行，并通过 `SharedCoreSyncBridge` 的工作书架映射回主线程 `LibraryStore`；MOBI/AZW/AZW3、EPUB、TXT、Markdown、FB2、RTF、DOCX 的解析同样由共享内核在后台线程解码，图片写入阅读缓存目录，不启动任何外部转换程序（目录模式下 iCloud EPUB 文件夹先打包成临时 ZIP）。PDF 与 CBZ 保持原生阅读器。带 DRM 的 Kindle 电子书无法解码，会显示明确提示。源码说明详见 `tools/SHARED_CORE_BRIDGE.md`；测试新增 `tests/run-jsc-bridge-test.sh`、`tests/run-parser-jsc-bridge-test.sh`、`tests/run-sync-jsc-bridge-test.sh`，以及本轮加固的 `tests/run-native-path-policy-test.sh`（原生操作闸门）、`tests/run-base64-test.sh`（base64 polyfill）、`tests/run-text-model-cache-test.sh`（文本模型缓存上限）与 `tests/core-source-hash-test.sh`（内核指纹，全部已接入 `tests/run-protocol-vectors.sh`）。
 
 ## 免费使用
 
@@ -457,7 +457,7 @@ macOS 阅读器分页脚本单源在 `packages/core/src/main/ets/reader/MacPager
 - “从书架移除”只移除本地书架记录，不删除任何原文件。
 - 当书库位于 iCloud Drive 时，还有“从 iCloud 删除并移出书架”：会删除原文件并同步从书架移除；EPUB 目录包也会整体删除。
 - 当书库是普通 Mac 文件夹时，对应选项为“从书库文件夹删除并移出书架”：确认后会删除该文件夹中的原文件，并移除书架记录。
-- WebDAV 书库的“从 WebDAV 删除并移出书架”会写入新的删除快照（`isRemove = 1`、`deleteDate` 和文件墓碑），并移除本机书架与下载缓存；旧快照和服务器上已有的书籍对象不会被删除，仍可从历史快照找回。
+- WebDAV 书库的“从 WebDAV 删除并移出书架”会写入新的删除快照（`isRemove = 1`、`deleteDate` 和文件墓碑），并移除本机书架与下载缓存；服务器上已有的书籍对象不会被删除，但旧快照目录会随下一次同步被回收（云端只保留当前快照），被删书籍的内容无法再从历史快照取回。
 
 ## WebDAV 书库
 
@@ -472,7 +472,7 @@ WebDAV 书库完全免费，不需要授权码、购买或账号。直接从书�
 
 选择会记住，只影响之后的同步。EasyRead 不会移动或删除另一个目录里的文件，来回切换不会丢数据。
 
-EasyRead 读取最新的 `readerzen.json` 快照，下载的书籍保存在 `~/Library/Application Support/IntelReader/ZenReaderBooks`（与“书库”文件夹互相独立）。书籍对象存放在 `objects/books/`，文件名是内容的 SHA-256 加扩展名；快照条目通过 `extraJSON.webdav.path` 指向对象，`fileSize` 保存原始字节数。每次新建快照还会写 `snapshots/<时间戳>/manifest.json`（书籍索引、`readerzen.json` 的精确 SHA-256 与字节数、快照历史），并刷新所选目录根部的 `manifest.json` 指向最新快照；只覆盖这个共享指针，旧快照目录不会被改写。
+EasyRead 读取最新的 `readerzen.json` 快照，下载的书籍保存在 `~/Library/Application Support/IntelReader/ZenReaderBooks`（与“书库”文件夹互相独立）。书籍对象存放在 `objects/books/`，文件名是内容的 SHA-256 加扩展名；快照条目通过 `extraJSON.webdav.path` 指向对象，`fileSize` 保存原始字节数。每次新建快照还会写 `snapshots/<时间戳>/manifest.json`（书籍索引、`readerzen.json` 的精确 SHA-256 与字节数、快照历史），并刷新所选目录根部的 `manifest.json` 指向最新快照；只覆盖这个共享指针，旧快照目录不会被改写（但会在本次提交后被删除，云端只留当前快照）。
 
 设置步骤：
 
@@ -485,7 +485,7 @@ EasyRead 读取最新的 `readerzen.json` 快照，下载的书籍保存在 `~/L
 
 - **上传**：把所选云端目录缺少的本机书籍，以及这台 Mac 上真正读过的阅读进度推送上去；写入新快照前会列出书名、总大小和会更新进度的匹配书籍数量，供你确认。
 - **下载**：读取最新快照，下载本机缺少的云端书籍，并在同一次操作里恢复它们的阅读进度；只做增量补充，不需要确认。
-- 两者都会新建一份带时间戳和随机后缀的快照目录，绝不覆盖其他设备的快照目录；根 `manifest.json` 用条件 PUT 提交，历史快照只清理未被最新历史保护且满 7 天的目录。
+- 两者都会新建一份带时间戳和随机后缀的快照目录，绝不覆盖其他设备的快照目录；根 `manifest.json` 用条件 PUT 提交，提交后云端只保留当前这一份快照目录（新建 2 分钟内的除外）。
 - 设置里的“自动同步”会在打开 App 或切回前台时自动下载云端新书、上传本机缺少的书籍并交换阅读进度（至少间隔 5 分钟）；下方的“上传到云端 / 从云端下载”用于立即手动同步。
 
 删除 WebDAV 书籍：

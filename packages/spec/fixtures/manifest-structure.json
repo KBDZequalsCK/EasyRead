@@ -58,7 +58,7 @@
     "snapshots": {
       "type": "array",
       "required": true,
-      "description": "History of previous snapshots, newest last. At most 20 entries."
+      "description": "The snapshot the manifest points at. Exactly one entry: the server keeps a single snapshot collection (PROTOCOL.md section 1.4)."
     }
   },
   "fileByteShape": {
@@ -84,7 +84,7 @@
     ]
   },
   "snapshotHistory": {
-    "maxEntries": 20,
-    "description": "Entries are deduplicated by snapshotRoot, keeping the newest occurrence of each, then truncated to the last 20."
+    "maxEntries": 1,
+    "description": "Exactly one entry, the snapshot the manifest points at. Superseded snapshot collections are pruned (PROTOCOL.md section 1.4), so a reference to one of them would only point at nothing."
   }
 }

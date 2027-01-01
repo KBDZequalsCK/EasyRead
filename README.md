@@ -109,8 +109,9 @@ core，网络请求通过 `WebDavTransport` 接口交给各端——HarmonyOS �
   不再回退旧目录快照或当成“云端删了书”；四端主同步流程都接入了顶层 `tombstones`（下载跳过、书架移除、上传排除）、
   vanished 锚定护栏、主动回退到 0%（第一页）上传与持久化 `objectID`（mac 为 `zenObjectID`）。
 - **快照与格式契约一致**：快照目录命名采用 UTC `yyyyMMdd-HHmmss-SSS-<6位hex>` 并兼容旧三段名（`snapshot-names.json`
-  钉死日历回读与 UTC 解析），选最新优先 `dataPath`、回退按正文 `createdAt`；根清单提交成功后清理未被引用且满 7 天的
-  历史快照目录（专用集合删除，`deleteObject` 只放行 `objects/<集合>/<文件名>` 这种叶子文件路径，拒绝集合、`.`/`..`、百分号编码与控制字符）；WebDAV 同步格式统一为 12 个扩展名
+  钉死日历回读与 UTC 解析），选最新优先 `dataPath`、回退按正文 `createdAt`；**云端只保留当前这一份快照目录**——根清单提交成功后
+  删除其余历史快照目录（新建 2 分钟内的除外，避免打断另一台设备正在进行的发布），根清单的 `snapshots` 数组也只留当前快照一条引用；
+  快照目录删除走专用集合删除，`deleteObject` 只放行 `objects/<集合>/<文件名>` 这种叶子文件路径，拒绝集合、`.`/`..`、百分号编码与控制字符）；WebDAV 同步格式统一为 12 个扩展名
   （`sync-formats.json`），PDF 与 CBZ 共用页码位置规则（`position-semantics.json`）。
 
 ## 快速开始

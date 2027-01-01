@@ -206,7 +206,7 @@
         label: I18n.t('从 WebDAV 删除并移出书架'),
         action: async function () {
           var zh = state.language === 'zh';
-          if (!window.confirm(zh ? '会从云端书架删除这本书，并删除云端上的书籍文件；旧快照仍保留，但已无法再取回这本书的内容。继续吗？' : 'This removes the book from the cloud shelf and deletes its file from WebDAV. Older snapshots stay, but they can no longer restore this book. Continue?')) {
+          if (!window.confirm(zh ? '会从云端书架删除这本书，并删除云端上的书籍文件；云端只保留当前快照，旧快照会被回收，已无法再取回这本书的内容。继续吗？' : 'This removes the book from the cloud shelf and deletes its file from WebDAV. Only the current snapshot is kept; older ones are pruned and can no longer restore this book. Continue?')) {
             return;
           }
           await window.easyread.webdavRemove(book.id);
